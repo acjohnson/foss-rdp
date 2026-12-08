@@ -7,10 +7,12 @@ on LANs (Wi-Fi and wired Ethernet). A single server runs on **Windows** or
 **Linux**; lightweight clients connect from **Windows, Linux, macOS, Android,
 and iOS** — with a design that keeps the door open for more platforms later.
 
-> **Status: early development (scaffold).** This repository currently contains
-> the project skeleton: wire protocol, core platform abstractions, transport,
-> server/client binaries, the C ABI for the Flutter clients, and CI. The
-> streaming pipeline is not functional yet.
+> **Status: Milestone 1 — first working slice.** The streaming pipeline is
+> functional end to end on X11/Xlibre: MIT-SHM screen capture, software
+> H.264 (OpenH264) encoding, a framed TCP transport, client-side decoding
+> with a desktop viewer, and XTEST mouse/keyboard injection — **30 fps at
+> 1280×720 verified end to end** (release build). Wayland capture/input,
+> DXGI, and the Flutter UIs are the next milestones.
 
 ## Goals
 
@@ -28,12 +30,13 @@ and iOS** — with a design that keeps the door open for more platforms later.
 
 ## Platform support
 
-| Component | Platforms | Display stack            | Status  |
-| --------- | --------- | ------------------------ | ------- |
-| Server    | Windows   | DXGI Desktop Duplication | planned |
-| Server    | Linux     | Wayland, X11, Xlibre     | planned |
-| Client    | Windows, Linux, macOS | —             | scaffold |
-| Client    | Android, iOS          | —             | scaffold |
+| Component | Platforms | Display stack            | Status            |
+| --------- | --------- | ------------------------ | ----------------- |
+| Server    | Windows   | DXGI Desktop Duplication | planned (M2)      |
+| Server    | Linux     | X11, Xlibre              | **working (M1)**  |
+| Server    | Linux     | Wayland (portals)        | planned (M2)      |
+| Client    | Windows, Linux, macOS | —             | CLI working (M1), Flutter planned (M3) |
+| Client    | Android, iOS          | —             | planned (M3)      |
 
 ## Building
 
@@ -42,6 +45,20 @@ and iOS** — with a design that keeps the door open for more platforms later.
 ```sh
 cargo build --workspace
 cargo test --workspace
+```
+
+The X11 integration tests (capture, MIT-SHM, XTEST) are `#[ignore]`d by
+default and need a display — run them headlessly with:
+
+```sh
+xvfb-run -a cargo test --workspace -- --include-ignored
+```
+
+For real-world frame rates build with optimizations (the M1 numbers —
+30 fps at 1280×720 — are from `--release`):
+
+```sh
+cargo build --workspace --release
 ```
 
 ### Server
@@ -84,8 +101,11 @@ See [`flutter/README.md`](flutter/README.md) for details.
 
 ## Roadmap
 
-- **v0.x** — stable screen streaming + input over the LAN
-  (Wayland, X11/Xlibre, Windows)
+- **M1 (done)** — X11/Xlibre slice: SHM capture → H.264 → transport →
+  decode/viewer → XTEST input, verified at interactive frame rates
+- **M2** — Wayland (xdg-desktop-portal ScreenCast/RemoteDesktop over
+  PipeWire) and Windows DXGI capture
+- **M3** — Flutter client UIs on all five platforms
 - **v1** — audio, clipboard sync, multi-monitor, pairing/authentication
 - **v2** — file transfer, printing, mature Android/iOS clients
 - **later** — QUIC transport, AV1, additional client platforms

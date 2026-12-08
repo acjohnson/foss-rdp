@@ -4,6 +4,10 @@
 //! [`foss_rdp_protocol::framing`]). Planned: TLS 1.3 (rustls) and a QUIC
 //! transport for lower latency — both slot in behind [`FramedConnection`]
 //! without touching the protocol crate.
+//!
+//! A connection can be [`FramedConnection::split`] into independent reader
+//! and writer halves so one task receives session messages while another
+//! task streams video frames over the same socket.
 
 use std::io;
 
@@ -11,7 +15,7 @@ use foss_rdp_protocol::{decode_message, frame_message, FrameDecoder, FramingErro
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use thiserror::Error;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{split, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 
 /// Transport-level failures.
@@ -25,39 +29,18 @@ pub enum TransportError {
     Truncated(usize),
 }
 
-/// A message-framed connection to a peer.
-///
-/// Owns the socket and the incremental frame decoder. `send`/`recv` are
-/// generic over the protocol message types so the server reads
-/// [`foss_rdp_protocol::ClientMessage`]s and the client reads
-/// [`foss_rdp_protocol::ServerMessage`]s from the same type.
-pub struct FramedConnection {
-    stream: TcpStream,
+/// The receive half of a split connection.
+pub struct FramedReader {
+    stream: ReadHalf<TcpStream>,
     decoder: FrameDecoder,
 }
 
-impl FramedConnection {
-    /// Wrap an already-accepted socket (server side).
-    pub fn from_stream(stream: TcpStream) -> Self {
-        Self {
-            stream,
-            decoder: FrameDecoder::new(),
-        }
-    }
+/// The send half of a split connection.
+pub struct FramedWriter {
+    stream: WriteHalf<TcpStream>,
+}
 
-    /// Connect to `addr` (`"host:port"`, client side).
-    pub async fn connect(addr: &str) -> Result<Self, TransportError> {
-        let stream = TcpStream::connect(addr).await?;
-        Ok(Self::from_stream(stream))
-    }
-
-    /// Encode and send one message as a single frame.
-    pub async fn send<T: Serialize>(&mut self, msg: &T) -> Result<(), TransportError> {
-        let frame = frame_message(msg)?;
-        self.stream.write_all(&frame).await?;
-        Ok(())
-    }
-
+impl FramedReader {
     /// Receive the next complete message.
     ///
     /// Returns `Ok(None)` on an orderly shutdown (peer closed the
@@ -79,6 +62,62 @@ impl FramedConnection {
             }
             self.decoder.push(&buf[..n]);
         }
+    }
+}
+
+impl FramedWriter {
+    /// Encode and send one message as a single frame.
+    pub async fn send<T: Serialize>(&mut self, msg: &T) -> Result<(), TransportError> {
+        let frame = frame_message(msg)?;
+        self.stream.write_all(&frame).await?;
+        Ok(())
+    }
+}
+
+/// A message-framed connection to a peer.
+///
+/// Owns the socket and the incremental frame decoder. `send`/`recv` are
+/// generic over the protocol message types so the server reads
+/// [`foss_rdp_protocol::ClientMessage`]s and the client reads
+/// [`foss_rdp_protocol::ServerMessage`]s from the same type.
+pub struct FramedConnection {
+    reader: FramedReader,
+    writer: FramedWriter,
+}
+
+impl FramedConnection {
+    /// Wrap an already-accepted socket (server side).
+    pub fn from_stream(stream: TcpStream) -> Self {
+        let (rx, wx) = split(stream);
+        Self {
+            reader: FramedReader {
+                stream: rx,
+                decoder: FrameDecoder::new(),
+            },
+            writer: FramedWriter { stream: wx },
+        }
+    }
+
+    /// Connect to `addr` (`"host:port"`, client side).
+    pub async fn connect(addr: &str) -> Result<Self, TransportError> {
+        let stream = TcpStream::connect(addr).await?;
+        Ok(Self::from_stream(stream))
+    }
+
+    /// Encode and send one message as a single frame.
+    pub async fn send<T: Serialize>(&mut self, msg: &T) -> Result<(), TransportError> {
+        self.writer.send(msg).await
+    }
+
+    /// Receive the next complete message (see [`FramedReader::recv_message`]).
+    pub async fn recv_message<T: DeserializeOwned>(&mut self) -> Result<Option<T>, TransportError> {
+        self.reader.recv_message().await
+    }
+
+    /// Split into independent halves — e.g. a session loop reading while a
+    /// streaming task writes.
+    pub fn split(self) -> (FramedReader, FramedWriter) {
+        (self.reader, self.writer)
     }
 }
 
@@ -128,6 +167,43 @@ mod tests {
         client.send(&ClientMessage::Ping { seq: 7 }).await.unwrap();
         let pong: ServerMessage = client.recv_message().await.unwrap().unwrap();
         assert!(matches!(pong, ServerMessage::Pong { seq: 7 }));
+
+        server.await.unwrap();
+    }
+
+    /// Reader and writer halves operate concurrently over one socket.
+    #[tokio::test]
+    async fn split_halves_work_concurrently() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut reader, mut writer) = FramedConnection::from_stream(stream).split();
+            // Read two messages while sending one back.
+            for expected in 1..=2u64 {
+                let msg: ClientMessage = reader.recv_message().await.unwrap().unwrap();
+                assert!(matches!(msg, ClientMessage::Ping { seq } if seq == expected));
+            }
+            writer
+                .send(&ServerMessage::Hello {
+                    version: PROTOCOL_VERSION,
+                    server_name: "split-server".into(),
+                    auth_required: false,
+                })
+                .await
+                .unwrap();
+        });
+
+        let (mut reader, mut writer) = FramedConnection::connect(&addr.to_string())
+            .await
+            .unwrap()
+            .split();
+
+        writer.send(&ClientMessage::Ping { seq: 1 }).await.unwrap();
+        writer.send(&ClientMessage::Ping { seq: 2 }).await.unwrap();
+        let reply: ServerMessage = reader.recv_message().await.unwrap().unwrap();
+        assert!(matches!(reply, ServerMessage::Hello { .. }));
 
         server.await.unwrap();
     }

@@ -1,5 +1,9 @@
 //! Video encode/decode abstraction.
 
+pub mod openh264;
+
+pub use openh264::{OpenH264Decoder, OpenH264Encoder};
+
 use crate::capture::Frame;
 use thiserror::Error;
 

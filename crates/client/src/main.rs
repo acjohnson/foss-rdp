@@ -1,36 +1,388 @@
-//! Minimal CLI client for smoke-testing a foss-rdp server.
+//! foss-rdp CLI client.
 //!
 //! ```sh
-//! cargo run -p foss-rdp-client -- 127.0.0.1:4891
+//! cargo run -p foss-rdp-client -- [addr]              # interactive viewer
+//! cargo run -p foss-rdp-client -- [addr] --smoke      # handshake + pings only
+//! cargo run -p foss-rdp-client -- [addr] --frames 60  # headless: decode N frames
 //! ```
 //!
-//! Exercises the full control path: connect → handshake → three pings →
-//! stream request (expected to report "not implemented yet" at scaffold
-//! stage) → goodbye.
+//! The interactive mode opens a window rendering the remote screen and
+//! forwards local mouse/keyboard input. `--frames` is the headless variant
+//! used for integration testing (e.g. under Xvfb in CI).
 
-use foss_rdp_client::Client;
+mod input_map;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let addr = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "127.0.0.1:4891".to_string());
+use std::collections::HashSet;
+use std::sync::mpsc as std_mpsc;
+use std::time::Instant;
 
-    println!("connecting to {addr} ...");
-    let mut client = Client::connect(&addr, "foss-rdp-cli").await?;
-    println!("connected to server '{}'", client.server_name);
+use foss_rdp_client::{Client, ClientError};
+use foss_rdp_core::capture::Frame;
+use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
+use foss_rdp_core::input::modifiers;
+use foss_rdp_protocol::{ClientMessage, InputEvent, ServerMessage};
+use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
-    for i in 1..=3 {
-        let rtt = client.ping().await?;
-        println!("ping {i}: {rtt} ms");
+const DEFAULT_ADDR: &str = "127.0.0.1:4891";
+
+enum Mode {
+    Interactive,
+    Smoke,
+    Frames(usize),
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut addr = DEFAULT_ADDR.to_string();
+    let mut mode = Mode::Interactive;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--smoke" => mode = Mode::Smoke,
+            "--frames" => {
+                let n = args
+                    .get(i + 1)
+                    .ok_or("--frames requires a number")?
+                    .parse()
+                    .map_err(|_| "--frames requires a number")?;
+                mode = Mode::Frames(n);
+                i += 1;
+            }
+            flag if flag.starts_with("--") => {
+                return Err(format!("unknown flag: {flag}").into());
+            }
+            other => addr = other.to_string(),
+        }
+        i += 1;
     }
 
-    match client.request_stream(0).await {
-        Ok(()) => println!("stream started"),
-        Err(err) => println!("stream request: {err}"),
+    match mode {
+        Mode::Smoke => smoke(addr),
+        Mode::Frames(n) => frames(addr, n),
+        Mode::Interactive => interactive(addr),
+    }
+}
+
+/// Handshake + three pings + best-effort stream request. No window.
+fn smoke(addr: String) -> Result<(), Box<dyn std::error::Error>> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async move {
+        println!("connecting to {addr} ...");
+        let mut client = Client::connect(&addr, "foss-rdp-cli").await?;
+        println!("connected to server '{}'", client.server_name);
+        for i in 1..=3 {
+            let rtt = client.ping().await?;
+            println!("ping {i}: {rtt} ms");
+        }
+        match client.request_stream(0).await {
+            Ok(info) => println!(
+                "stream: {}x{} @ {} fps ({})",
+                info.width, info.height, info.fps, info.codec
+            ),
+            Err(err) => println!("stream request: {err}"),
+        }
+        client.bye().await?;
+        println!("bye");
+        Ok(())
+    })
+}
+
+/// Headless: decode `count` frames, report throughput, exit 0 on success.
+fn frames(addr: String, count: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async move {
+        let mut client = Client::connect(&addr, "foss-rdp-cli").await?;
+        let info = client.request_stream(0).await?;
+        println!(
+            "streaming {}x{} @ {} fps ({}, session {})",
+            info.width, info.height, info.fps, info.codec, info.session_id
+        );
+
+        let (mut reader, mut writer) = client.split();
+        let mut decoder = OpenH264Decoder::new()?;
+        let mut decoded = 0usize;
+        let mut bytes = 0u64;
+        let started = Instant::now();
+
+        while decoded < count {
+            match reader.recv_message::<ServerMessage>().await? {
+                Some(ServerMessage::VideoFrame {
+                    pts_us,
+                    key_frame,
+                    data,
+                }) => {
+                    bytes += data.len() as u64;
+                    let encoded = EncodedFrame {
+                        codec: CodecId::H264,
+                        data,
+                        key_frame,
+                        pts_us,
+                    };
+                    match decoder.decode(&encoded) {
+                        Ok(frame) => {
+                            decoded += 1;
+                            if decoded == 1 {
+                                println!(
+                                    "first frame {}x{} after {:.1} ms",
+                                    frame.width,
+                                    frame.height,
+                                    started.elapsed().as_secs_f64() * 1000.0
+                                );
+                            }
+                        }
+                        Err(err) => println!("decode (retrying): {err}"),
+                    }
+                }
+                Some(ServerMessage::Error { message }) => {
+                    return Err(format!("server error: {message}").into());
+                }
+                Some(ServerMessage::StreamStopped) | Some(ServerMessage::Bye) | None => break,
+                Some(_) => {}
+            }
+        }
+
+        let elapsed = started.elapsed().as_secs_f64();
+        println!(
+            "decoded {decoded}/{count} frames, {bytes} encoded bytes in {elapsed:.2}s ({:.1} fps)",
+            decoded as f64 / elapsed.max(f64::EPSILON)
+        );
+        writer.send(&ClientMessage::Bye).await.ok();
+
+        if decoded == count {
+            Ok(())
+        } else {
+            Err("stream ended before all frames arrived".into())
+        }
+    })
+}
+
+/// Interactive viewer: window + input forwarding.
+fn interactive(addr: String) -> Result<(), Box<dyn std::error::Error>> {
+    // Phase 1: handshake and stream setup (blocking, before any window).
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let connect_addr = addr.clone();
+    let (client, info) = rt.block_on(async move {
+        let mut client = Client::connect(&connect_addr, "foss-rdp-cli").await?;
+        let info = client.request_stream(0).await?;
+        Ok::<_, ClientError>((client, info))
+    })?;
+    println!(
+        "streaming {}x{} @ {} fps ({})",
+        info.width, info.height, info.fps, info.codec
+    );
+
+    // Phase 2: network worker — receives frames (decodes) and sends input.
+    let (frame_tx, frame_rx) = std_mpsc::channel::<Frame>();
+    let (input_tx, mut input_rx) = tokio::sync::mpsc::channel::<InputEvent>(256);
+    let (reader, mut writer) = client.split();
+
+    let worker = std::thread::spawn(move || {
+        rt.block_on(async move {
+            let mut reader = reader;
+            let writer_task = tokio::spawn(async move {
+                while let Some(event) = input_rx.recv().await {
+                    if writer.send(&ClientMessage::Input { event }).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = writer.send(&ClientMessage::Bye).await;
+            });
+
+            let mut decoder = match OpenH264Decoder::new() {
+                Ok(decoder) => decoder,
+                Err(err) => {
+                    eprintln!("decoder init failed: {err}");
+                    return;
+                }
+            };
+            loop {
+                match reader.recv_message::<ServerMessage>().await {
+                    Ok(Some(ServerMessage::VideoFrame {
+                        pts_us,
+                        key_frame,
+                        data,
+                    })) => {
+                        let encoded = EncodedFrame {
+                            codec: CodecId::H264,
+                            data,
+                            key_frame,
+                            pts_us,
+                        };
+                        match decoder.decode(&encoded) {
+                            Ok(frame) => {
+                                if frame_tx.send(frame).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(err) => eprintln!("decode: {err}"),
+                        }
+                    }
+                    Ok(Some(ServerMessage::Error { message })) => {
+                        eprintln!("server: {message}");
+                    }
+                    Ok(Some(ServerMessage::StreamStopped))
+                    | Ok(Some(ServerMessage::Bye))
+                    | Ok(None) => break,
+                    Ok(Some(_)) => {}
+                    Err(err) => {
+                        eprintln!("connection: {err}");
+                        break;
+                    }
+                }
+            }
+            writer_task.abort();
+        });
+    });
+
+    // Phase 3: UI loop on the main thread.
+    let (w, h) = (info.width as usize, info.height as usize);
+    let mut window = Window::new(
+        &format!("foss-rdp — {addr}"),
+        w,
+        h,
+        WindowOptions::default(),
+    )
+    .map_err(|e| format!("failed to open window: {e}"))?;
+    window.set_target_fps(info.fps.max(1) as usize);
+
+    let mut buf = vec![0u32; w * h];
+    let mut latest: Option<Frame> = None;
+    let mut prev_keys: HashSet<Key> = HashSet::new();
+    let mut prev_buttons = [false; 3];
+    let mut prev_mouse: Option<(f32, f32)> = None;
+
+    while window.is_open() && !window.is_key_down(Key::Escape) {
+        while let Ok(frame) = frame_rx.try_recv() {
+            latest = Some(frame);
+        }
+        if let Some(frame) = &latest {
+            rgba_to_buffer(&frame.data, &mut buf);
+        }
+        window
+            .update_with_buffer(&buf, w, h)
+            .map_err(|e| format!("window update: {e}"))?;
+
+        // Pointer (normalized 0..=1; the server maps to screen pixels).
+        if let Some((mx, my)) = window.get_mouse_pos(MouseMode::Pass) {
+            let nx = (mx / w as f32).clamp(0.0, 1.0);
+            let ny = (my / h as f32).clamp(0.0, 1.0);
+            let moved = prev_mouse
+                .map(|(px, py)| (px - nx).abs() > 0.0004 || (py - ny).abs() > 0.0004)
+                .unwrap_or(true);
+            if moved {
+                input_tx
+                    .blocking_send(InputEvent::PointerMove { x: nx, y: ny })
+                    .ok();
+                prev_mouse = Some((nx, ny));
+            }
+        }
+
+        // Buttons.
+        for (idx, (mb, code)) in [
+            (MouseButton::Left, 1u8),
+            (MouseButton::Right, 2),
+            (MouseButton::Middle, 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let down = window.get_mouse_down(mb);
+            if down != prev_buttons[idx] {
+                input_tx
+                    .blocking_send(InputEvent::PointerButton {
+                        button: code,
+                        pressed: down,
+                    })
+                    .ok();
+                prev_buttons[idx] = down;
+            }
+        }
+
+        // Keys: diff the currently-down set against the previous frame.
+        let current: HashSet<Key> = window.get_keys().into_iter().collect();
+        let mods = modifiers_from(&current);
+        for key in current.difference(&prev_keys) {
+            if let Some(keysym) = input_map::keysym(*key) {
+                input_tx
+                    .blocking_send(InputEvent::Key {
+                        keysym,
+                        pressed: true,
+                        modifiers: mods,
+                    })
+                    .ok();
+            }
+        }
+        for key in prev_keys.difference(&current) {
+            if let Some(keysym) = input_map::keysym(*key) {
+                input_tx
+                    .blocking_send(InputEvent::Key {
+                        keysym,
+                        pressed: false,
+                        modifiers: mods,
+                    })
+                    .ok();
+            }
+        }
+        prev_keys = current;
     }
 
-    client.bye().await?;
-    println!("bye");
+    drop(input_tx);
+    drop(frame_rx);
+    let _ = worker.join();
+    println!("disconnected");
     Ok(())
+}
+
+/// Convert an RGBA frame into minifb's `0x00RRGGBB` buffer.
+fn rgba_to_buffer(rgba: &[u8], buf: &mut [u32]) {
+    for (px, out) in rgba.as_chunks::<4>().0.iter().zip(buf.iter_mut()) {
+        *out = (u32::from(px[0]) << 16) | (u32::from(px[1]) << 8) | u32::from(px[2]);
+    }
+}
+
+/// Modifier bitfield from the currently held keys.
+fn modifiers_from(keys: &HashSet<Key>) -> u8 {
+    let mut m = 0;
+    if keys.contains(&Key::LeftShift) || keys.contains(&Key::RightShift) {
+        m |= modifiers::SHIFT;
+    }
+    if keys.contains(&Key::LeftCtrl) || keys.contains(&Key::RightCtrl) {
+        m |= modifiers::CTRL;
+    }
+    if keys.contains(&Key::LeftAlt) || keys.contains(&Key::RightAlt) {
+        m |= modifiers::ALT;
+    }
+    if keys.contains(&Key::LeftSuper) || keys.contains(&Key::RightSuper) {
+        m |= modifiers::META;
+    }
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgba_buffer_conversion() {
+        let rgba = [10u8, 20, 30, 255, 1, 2, 3, 255];
+        let mut buf = [0u32; 1];
+        rgba_to_buffer(&rgba, &mut buf);
+        assert_eq!(buf[0], (10 << 16) | (20 << 8) | 30);
+    }
+
+    #[test]
+    fn modifier_bits() {
+        let mut keys = HashSet::new();
+        assert_eq!(modifiers_from(&keys), 0);
+        keys.insert(Key::LeftShift);
+        keys.insert(Key::RightCtrl);
+        assert_eq!(modifiers_from(&keys), modifiers::SHIFT | modifiers::CTRL);
+    }
 }

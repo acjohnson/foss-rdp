@@ -19,7 +19,8 @@ pub mod modifiers {
 /// Implementations exist per display stack — see [`crate::platform`].
 /// Backends must translate normalized `0.0..=1.0` pointer coordinates into
 /// absolute screen coordinates using the dimensions of the stream being
-/// viewed.
+/// viewed, and resolve `InputEvent::Key` keysyms to physical keys using the
+/// server's own keyboard layout.
 pub trait InputInjector: Send {
     /// Stable identifier, e.g. `"wayland-portal"`, `"x11-xtest"`, `"sendinput"`.
     fn backend_name(&self) -> &'static str;

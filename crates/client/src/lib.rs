@@ -6,7 +6,7 @@
 //! clients on all five platforms.
 
 use foss_rdp_protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
-use foss_rdp_transport::{FramedConnection, TransportError};
+use foss_rdp_transport::{FramedConnection, FramedReader, FramedWriter, TransportError};
 use std::time::Instant;
 use thiserror::Error;
 
@@ -23,6 +23,16 @@ pub enum ClientError {
     Unexpected(ServerMessage),
     #[error("connection closed by server")]
     Closed,
+}
+
+/// Parameters of a started stream (from the server's `StreamStarted`).
+#[derive(Debug, Clone)]
+pub struct StreamInfo {
+    pub session_id: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub codec: String,
 }
 
 /// A connection to a foss-rdp server.
@@ -85,14 +95,27 @@ impl Client {
         }
     }
 
-    /// Request a video stream for `display`. Errors with
-    /// [`ClientError::Server`] until the streaming pipeline lands (M1).
-    pub async fn request_stream(&mut self, display: u32) -> Result<(), ClientError> {
+    /// Request a video stream for `display`; returns the stream parameters
+    /// on success. Errors with [`ClientError::Server`] if the server cannot
+    /// start the stream.
+    pub async fn request_stream(&mut self, display: u32) -> Result<StreamInfo, ClientError> {
         self.conn
             .send(&ClientMessage::StartStream { display })
             .await?;
         match self.conn.recv_message::<ServerMessage>().await? {
-            Some(ServerMessage::StreamStarted { .. }) => Ok(()),
+            Some(ServerMessage::StreamStarted {
+                session_id,
+                width,
+                height,
+                fps,
+                codec,
+            }) => Ok(StreamInfo {
+                session_id,
+                width,
+                height,
+                fps,
+                codec,
+            }),
             Some(ServerMessage::Error { message }) => Err(ClientError::Server(message)),
             Some(other) => Err(ClientError::Unexpected(other)),
             None => Err(ClientError::Closed),
@@ -103,5 +126,11 @@ impl Client {
     pub async fn bye(&mut self) -> Result<(), ClientError> {
         self.conn.send(&ClientMessage::Bye).await?;
         Ok(())
+    }
+
+    /// Split the connection into independent halves so one task can receive
+    /// video frames while another sends input events.
+    pub fn split(self) -> (FramedReader, FramedWriter) {
+        self.conn.split()
     }
 }

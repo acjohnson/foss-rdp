@@ -70,6 +70,16 @@ pub trait Capture: Send {
     fn capture(&mut self) -> Result<Frame, CaptureError>;
 }
 
+/// Monotonic microsecond timestamp for frames (process-relative).
+///
+/// Used for `Frame::timestamp_us`; monotonic across the process lifetime.
+pub fn now_us() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    ORIGIN.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
 /// Capture failures.
 #[derive(Debug, Error)]
 pub enum CaptureError {

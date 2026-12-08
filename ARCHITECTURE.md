@@ -1,8 +1,8 @@
 # foss-rdp Architecture
 
-This document describes the intended design of foss-rdp. The repository
-currently implements the skeleton described here; sections marked *planned*
-describe work that has not landed yet.
+This document describes the intended design of foss-rdp. Milestones M0–M1
+are implemented (see §9); sections marked *planned* describe work that has
+not landed yet.
 
 ## 1. Design goals
 
@@ -79,12 +79,17 @@ All backends implement two traits from `crates/core`:
   session, a headless compositor (e.g. via `wlroots` headless backend)
   provides the display the capture backend reads from.
 
-### 3.2 X11 and Xlibre — *planned*
+### 3.2 X11 and Xlibre — **implemented (M1)**
 
-- **Capture:** MIT-SHM shared-memory pixmaps for zero-copy reads, with
-  damage events to avoid full-screen reads when nothing changed.
+- **Capture:** MIT-SHM shared-memory segments — the server writes frames
+  straight into a process-shared segment (`ShmGetImage`), so nothing crosses
+  the socket; a plain `GetImage` path is kept as an automatic fallback for
+  servers without SHM. Measured: ~1 ms per 1280×720 frame. *Damage events
+  (skip frames when nothing changed) remain planned for M4.*
 - **Input:** XTEST fake input events (works with all window managers, does
-  not require XTEST extension fallbacks in the common case).
+  not require XTEST extension fallbacks in the common case). Keysyms are
+  resolved against the server's own keyboard layout; wheel input is
+  synthesized as buttons 4/5 (X11 convention).
 - **Xlibre:** treated as X11. It is a fork of the X server and remains
   API/protocol compatible; the same backend code path serves both. A CI job
   will verify against Xlibre when packaging allows. No `#ifdef`-style
@@ -108,10 +113,13 @@ All backends implement two traits from `crates/core`:
 - **Pixel format:** capture backends produce BGRA8 (the native format of
   DXGI and most Linux paths); conversion happens only when required.
 - **Codec:** H.264 High profile for v0 — universally hardware-decodable,
-  including on phones. Hardware encoders in priority order:
-  NVENC → AMF → QSV → VideoToolbox → VA-API, with a software fallback
-  (openh264 or libx264, chosen at packaging time). AV1 is a later
-  optimization once hardware decode is ubiquitous on client devices.
+  including on phones. Software encoding is **OpenH264** (BSD-2-Clause) —
+  chosen and locked in for M1; GPL components (x264) are deliberately
+  excluded from the project. Hardware encoders in priority order:
+  NVENC → AMF → QSV → VideoToolbox → VA-API, layered on top of the software
+  path in M4+. AV1 is a later optimization once hardware decode is
+  ubiquitous on client devices. Measured (M1, software, 1280×720): ~17 ms
+  per frame — enough headroom for 30 fps on modest hardware.
 - **Latency strategy (planned):** low-latency encoder settings (no B-frames,
   short GOP, periodic keyframes), decode-ahead bounded to a single frame,
   and capture pacing driven by display refresh rather than a fixed timer.
@@ -206,7 +214,7 @@ be introduced *only* inside `core`'s backend modules, behind `cfg` targets.
 | Milestone | Scope                                                             |
 | --------- | ----------------------------------------------------------------- |
 | **M0** ✅ | Repository, workspace, protocol, transport, handshake, CI          |
-| **M1**    | X11 capture+input, software H.264, CLI client renders frames       |
+| **M1** ✅ | X11 capture+input, software H.264, CLI client renders frames — 30 fps at 1280×720 verified end to end (MIT-SHM, release build) |
 | **M2**    | Wayland capture+input via portals, Windows DXGI backend            |
 | **M3**    | Flutter client (desktop): pairing UI, hardware decode, input       |
 | **M4**    | Stability pass on LAN: latency tuning, damage-based capture, audio |

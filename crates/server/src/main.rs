@@ -1,21 +1,35 @@
 //! foss-rdp server daemon.
 //!
-//! Scaffold stage: accepts connections, performs the versioned handshake,
-//! answers liveness pings, and reports clearly that the streaming pipeline
-//! is not implemented yet. The capture → encode → send loop lands with M1
-//! (see `ARCHITECTURE.md` §9).
+//! Milestone 1: versioned handshake, liveness pings, X11 screen streaming
+//! (capture → H.264 → frames over the transport), and input injection.
+//! Wayland/portal capture and hardware encoders arrive in M2 (see
+//! `ARCHITECTURE.md` §9).
 
 use std::env;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use foss_rdp_core::capture::Capture;
+use foss_rdp_core::codec::{OpenH264Encoder, VideoEncoder};
+use foss_rdp_core::input::InputInjector;
+use foss_rdp_core::platform;
 use foss_rdp_protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
 use foss_rdp_transport::{FramedConnection, TransportError};
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 /// Default listen address: all interfaces, port 4891.
 /// Override with `FOSS_RDP_ADDR=host:port`.
 const DEFAULT_ADDR: &str = "0.0.0.0:4891";
+
+/// Default streaming frame rate (`FOSS_RDP_FPS`).
+const DEFAULT_FPS: u32 = 30;
+
+/// Default encoder bitrate in bits/s (`FOSS_RDP_BITRATE`), 8 Mbps.
+const DEFAULT_BITRATE: u32 = 8_000_000;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -41,86 +55,293 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// Serve one client connection: handshake, then the session loop.
+/// Handle one client connection: handshake, then the session loop.
 async fn handle_client(stream: TcpStream) -> Result<(), TransportError> {
-    let mut conn = FramedConnection::from_stream(stream);
+    let (mut reader, mut writer) = FramedConnection::from_stream(stream).split();
+
+    // All outgoing messages funnel through one channel so the session loop
+    // (Pong, control replies) and the streaming task (VideoFrame) never
+    // write to the socket concurrently.
+    let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(64);
+    let writer_task = tokio::spawn(async move {
+        while let Some(msg) = out_rx.recv().await {
+            if writer.send(&msg).await.is_err() {
+                break;
+            }
+        }
+    });
 
     // --- Handshake -----------------------------------------------------
-    match conn.recv_message::<ClientMessage>().await? {
+    match reader.recv_message::<ClientMessage>().await? {
         Some(ClientMessage::Hello {
             version,
             client_name,
         }) => {
             info!("hello from client '{client_name}' (protocol v{version})");
             if version != PROTOCOL_VERSION {
-                conn.send(&ServerMessage::Error {
-                    message: format!(
-                        "unsupported protocol version {version}; server speaks v{PROTOCOL_VERSION}"
-                    ),
-                })
-                .await?;
+                out_tx
+                    .send(ServerMessage::Error {
+                        message: format!(
+                            "unsupported protocol version {version}; server speaks v{PROTOCOL_VERSION}"
+                        ),
+                    })
+                    .await
+                    .ok();
+                drop(out_tx);
+                writer_task.await.ok();
                 return Ok(());
             }
-            conn.send(&ServerMessage::Hello {
-                version: PROTOCOL_VERSION,
-                server_name: server_name(),
-                // Pairing/token authentication is planned (ARCHITECTURE.md §5).
-                auth_required: false,
-            })
-            .await?;
+            out_tx
+                .send(ServerMessage::Hello {
+                    version: PROTOCOL_VERSION,
+                    server_name: server_name(),
+                    // Pairing/token authentication is planned (ARCHITECTURE.md §5).
+                    auth_required: false,
+                })
+                .await
+                .ok();
         }
         other => {
             warn!("expected hello as first message, got: {other:?}");
-            conn.send(&ServerMessage::Error {
-                message: "expected hello as first message".into(),
-            })
-            .await?;
+            out_tx
+                .send(ServerMessage::Error {
+                    message: "expected hello as first message".into(),
+                })
+                .await
+                .ok();
+            drop(out_tx);
+            writer_task.await.ok();
             return Ok(());
         }
     }
 
     // --- Session loop --------------------------------------------------
-    while let Some(msg) = conn.recv_message::<ClientMessage>().await? {
+    let mut injector: Option<Box<dyn InputInjector>> = None;
+    let mut job: Option<StreamJob> = None;
+
+    while let Some(msg) = reader.recv_message::<ClientMessage>().await? {
         match msg {
             ClientMessage::Ping { seq } => {
-                conn.send(&ServerMessage::Pong { seq }).await?;
+                if out_tx.send(ServerMessage::Pong { seq }).await.is_err() {
+                    break;
+                }
             }
-            ClientMessage::StartStream {
-                display: display_index,
-            } => {
-                // Capture → encode pipeline lands in M1 (ARCHITECTURE.md §9).
-                warn!(
-                    "start_stream(display={}) requested but streaming is not implemented yet",
-                    display_index
-                );
-                conn.send(&ServerMessage::Error {
-                    message: "streaming pipeline not implemented yet (scaffold)".into(),
-                })
-                .await?;
+            ClientMessage::StartStream { display } => {
+                if job.is_some() {
+                    out_tx
+                        .send(ServerMessage::Error {
+                            message: "already streaming; send stop_stream first".into(),
+                        })
+                        .await
+                        .ok();
+                    continue;
+                }
+                match start_stream(display, &out_tx).await {
+                    Ok(new_job) => job = Some(new_job),
+                    Err(message) => {
+                        out_tx.send(ServerMessage::Error { message }).await.ok();
+                    }
+                }
             }
             ClientMessage::StopStream => {
-                conn.send(&ServerMessage::StreamStopped).await?;
+                stop_stream(&mut job).await;
+                if out_tx.send(ServerMessage::StreamStopped).await.is_err() {
+                    break;
+                }
             }
             ClientMessage::Input { event } => {
-                // Input routing arrives with the streaming pipeline (M1).
-                tracing::debug!("input event (ignored for now): {event:?}");
+                if injector.is_none() {
+                    injector = match platform::create_input_injector(None) {
+                        Ok(inj) => Some(inj),
+                        Err(err) => {
+                            warn!("input backend unavailable: {err}");
+                            None
+                        }
+                    };
+                }
+                if let Some(inj) = injector.as_mut() {
+                    if let Err(err) = inj.inject(&event) {
+                        tracing::debug!("input injection failed: {err}");
+                    }
+                }
             }
             ClientMessage::Auth { .. } => {
-                conn.send(&ServerMessage::AuthDenied {
-                    reason: "authentication not implemented yet (scaffold)".into(),
-                })
-                .await?;
+                out_tx
+                    .send(ServerMessage::AuthDenied {
+                        reason: "authentication not implemented yet".into(),
+                    })
+                    .await
+                    .ok();
             }
             ClientMessage::Hello { .. } => {
                 warn!("duplicate hello ignored");
             }
             ClientMessage::Bye => {
-                conn.send(&ServerMessage::Bye).await?;
-                return Ok(());
+                out_tx.send(ServerMessage::Bye).await.ok();
+                break;
             }
         }
     }
+
+    // --- Teardown ------------------------------------------------------
+    stop_stream(&mut job).await;
+    drop(out_tx);
+    writer_task.await.ok();
     Ok(())
+}
+
+/// A running capture→encode→send pipeline.
+struct StreamJob {
+    stop: Arc<AtomicBool>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+/// Set up capture + encoder, announce the stream, spawn the stream task.
+async fn start_stream(
+    display_index: u32,
+    out_tx: &mpsc::Sender<ServerMessage>,
+) -> Result<StreamJob, String> {
+    let capture = platform::create_capture(None, display_index).map_err(|e| e.to_string())?;
+    let (width, height) = capture.dimensions();
+    if width == 0 || height == 0 {
+        return Err(format!("display {display_index} reports {width}x{height}"));
+    }
+
+    let fps: u32 = env::var("FOSS_RDP_FPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_FPS)
+        .clamp(1, 240);
+    let bitrate: u32 = env::var("FOSS_RDP_BITRATE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_BITRATE);
+
+    let encoder = OpenH264Encoder::new(fps, bitrate).map_err(|e| e.to_string())?;
+    let session_id = format!(
+        "m1-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+
+    out_tx
+        .send(ServerMessage::StreamStarted {
+            session_id,
+            width,
+            height,
+            fps,
+            codec: "h264".into(),
+        })
+        .await
+        .map_err(|_| "connection closed".to_string())?;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_task = stop.clone();
+    let tx = out_tx.clone();
+    let handle = tokio::task::spawn_blocking(move || {
+        stream_loop(capture, encoder, fps, stop_task, tx);
+    });
+
+    info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps");
+    Ok(StreamJob { stop, handle })
+}
+
+/// Stop a running stream, if any, and wait for its thread to finish.
+async fn stop_stream(job: &mut Option<StreamJob>) {
+    if let Some(job) = job.take() {
+        job.stop.store(true, Ordering::Relaxed);
+        let _ = job.handle.await;
+    }
+}
+
+/// Capture → encode → send loop, running on a blocking thread.
+///
+/// Paced to a fixed frame rate; when the loop falls behind it resets the
+/// schedule instead of bursting (no catch-up stampede after a stall).
+fn stream_loop(
+    mut capture: Box<dyn Capture>,
+    mut encoder: OpenH264Encoder,
+    fps: u32,
+    stop: Arc<AtomicBool>,
+    tx: mpsc::Sender<ServerMessage>,
+) {
+    let period = Duration::from_nanos(1_000_000_000 / u64::from(fps));
+    let mut next = Instant::now();
+    let mut n: u64 = 0;
+    let mut t_capture_ms: u64 = 0;
+    let mut t_encode_ms: u64 = 0;
+    let mut t_send_ms: u64 = 0;
+    let mut t_start = Instant::now();
+
+    while !stop.load(Ordering::Relaxed) {
+        // Capture and codec have distinct error types; unify at this seam.
+        let t0 = Instant::now();
+        let captured = capture.capture();
+        let t1 = Instant::now();
+        let outcome: Result<Option<(u64, foss_rdp_core::codec::EncodedFrame)>, String> =
+            match captured {
+                Ok(frame) => {
+                    let pts_us = frame.timestamp_us;
+                    encoder
+                        .encode(&frame)
+                        .map(|encoded| encoded.map(|e| (pts_us, e)))
+                        .map_err(|e| e.to_string())
+                }
+                Err(err) => Err(err.to_string()),
+            };
+        let t2 = Instant::now();
+        t_capture_ms += t1.duration_since(t0).as_millis() as u64;
+        t_encode_ms += t2.duration_since(t1).as_millis() as u64;
+
+        match outcome {
+            Ok(Some((pts_us, encoded))) => {
+                let msg = ServerMessage::VideoFrame {
+                    pts_us,
+                    key_frame: encoded.key_frame,
+                    data: encoded.data,
+                };
+                let t3 = Instant::now();
+                if tx.blocking_send(msg).is_err() {
+                    break; // client gone
+                }
+                t_send_ms += Instant::now().duration_since(t3).as_millis() as u64;
+                n += 1;
+            }
+            Ok(None) => {} // encoder buffered; nothing to send yet
+            Err(err) => {
+                warn!("stream stopped: {err}");
+                let _ = tx.blocking_send(ServerMessage::Error {
+                    message: format!("stream aborted: {err}"),
+                });
+                break;
+            }
+        }
+
+        if n >= 30 {
+            info!(
+                fps = (n as f64 / t_start.elapsed().as_secs_f64()).round(),
+                avg_capture_ms = t_capture_ms / n,
+                avg_encode_ms = t_encode_ms / n,
+                avg_send_ms = t_send_ms / n,
+                "stage timing"
+            );
+            n = 0;
+            t_capture_ms = 0;
+            t_encode_ms = 0;
+            t_send_ms = 0;
+            t_start = Instant::now();
+        }
+
+        next += period;
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else {
+            next = now;
+        }
+    }
 }
 
 /// Server display name: hostname, falling back to a generic label.

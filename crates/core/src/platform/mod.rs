@@ -41,25 +41,34 @@ pub fn available_capture_backends() -> &'static [&'static str] {
 
 /// Create a capture backend for this platform.
 ///
-/// `backend` selects a specific backend by name (see
-/// [`available_capture_backends`]); `None` picks the platform default
-/// (Wayland when `WAYLAND_DISPLAY` is set, X11 otherwise — runtime
-/// detection lands with the Linux backends).
+/// * `backend` — select a specific backend by name (see
+///   [`available_capture_backends`]); `None` picks the platform default.
+/// * `display` — display/screen index from the client's `StartStream`
+///   request (X11 screen number; ignored by backends with a single screen).
 #[cfg(target_os = "linux")]
-pub fn create_capture(backend: Option<&str>) -> Result<Box<dyn Capture>, CaptureError> {
-    linux::create_capture(backend)
+pub fn create_capture(
+    backend: Option<&str>,
+    display: u32,
+) -> Result<Box<dyn Capture>, CaptureError> {
+    linux::create_capture(backend, display)
 }
 
 /// Create a capture backend for this platform.
 #[cfg(target_os = "windows")]
-pub fn create_capture(backend: Option<&str>) -> Result<Box<dyn Capture>, CaptureError> {
-    windows::create_capture(backend)
+pub fn create_capture(
+    backend: Option<&str>,
+    display: u32,
+) -> Result<Box<dyn Capture>, CaptureError> {
+    windows::create_capture(backend, display)
 }
 
 /// Create a capture backend for this platform.
 #[cfg(target_os = "macos")]
-pub fn create_capture(backend: Option<&str>) -> Result<Box<dyn Capture>, CaptureError> {
-    macos::create_capture(backend)
+pub fn create_capture(
+    backend: Option<&str>,
+    display: u32,
+) -> Result<Box<dyn Capture>, CaptureError> {
+    macos::create_capture(backend, display)
 }
 
 /// Create an input injector for this platform.

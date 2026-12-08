@@ -10,3 +10,9 @@ description = "Platform abstractions for foss-rdp: capture, input, codec, render
 [dependencies]
 foss-rdp-protocol = { workspace = true }
 thiserror = { workspace = true }
+x11rb = { workspace = true }
+openh264 = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }

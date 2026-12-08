@@ -1,35 +1,598 @@
 //! Linux capture/input backends — Wayland, X11, and Xlibre.
 //!
-//! * **Wayland** (primary target): capture via the xdg-desktop-portal
-//!   `ScreenCast` interface over PipeWire; input injection via the portal's
-//!   `RemoteDesktop` interface. Both present a consent dialog owned by the
-//!   desktop environment. Direct wlroots protocols (`wlr-screencopy`,
-//!   `wlr-virtual-pointer`) are a planned low-latency optimization for
-//!   compositors that support them.
-//! * **X11**: capture via MIT-SHM shared pixmaps with damage events for
-//!   idle efficiency; input via XTEST fake events.
-//! * **Xlibre**: X11-compatible fork of the X server — uses this same X11
-//!   backend unchanged.
+//! * **X11 / Xlibre** (implemented, M1): capture via **MIT-SHM** shared
+//!   memory when the server supports it (zero-copy: the X server renders
+//!   straight into a process-shared segment), with automatic fallback to
+//!   plain `GetImage` over the socket. Input via the XTEST extension.
+//!   Xlibre is API-compatible with X11 and uses this exact code path.
+//!   Damage-driven capture (skip frames when nothing changed) is the next
+//!   optimization after M1 (see ARCHITECTURE.md §3.2).
+//! * **Wayland** (planned, M2): capture via the xdg-desktop-portal
+//!   `ScreenCast` interface over PipeWire; input via the portal's
+//!   `RemoteDesktop` interface — cross-compositor, with native consent
+//!   dialogs. Direct wlroots protocols are a later low-latency
+//!   optimization.
 //!
-//! Runtime backend selection (prefer Wayland when `WAYLAND_DISPLAY` is set)
-//! arrives with the first working backend.
+//! Runtime backend selection: `create_capture(None)` prefers X11 whenever a
+//! `DISPLAY` is available; explicit `Some("wayland")` currently reports
+//! `NotImplemented` until M2.
 
-use crate::capture::{Capture, CaptureError};
+use std::collections::HashMap;
+
+use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::shm::ConnectionExt as _;
+use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, ImageOrder, Window};
+use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::rust_connection::RustConnection;
+
+use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat};
 use crate::input::{InputError, InputInjector};
+use foss_rdp_protocol::InputEvent;
 
 /// Available Linux capture backends, best first.
 pub const BACKENDS: &[&str] = &["wayland", "x11"];
 
-/// Create a Linux capture backend.
-pub fn create_capture(backend: Option<&str>) -> Result<Box<dyn Capture>, CaptureError> {
-    let _requested = backend.unwrap_or(BACKENDS[0]);
-    // Planned (ARCHITECTURE.md §3.1–3.2): PipeWire+portal, then X11 MIT-SHM.
-    Err(CaptureError::NotImplemented("linux capture"))
+/// Create a Linux capture backend for the given display/screen index.
+pub fn create_capture(
+    backend: Option<&str>,
+    display: u32,
+) -> Result<Box<dyn Capture>, CaptureError> {
+    match backend.unwrap_or("x11") {
+        "x11" => Ok(Box::new(X11Capture::open(Some(display as usize))?)),
+        "wayland" => Err(CaptureError::NotImplemented(
+            "wayland capture (planned for M2)",
+        )),
+        other => Err(CaptureError::Failed(format!(
+            "unknown linux capture backend: {other}"
+        ))),
+    }
 }
 
 /// Create a Linux input injector backend.
 pub fn create_input_injector(backend: Option<&str>) -> Result<Box<dyn InputInjector>, InputError> {
-    let _requested = backend.unwrap_or(BACKENDS[0]);
-    // Planned (ARCHITECTURE.md §3.1–3.2): portal RemoteDesktop, then XTEST.
-    Err(InputError::NotImplemented("linux input"))
+    match backend.unwrap_or("x11") {
+        "x11" => Ok(Box::new(X11Input::open()?)),
+        "wayland" => Err(InputError::NotImplemented("wayland input (planned for M2)")),
+        other => Err(InputError::Failed(format!(
+            "unknown linux input backend: {other}"
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// X11 capture (MIT-SHM with GetImage fallback)
+// ---------------------------------------------------------------------------
+
+/// State for a MIT-SHM capture path.
+///
+/// A SysV shared-memory segment is created once, attached to the X server
+/// (`shmseg`), and mapped into this process (`ptr`). Each capture is a
+/// `ShmGetImage` round-trip in which the server writes pixels directly into
+/// that segment — no multi-megabyte socket transfers.
+struct ShmState {
+    /// X server-side segment id.
+    shmseg: u32,
+    /// Local mapping (detached in `X11Capture::drop`).
+    ptr: *mut u8,
+    /// Mapping length in bytes (`width * height * 4`).
+    len: usize,
+}
+
+// SAFETY: the mapping is process-global plain memory and `X11Capture` is
+// only ever used from one thread at a time (`Capture::capture` takes
+// `&mut self`); `RustConnection` is itself `Send`.
+unsafe impl Send for ShmState {}
+
+/// X11 root-window capture.
+///
+/// M1 captures full frames: MIT-SHM when available (fast path), plain
+/// `GetImage` otherwise. Rows are 32 bpp (`width * 4` bytes); anything else
+/// is rejected loudly rather than mis-parsed.
+pub struct X11Capture {
+    conn: RustConnection,
+    root: Window,
+    width: u16,
+    height: u16,
+    /// True when the server stores pixels most-significant-byte first; we
+    /// byte-swap into little-endian BGRA on read.
+    byte_swap: bool,
+    /// `Some` when MIT-SHM setup succeeded.
+    shm: Option<ShmState>,
+}
+
+impl X11Capture {
+    /// Open the root window of `screen_index` (defaults to the connection's
+    /// screen) on the display named by `$DISPLAY`.
+    pub fn open(screen_index: Option<usize>) -> Result<Self, CaptureError> {
+        let (conn, default_screen) =
+            x11rb::connect(None).map_err(|e| CaptureError::Failed(e.to_string()))?;
+        let idx = screen_index.unwrap_or(default_screen);
+        let screen = conn
+            .setup()
+            .roots
+            .get(idx)
+            .ok_or_else(|| CaptureError::Failed(format!("display has no screen #{idx}")))?;
+        let root = screen.root;
+        let width = screen.width_in_pixels;
+        let height = screen.height_in_pixels;
+        let byte_swap = conn.setup().image_byte_order == ImageOrder::MSB_FIRST;
+
+        let shm = setup_shm(&conn, width, height);
+        tracing::info!(
+            backend = if shm.is_some() {
+                "x11-shm"
+            } else {
+                "x11-getimage"
+            },
+            width,
+            height,
+            "X11 capture opened"
+        );
+
+        Ok(Self {
+            conn,
+            root,
+            width,
+            height,
+            byte_swap,
+            shm,
+        })
+    }
+
+    /// Capture via MIT-SHM. Returns `None` if SHM is unavailable or this
+    /// particular call failed (caller falls back to plain `GetImage`).
+    fn capture_shm(&self) -> Option<Vec<u8>> {
+        let shm = self.shm.as_ref()?;
+        // ImageFormat::Z_PIXMAP == 2 (the field is private; the protocol
+        // value is fixed by the X protocol spec).
+        const Z_PIXMAP: u8 = 2;
+        let cookie = self
+            .conn
+            .shm_get_image(
+                self.root,
+                0,
+                0,
+                self.width,
+                self.height,
+                u32::MAX, // AllPlanes
+                Z_PIXMAP,
+                shm.shmseg,
+                0,
+            )
+            .ok()?;
+        cookie.reply().ok()?;
+
+        // The server has written into our segment; copy it out (memcpy is
+        // cheap — the expensive part, socket transit, is what SHM removes).
+        // SAFETY: `ptr`/`len` describe the mapping owned by this struct,
+        // sized exactly for this screen; the reply above guarantees the
+        // server finished writing.
+        let mut data = unsafe { std::slice::from_raw_parts(shm.ptr, shm.len) }.to_vec();
+        if self.byte_swap {
+            for px in data.as_chunks_mut::<4>().0 {
+                px.reverse();
+            }
+        }
+        Some(data)
+    }
+}
+
+impl Capture for X11Capture {
+    fn backend_name(&self) -> &'static str {
+        if self.shm.is_some() {
+            "x11-shm"
+        } else {
+            "x11"
+        }
+    }
+
+    fn dimensions(&self) -> (u32, u32) {
+        (self.width as u32, self.height as u32)
+    }
+
+    fn capture(&mut self) -> Result<Frame, CaptureError> {
+        if let Some(data) = self.capture_shm() {
+            return Ok(Frame {
+                width: self.width as u32,
+                height: self.height as u32,
+                format: PixelFormat::Bgra8,
+                stride: self.width as usize * 4,
+                data,
+                timestamp_us: now_us(),
+            });
+        }
+
+        // Fallback: plain GetImage over the socket.
+        let cookie = self
+            .conn
+            .get_image(
+                ImageFormat::Z_PIXMAP,
+                self.root,
+                0,
+                0,
+                self.width,
+                self.height,
+                u32::MAX, // AllPlanes
+            )
+            .map_err(|e| CaptureError::Failed(e.to_string()))?;
+        let reply = cookie
+            .reply()
+            .map_err(|e| CaptureError::Failed(e.to_string()))?;
+
+        let expected = self.width as usize * self.height as usize * 4;
+        if reply.data.len() != expected {
+            return Err(CaptureError::Failed(format!(
+                "unsupported screen format: got {} bytes for {}x{}, expected {} (32 bpp required)",
+                reply.data.len(),
+                self.width,
+                self.height,
+                expected
+            )));
+        }
+
+        let mut data = reply.data;
+        if self.byte_swap {
+            // Server is MSBFirst: bytes arrive [A,R,G,B]; normalize to
+            // little-endian BGRA [B,G,R,A].
+            for px in data.as_chunks_mut::<4>().0 {
+                px.reverse();
+            }
+        }
+
+        Ok(Frame {
+            width: self.width as u32,
+            height: self.height as u32,
+            format: PixelFormat::Bgra8,
+            stride: self.width as usize * 4,
+            data,
+            timestamp_us: now_us(),
+        })
+    }
+}
+
+impl Drop for X11Capture {
+    fn drop(&mut self) {
+        if let Some(shm) = self.shm.take() {
+            let _ = self.conn.shm_detach(shm.shmseg);
+            let _ = self.conn.flush();
+            // SAFETY: `ptr` came from `shmat` in `setup_shm` and has not
+            // been detached yet; the SysV segment itself was marked
+            // `IPC_RMID` at creation, so it is freed with this last detach.
+            unsafe {
+                libc::shmdt(shm.ptr.cast());
+            }
+        }
+    }
+}
+
+/// Set up a MIT-SHM segment for `width x height` 32-bpp pixels.
+///
+/// Returns `None` (with cleanup) whenever any step fails — the caller then
+/// uses the plain `GetImage` path, so SHM is a pure optimization.
+fn setup_shm(conn: &RustConnection, width: u16, height: u16) -> Option<ShmState> {
+    // Extension must be advertised.
+    let has_ext = conn
+        .extension_information(x11rb::protocol::shm::X11_EXTENSION_NAME)
+        .ok()
+        .flatten()
+        .is_some();
+    if !has_ext {
+        return None;
+    }
+
+    let size = width as usize * height as usize * 4;
+    if size == 0 {
+        return None;
+    }
+
+    // Create the SysV segment (id == -1 on failure).
+    // SAFETY: plain SysV IPC calls; no pointers besides nulls.
+    let shmid = unsafe { libc::shmget(libc::IPC_PRIVATE, size, libc::IPC_CREAT | 0o600) };
+    if shmid < 0 {
+        return None;
+    }
+    let cleanup_shmid = |id: i32| {
+        // SAFETY: `id` is the segment we just created.
+        unsafe {
+            libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
+        }
+    };
+
+    // Attach it to the X server.
+    let shmseg = conn.generate_id().ok()?;
+    match conn.shm_attach(shmseg, shmid as u32, false) {
+        Ok(cookie) => {
+            if cookie.check().is_err() {
+                cleanup_shmid(shmid);
+                return None;
+            }
+        }
+        Err(_) => {
+            cleanup_shmid(shmid);
+            return None;
+        }
+    }
+
+    // Map it into this process.
+    // SAFETY: SysV attach of our own segment; SHM_FAILED is (void*)-1.
+    let ptr = unsafe { libc::shmat(shmid, std::ptr::null(), 0) };
+    if ptr as isize == -1 {
+        let _ = conn.shm_detach(shmseg);
+        let _ = conn.flush();
+        cleanup_shmid(shmid);
+        return None;
+    }
+
+    // Mark for removal now: the segment persists while attached (ours and
+    // the X server's) and disappears when the last party detaches.
+    // SAFETY: `shmid` is ours; null info pointer is legal for RMID.
+    unsafe {
+        libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut());
+    }
+
+    Some(ShmState {
+        shmseg,
+        ptr: ptr as *mut u8,
+        len: size,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// X11 input injection (XTEST)
+// ---------------------------------------------------------------------------
+
+/// XTEST-based input injector.
+///
+/// Pointer coordinates arrive normalized (`0.0..=1.0`) and are mapped onto
+/// the server's root window. Keysyms are resolved to physical keycodes
+/// through the *server's* keyboard mapping, so typing follows the layout
+/// configured on the machine being controlled. Mouse wheel is synthesized
+/// as buttons 4/5 (vertical) and 6/7 (horizontal) — the core X11 convention.
+pub struct X11Input {
+    conn: RustConnection,
+    root: Window,
+    screen_width: u16,
+    screen_height: u16,
+    keysym_to_keycode: HashMap<u32, u8>,
+}
+
+impl X11Input {
+    pub fn open() -> Result<Self, InputError> {
+        let (conn, screen_num) =
+            x11rb::connect(None).map_err(|e| InputError::Failed(e.to_string()))?;
+        let screen = conn
+            .setup()
+            .roots
+            .get(screen_num)
+            .ok_or_else(|| InputError::Failed("no screen on display".into()))?;
+        let root = screen.root;
+        let screen_width = screen.width_in_pixels;
+        let screen_height = screen.height_in_pixels;
+
+        let min = conn.setup().min_keycode;
+        let max = conn.setup().max_keycode;
+        let count = max.saturating_sub(min) + 1;
+        let mapping = conn
+            .get_keyboard_mapping(min, count)
+            .map_err(|e| InputError::Failed(e.to_string()))?
+            .reply()
+            .map_err(|e| InputError::Failed(e.to_string()))?;
+        let per = mapping.keysyms_per_keycode as usize;
+        let mut keysym_to_keycode = HashMap::new();
+        if per > 0 {
+            for (i, chunk) in mapping.keysyms.chunks(per).enumerate() {
+                let keycode = min + i as u8;
+                // First non-zero keysym per keycode wins (level-0/1 group).
+                if let Some(&keysym) = chunk.iter().find(|&&ks| ks != 0) {
+                    keysym_to_entry(&mut keysym_to_keycode, keysym, keycode);
+                }
+            }
+        }
+
+        Ok(Self {
+            conn,
+            root,
+            screen_width,
+            screen_height,
+            keysym_to_keycode,
+        })
+    }
+
+    /// Send one XTEST fake event and wait for the server to accept it
+    /// (keeps async X errors from being mis-attributed to later requests).
+    fn fake(&self, event_type: u8, detail: u8, x: i16, y: i16) -> Result<(), InputError> {
+        let cookie = self
+            .conn
+            .xtest_fake_input(event_type, detail, x11rb::CURRENT_TIME, self.root, x, y, 0)
+            .map_err(|e| InputError::Failed(e.to_string()))?;
+        cookie
+            .check()
+            .map_err(|e| InputError::Failed(e.to_string()))
+    }
+
+    fn tap_button(&self, button: u8) -> Result<(), InputError> {
+        self.fake(4, button, 0, 0)?; // ButtonPress
+        self.fake(5, button, 0, 0)?; // ButtonRelease
+        Ok(())
+    }
+}
+
+/// Insert into the map keeping the lowest keycode for a keysym (stable
+/// across refreshes; first match is the primary layout level).
+fn keysym_to_entry(map: &mut HashMap<u32, u8>, keysym: u32, keycode: u8) {
+    map.entry(keysym)
+        .and_modify(|kc| *kc = (*kc).min(keycode))
+        .or_insert(keycode);
+}
+
+impl InputInjector for X11Input {
+    fn backend_name(&self) -> &'static str {
+        "x11-xtest"
+    }
+
+    fn inject(&mut self, event: &InputEvent) -> Result<(), InputError> {
+        // Core X event codes used by XTEST: 2=KeyPress 3=KeyRelease
+        // 4=ButtonPress 5=ButtonRelease 6=MotionNotify.
+        match *event {
+            InputEvent::PointerMove { x, y } => {
+                let px = (x.clamp(0.0, 1.0) * self.screen_width as f32).round() as i16;
+                let py = (y.clamp(0.0, 1.0) * self.screen_height as f32).round() as i16;
+                self.fake(6, 0, px, py) // MotionNotify
+            }
+            InputEvent::PointerButton { button, pressed } => {
+                if !(1..=9).contains(&button) {
+                    return Err(InputError::Failed(format!("bad button {button}")));
+                }
+                self.fake(if pressed { 4 } else { 5 }, button, 0, 0)
+            }
+            InputEvent::Key {
+                keysym,
+                pressed,
+                modifiers: _,
+            } => {
+                let keycode = self
+                    .keysym_to_keycode
+                    .get(&keysym)
+                    .copied()
+                    .ok_or_else(|| {
+                        InputError::Failed(format!("no keycode for keysym {keysym:#06x}"))
+                    })?;
+                self.fake(if pressed { 2 } else { 3 }, keycode, 0, 0)
+            }
+            InputEvent::Wheel { dx, dy } => {
+                // X11 has no native wheel: synthesize the traditional
+                // buttons — 4/5 vertical, 6/7 horizontal.
+                if dy > 0.0 {
+                    self.tap_button(4)?;
+                } else if dy < 0.0 {
+                    self.tap_button(5)?;
+                }
+                if dx > 0.0 {
+                    self.tap_button(6)?;
+                } else if dx < 0.0 {
+                    self.tap_button(7)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn unknown_backend_is_rejected() {
+        assert!(matches!(
+            create_capture(Some("wayland"), 0),
+            Err(CaptureError::NotImplemented(_))
+        ));
+        assert!(matches!(
+            create_capture(Some("bogus"), 0),
+            Err(CaptureError::Failed(_))
+        ));
+        assert!(matches!(
+            create_input_injector(Some("wayland")),
+            Err(InputError::NotImplemented(_))
+        ));
+    }
+
+    /// Requires an X display (run under `xvfb-run` in CI).
+    #[test]
+    #[ignore = "requires an X display"]
+    fn capture_returns_sane_frames() {
+        if std::env::var_os("DISPLAY").is_none() {
+            eprintln!("skipping: DISPLAY not set");
+            return;
+        }
+        let mut cap = X11Capture::open(None).expect("open capture");
+        let (w, h) = cap.dimensions();
+        assert!(w > 0 && h > 0, "screen {w}x{h}");
+        let frame = cap.capture().expect("capture");
+        frame.sanity_check().expect("geometry");
+        assert_eq!((frame.width, frame.height), (w, h));
+        assert_eq!(frame.format, PixelFormat::Bgra8);
+        assert_eq!(frame.stride, w as usize * 4);
+    }
+
+    /// MIT-SHM is the fast path; verify it is actually engaged on servers
+    /// that advertise the extension (Xvfb does). If setup legitimately
+    /// failed, the test still passes but says so.
+    #[test]
+    #[ignore = "requires an X display"]
+    fn shm_path_engages_when_available() {
+        if std::env::var_os("DISPLAY").is_none() {
+            eprintln!("skipping: DISPLAY not set");
+            return;
+        }
+        let mut cap = X11Capture::open(None).expect("open capture");
+        if cap
+            .conn
+            .extension_information(x11rb::protocol::shm::X11_EXTENSION_NAME)
+            .expect("query")
+            .is_some()
+        {
+            assert_eq!(cap.backend_name(), "x11-shm", "SHM should be engaged");
+            let frame = cap.capture().expect("shm capture");
+            frame.sanity_check().expect("geometry");
+        } else {
+            eprintln!("server lacks MIT-SHM; fallback path in use");
+        }
+    }
+
+    /// Round-trip a synthetic pointer move through XTEST and read the
+    /// pointer position back. Requires an X display (run under `xvfb-run`).
+    #[test]
+    #[ignore = "requires an X display"]
+    fn injected_pointer_move_lands_at_normalized_coordinates() {
+        if std::env::var_os("DISPLAY").is_none() {
+            eprintln!("skipping: DISPLAY not set");
+            return;
+        }
+        let mut input = X11Input::open().expect("open input");
+        let w = input.screen_width as f32;
+        let h = input.screen_height as f32;
+
+        input
+            .inject(&InputEvent::PointerMove { x: 0.25, y: 0.5 })
+            .expect("inject");
+        std::thread::sleep(Duration::from_millis(50));
+
+        let reply = input
+            .conn
+            .query_pointer(input.root)
+            .expect("query pointer")
+            .reply()
+            .expect("query pointer reply");
+        let expect_x = (0.25 * w).round() as i16;
+        let expect_y = (0.5 * h).round() as i16;
+        assert!(
+            (reply.root_x - expect_x).abs() <= 2 && (reply.root_y - expect_y).abs() <= 2,
+            "pointer at ({}, {}), expected (~{expect_x}, ~{expect_y})",
+            reply.root_x,
+            reply.root_y
+        );
+    }
+
+    /// Keysym → keycode resolution against the running server's layout.
+    #[test]
+    #[ignore = "requires an X display"]
+    fn keysym_lookup_finds_common_keys() {
+        if std::env::var_os("DISPLAY").is_none() {
+            eprintln!("skipping: DISPLAY not set");
+            return;
+        }
+        let input = X11Input::open().expect("open input");
+        // 'a' (0x61) and Return (0xff0d) exist on every layout.
+        assert!(
+            input.keysym_to_keycode.contains_key(&0x61),
+            "no keycode for 'a'"
+        );
+        assert!(
+            input.keysym_to_keycode.contains_key(&0xff0d),
+            "no keycode for Return"
+        );
+    }
 }

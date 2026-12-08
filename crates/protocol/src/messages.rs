@@ -90,11 +90,16 @@ pub enum InputEvent {
         button: u8,
         pressed: bool,
     },
-    /// `keycode` is a platform scancode; `modifiers` is a bitfield
-    /// (bit0 = shift, bit1 = ctrl, bit2 = alt, bit3 = meta) — defined in
-    /// `crates/core::input` when the injector backends land.
+    /// Keyboard key.
+    ///
+    /// `keysym` is an X11 keysym — a layout-independent key identity
+    /// (e.g. `0x61` = "a", `0xff0d` = Return). The server maps it to a
+    /// physical key using *its own* keyboard layout, so the remote machine
+    /// types according to the layout configured there. `modifiers` is a
+    /// bitfield (bit0 = shift, bit1 = ctrl, bit2 = alt, bit3 = meta) — see
+    /// `crates/core::input::modifiers`.
     Key {
-        keycode: u32,
+        keysym: u32,
         pressed: bool,
         modifiers: u8,
     },

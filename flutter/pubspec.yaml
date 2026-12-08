@@ -9,6 +9,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # Official Material widgets since Flutter 3.47+ (package:flutter/material.dart
+  # is deprecated in favor of this package — see flutter analyze on stable).
+  material_ui: ^1.13.0
   # For loading libfoss_rdp_ffi via dart:ffi once the session API lands (M3).
   ffi: ^2.1.0
 

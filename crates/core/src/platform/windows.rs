@@ -12,8 +12,12 @@ use crate::input::{InputError, InputInjector};
 pub const BACKENDS: &[&str] = &["dxgi"];
 
 /// Create the Windows capture backend.
-pub fn create_capture(backend: Option<&str>) -> Result<Box<dyn Capture>, CaptureError> {
+pub fn create_capture(
+    backend: Option<&str>,
+    display: u32,
+) -> Result<Box<dyn Capture>, CaptureError> {
     let _requested = backend.unwrap_or(BACKENDS[0]);
+    let _display = display;
     // Planned (ARCHITECTURE.md §3.3): DXGI Desktop Duplication.
     Err(CaptureError::NotImplemented("windows capture"))
 }

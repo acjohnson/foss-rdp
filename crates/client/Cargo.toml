@@ -16,8 +16,10 @@ name = "foss-rdp-client"
 path = "src/main.rs"
 
 [dependencies]
+foss-rdp-core = { workspace = true }
 foss-rdp-protocol = { workspace = true }
 foss-rdp-transport = { workspace = true }
+minifb = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
