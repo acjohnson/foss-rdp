@@ -1,0 +1,105 @@
+//! Protocol message definitions.
+//!
+//! Two top-level message families: [`ClientMessage`] (client → server) and
+//! [`ServerMessage`] (server → client). Both are internally tagged with a
+//! `type` field so the JSON payloads are self-describing during development.
+//!
+//! All variants are `#[non_exhaustive]`-in-spirit: new features add variants
+//! and bump `PROTOCOL_VERSION` or a negotiated capability, never silently
+//! change existing fields.
+
+use serde::{Deserialize, Serialize};
+
+/// Messages sent from client to server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    /// First message on every connection; declares the protocol version.
+    Hello { version: u16, client_name: String },
+    /// Response to a server auth challenge (pairing/token; planned).
+    Auth { token: String },
+    /// Request a video stream for the given display index.
+    StartStream { display: u32 },
+    /// Stop the current stream; connection remains open.
+    StopStream,
+    /// Input event (pointer, keyboard, wheel).
+    Input { event: InputEvent },
+    /// Liveness/RTT probe; server echoes [`ServerMessage::Pong`].
+    Ping { seq: u64 },
+    /// Graceful shutdown of the connection.
+    Bye,
+}
+
+/// Messages sent from server to client.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    /// Handshake reply; declares the server's protocol version.
+    Hello {
+        version: u16,
+        server_name: String,
+        /// Whether the server demands a pairing/token before streaming.
+        auth_required: bool,
+    },
+    /// Authentication accepted; carries the session id.
+    AuthOk { session_id: String },
+    /// Authentication rejected.
+    AuthDenied { reason: String },
+    /// Stream parameters once encoding has started.
+    StreamStarted {
+        session_id: String,
+        width: u32,
+        height: u32,
+        fps: u32,
+        /// Codec identifier, e.g. `"h264"`.
+        codec: String,
+    },
+    /// A single encoded video frame.
+    ///
+    /// NOTE: `data` serializes as a JSON byte array in the current encoding;
+    /// the planned binary payload encoding removes that overhead.
+    VideoFrame {
+        /// Presentation timestamp in microseconds, monotonic per stream.
+        pts_us: u64,
+        key_frame: bool,
+        data: Vec<u8>,
+    },
+    /// Stream ended (response to `StopStream` or server-side shutdown).
+    StreamStopped,
+    /// Echo of [`ClientMessage::Ping`].
+    Pong { seq: u64 },
+    /// Recoverable error description; connection may continue.
+    Error { message: String },
+    /// Graceful shutdown acknowledgement.
+    Bye,
+}
+
+/// Input events, resolution-independent.
+///
+/// Pointer coordinates are normalized to `0.0..=1.0` relative to the
+/// streamed display, so a client with a different window size or pixel
+/// density maps onto the server's screen without negotiation.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum InputEvent {
+    PointerMove {
+        x: f32,
+        y: f32,
+    },
+    PointerButton {
+        button: u8,
+        pressed: bool,
+    },
+    /// `keycode` is a platform scancode; `modifiers` is a bitfield
+    /// (bit0 = shift, bit1 = ctrl, bit2 = alt, bit3 = meta) — defined in
+    /// `crates/core::input` when the injector backends land.
+    Key {
+        keycode: u32,
+        pressed: bool,
+        modifiers: u8,
+    },
+    Wheel {
+        dx: f32,
+        dy: f32,
+    },
+}

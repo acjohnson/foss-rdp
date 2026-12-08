@@ -1,0 +1,41 @@
+//! Input injection (server side).
+//!
+//! Turns [`InputEvent`]s received from a client into real pointer/keyboard
+//! activity on the server's session.
+
+use foss_rdp_protocol::InputEvent;
+use thiserror::Error;
+
+/// Modifier bitfield used by [`InputEvent::Key`].
+pub mod modifiers {
+    pub const SHIFT: u8 = 1 << 0;
+    pub const CTRL: u8 = 1 << 1;
+    pub const ALT: u8 = 1 << 2;
+    pub const META: u8 = 1 << 3;
+}
+
+/// Injects input events into the server's session.
+///
+/// Implementations exist per display stack — see [`crate::platform`].
+/// Backends must translate normalized `0.0..=1.0` pointer coordinates into
+/// absolute screen coordinates using the dimensions of the stream being
+/// viewed.
+pub trait InputInjector: Send {
+    /// Stable identifier, e.g. `"wayland-portal"`, `"x11-xtest"`, `"sendinput"`.
+    fn backend_name(&self) -> &'static str;
+
+    fn inject(&mut self, event: &InputEvent) -> Result<(), InputError>;
+}
+
+/// Input injection failures.
+#[derive(Debug, Error)]
+pub enum InputError {
+    /// The backend exists as a seam but is not implemented yet.
+    #[error("input backend not implemented yet: {0}")]
+    NotImplemented(&'static str),
+    #[error("input injection failed: {0}")]
+    Failed(String),
+    /// Consent was denied (e.g. Wayland RemoteDesktop portal dialog).
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
+}

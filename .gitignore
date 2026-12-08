@@ -1,0 +1,20 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+.pub-cache/
+.pub/
+# NOTE: pubspec.lock is intentionally NOT ignored — commit it once generated
+# (this repo ships an application, so the lockfile should be tracked).
+
+# IDE / OS cruft
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

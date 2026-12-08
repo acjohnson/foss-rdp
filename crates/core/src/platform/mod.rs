@@ -1,0 +1,81 @@
+//! Platform backend selection.
+//!
+//! Each OS module exposes factories for the [`Capture`] and [`InputInjector`]
+//! backends available on that OS. Backends are implemented incrementally —
+//! see `ARCHITECTURE.md` §3 for the plan per display stack.
+//!
+//! Xlibre is not a separate module: it is API-compatible with X11 and shares
+//! the X11 backend (verification, not divergence).
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(target_os = "windows")]
+pub mod windows;
+
+// Android and iOS are client-only platforms: they contribute render and
+// input-*capture* backends (added together with the mobile clients), never
+// server capture/injector backends.
+
+use crate::capture::{Capture, CaptureError};
+use crate::input::{InputError, InputInjector};
+
+/// Names of the capture backends available on this platform, best first.
+#[cfg(target_os = "linux")]
+pub fn available_capture_backends() -> &'static [&'static str] {
+    linux::BACKENDS
+}
+
+/// Names of the capture backends available on this platform, best first.
+#[cfg(target_os = "windows")]
+pub fn available_capture_backends() -> &'static [&'static str] {
+    windows::BACKENDS
+}
+
+/// Names of the capture backends available on this platform, best first.
+#[cfg(target_os = "macos")]
+pub fn available_capture_backends() -> &'static [&'static str] {
+    macos::BACKENDS
+}
+
+/// Create a capture backend for this platform.
+///
+/// `backend` selects a specific backend by name (see
+/// [`available_capture_backends`]); `None` picks the platform default
+/// (Wayland when `WAYLAND_DISPLAY` is set, X11 otherwise — runtime
+/// detection lands with the Linux backends).
+#[cfg(target_os = "linux")]
+pub fn create_capture(backend: Option<&str>) -> Result<Box<dyn Capture>, CaptureError> {
+    linux::create_capture(backend)
+}
+
+/// Create a capture backend for this platform.
+#[cfg(target_os = "windows")]
+pub fn create_capture(backend: Option<&str>) -> Result<Box<dyn Capture>, CaptureError> {
+    windows::create_capture(backend)
+}
+
+/// Create a capture backend for this platform.
+#[cfg(target_os = "macos")]
+pub fn create_capture(backend: Option<&str>) -> Result<Box<dyn Capture>, CaptureError> {
+    macos::create_capture(backend)
+}
+
+/// Create an input injector for this platform.
+#[cfg(target_os = "linux")]
+pub fn create_input_injector(backend: Option<&str>) -> Result<Box<dyn InputInjector>, InputError> {
+    linux::create_input_injector(backend)
+}
+
+/// Create an input injector for this platform.
+#[cfg(target_os = "windows")]
+pub fn create_input_injector(backend: Option<&str>) -> Result<Box<dyn InputInjector>, InputError> {
+    windows::create_input_injector(backend)
+}
+
+/// Create an input injector for this platform.
+#[cfg(target_os = "macos")]
+pub fn create_input_injector(backend: Option<&str>) -> Result<Box<dyn InputInjector>, InputError> {
+    macos::create_input_injector(backend)
+}

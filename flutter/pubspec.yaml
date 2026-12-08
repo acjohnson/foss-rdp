@@ -1,0 +1,21 @@
+name: foss_rdp_client
+description: foss-rdp client — Flutter UI over the shared Rust core.
+publish_to: "none"
+version: 0.0.1+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # For loading libfoss_rdp_ffi via dart:ffi once the session API lands (M3).
+  ffi: ^2.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true

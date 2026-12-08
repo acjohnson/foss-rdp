@@ -1,0 +1,23 @@
+[package]
+name = "foss-rdp-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "foss-rdp client core library and CLI"
+
+[lib]
+name = "foss_rdp_client"
+path = "src/lib.rs"
+
+[[bin]]
+name = "foss-rdp-client"
+path = "src/main.rs"
+
+[dependencies]
+foss-rdp-protocol = { workspace = true }
+foss-rdp-transport = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }

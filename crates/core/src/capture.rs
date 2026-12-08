@@ -1,0 +1,88 @@
+//! Desktop frame capture (server side).
+
+use thiserror::Error;
+
+/// Pixel formats produced by capture backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelFormat {
+    /// 8 bits per channel, blue first — the native format of DXGI and most
+    /// Linux capture paths.
+    Bgra8,
+    /// 8 bits per channel, red first — common on Wayland/GL paths.
+    Rgba8,
+}
+
+impl PixelFormat {
+    pub fn bytes_per_pixel(self) -> usize {
+        4
+    }
+}
+
+/// A single captured desktop frame.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+    /// Bytes per row; may exceed `width * bpp` for alignment padding.
+    pub stride: usize,
+    pub data: Vec<u8>,
+    /// Monotonic capture timestamp in microseconds.
+    pub timestamp_us: u64,
+}
+
+impl Frame {
+    /// Validate that the buffer is large enough for its declared geometry.
+    pub fn sanity_check(&self) -> Result<(), CaptureError> {
+        let needed = self
+            .stride
+            .checked_mul(self.height as usize)
+            .ok_or_else(|| CaptureError::Failed("frame geometry overflow".into()))?;
+        if self.data.len() < needed {
+            return Err(CaptureError::Failed(format!(
+                "frame buffer too small: {} < {}",
+                self.data.len(),
+                needed
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// A source of desktop frames.
+///
+/// Implementations exist per display stack — see [`crate::platform`].
+/// The trait is synchronous by design: backends are driven by their own
+/// threads/loops and hand frames to the encoder; the transport layer owns
+/// asynchrony.
+pub trait Capture: Send {
+    /// Stable identifier of the backend, e.g. `"wayland"`, `"x11"`, `"dxgi"`.
+    fn backend_name(&self) -> &'static str;
+
+    /// Current frame dimensions (may change on resize; backends should
+    /// re-report dimensions through the next [`Frame`]).
+    fn dimensions(&self) -> (u32, u32);
+
+    /// Capture the next frame.
+    ///
+    /// Blocking is allowed (backends may wait on vsync/damage); callers run
+    /// captures on dedicated threads.
+    fn capture(&mut self) -> Result<Frame, CaptureError>;
+}
+
+/// Capture failures.
+#[derive(Debug, Error)]
+pub enum CaptureError {
+    /// The backend exists as a seam but is not implemented yet.
+    #[error("capture backend not implemented yet: {0}")]
+    NotImplemented(&'static str),
+    #[error("capture failed: {0}")]
+    Failed(String),
+    /// The user or the compositor denied capture (e.g. a Wayland portal
+    /// consent dialog was dismissed).
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
+    /// The display/session went away (screen locked, compositor restarted).
+    #[error("display unavailable: {0}")]
+    DisplayUnavailable(String),
+}

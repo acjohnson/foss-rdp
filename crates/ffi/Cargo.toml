@@ -1,0 +1,16 @@
+[package]
+name = "foss-rdp-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "C ABI surface for foss-rdp (consumed by the Flutter clients via dart:ffi)"
+
+[lib]
+name = "foss_rdp_ffi"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+foss-rdp-client = { workspace = true }
+tokio = { workspace = true }

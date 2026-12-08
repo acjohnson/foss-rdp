@@ -1,0 +1,12 @@
+[package]
+name = "foss-rdp-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Platform abstractions for foss-rdp: capture, input, codec, render"
+
+[dependencies]
+foss-rdp-protocol = { workspace = true }
+thiserror = { workspace = true }
