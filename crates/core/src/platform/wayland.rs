@@ -199,6 +199,13 @@ fn run_pipewire(
             let len = plane.chunk().size() as usize;
             let stride = plane.chunk().stride().unsigned_abs() as usize;
             if diagnostic {
+                eprintln!(
+                    "PipeWire callback: data type={:?} pointer={:?}",
+                    plane.type_(),
+                    plane.as_raw().data
+                );
+            }
+            if diagnostic {
                 eprintln!("PipeWire callback: chunk offset={offset} size={len} stride={stride}");
             }
             let Some(bytes) = plane.data() else {
