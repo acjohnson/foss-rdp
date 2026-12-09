@@ -164,70 +164,68 @@ fn run_pipewire(
             }
         })
         .process(|stream, data| {
-            let diagnostic = data
-                .shared
-                .0
-                .lock()
-                .map(|slot| slot.is_none())
-                .unwrap_or(false);
-            if diagnostic {
-                eprintln!("PipeWire process callback entered");
-            }
-            if diagnostic {
-                eprintln!("PipeWire callback: dequeuing buffer");
-            }
             let Some(mut buffer) = stream.dequeue_buffer() else {
-                if diagnostic {
-                    eprintln!("PipeWire process callback had no buffer");
-                }
                 return;
             };
-            if diagnostic {
-                eprintln!("PipeWire callback: buffer dequeued");
-            }
-            let datas = buffer.datas_mut();
-            if diagnostic {
-                eprintln!("PipeWire callback: {} planes", datas.len());
-            }
-            let Some(plane) = datas.first_mut() else {
+            let Some(plane) = buffer.datas_mut().first_mut() else {
                 return;
             };
-            if diagnostic {
-                eprintln!("PipeWire callback: reading chunk metadata");
-            }
-            let offset = plane.chunk().offset() as usize;
-            let len = plane.chunk().size() as usize;
+            let chunk_offset = plane.chunk().offset() as usize;
+            let chunk_size = plane.chunk().size() as usize;
             let stride = plane.chunk().stride().unsigned_abs() as usize;
-            if diagnostic {
-                eprintln!(
-                    "PipeWire callback: data type={:?} pointer={:?}",
-                    plane.type_(),
-                    plane.as_raw().data
-                );
-                eprintln!("PipeWire callback: data flags={:?}", plane.flags());
-                eprintln!(
-                    "PipeWire callback: raw fd={} mapoffset={} maxsize={}",
-                    plane.as_raw().fd,
-                    plane.as_raw().mapoffset,
-                    plane.as_raw().maxsize
-                );
-            }
-            if diagnostic {
-                eprintln!("PipeWire callback: chunk offset={offset} size={len} stride={stride}");
-            }
-            let Some(bytes) = plane.data() else {
-                if diagnostic {
-                    eprintln!("PipeWire callback: plane has no mapped data");
-                }
+            let raw = plane.as_raw();
+            let max_size = raw.maxsize as usize;
+            let Some(chunk_end) = chunk_offset.checked_add(chunk_size) else {
                 return;
             };
-            if diagnostic {
-                eprintln!("PipeWire callback: mapped {} bytes", bytes.len());
-            }
-            let end = offset.saturating_add(len).min(bytes.len());
-            if offset >= end {
+            if chunk_end > max_size {
                 return;
             }
+            let map_offset = raw.mapoffset as i64;
+            let fd = raw.fd;
+            let source_data = match plane.type_() {
+                spa::buffer::DataType::MemPtr => {
+                    let Some(bytes) = plane.data() else {
+                        return;
+                    };
+                    let Some(bytes) = bytes.get(chunk_offset..chunk_end) else {
+                        return;
+                    };
+                    bytes.to_vec()
+                }
+                spa::buffer::DataType::MemFd => {
+                    let Some(file_offset) = i64::try_from(chunk_offset)
+                        .ok()
+                        .and_then(|offset| map_offset.checked_add(offset))
+                    else {
+                        return;
+                    };
+                    let mut bytes = vec![0; chunk_size];
+                    let mut read = 0usize;
+                    while read < bytes.len() {
+                        let Some(offset) = i64::try_from(read)
+                            .ok()
+                            .and_then(|read| file_offset.checked_add(read))
+                        else {
+                            return;
+                        };
+                        let result = unsafe {
+                            libc::pread(
+                                fd,
+                                bytes[read..].as_mut_ptr().cast(),
+                                bytes.len() - read,
+                                offset,
+                            )
+                        };
+                        if result <= 0 {
+                            return;
+                        }
+                        read += result as usize;
+                    }
+                    bytes
+                }
+                _ => return,
+            };
             let size = data.format.size();
             let width = size.width;
             let height = size.height;
@@ -235,11 +233,6 @@ fn run_pipewire(
                 return;
             }
             let pixel_format = data.format.format();
-            if diagnostic {
-                eprintln!(
-                    "PipeWire callback: dimensions={width}x{height}, format={pixel_format:?}"
-                );
-            }
             if !matches!(
                 pixel_format,
                 spa::param::video::VideoFormat::BGRA
@@ -261,30 +254,18 @@ fn run_pipewire(
             let Some(output_len) = row_bytes.checked_mul(height as usize) else {
                 return;
             };
-            if stride < row_bytes || end - offset < source_len {
+            if stride < row_bytes || source_data.len() < source_len {
                 return;
             }
             let mut pixels = vec![0; output_len];
-            if diagnostic {
-                eprintln!("PipeWire callback: converting {output_len} bytes");
-            }
             for y in 0..height as usize {
-                if diagnostic && y % 64 == 0 {
-                    eprintln!("PipeWire callback: converting row {y}");
-                }
                 for x in 0..width as usize {
-                    let source = offset + y * stride + x * 4;
+                    let source = y * stride + x * 4;
                     let target = y * row_bytes + x * 4;
-                    if diagnostic && y == 0 && x == 0 {
-                        eprintln!("PipeWire callback: reading source pixel at {source}");
-                    }
-                    let c0 = bytes[source];
-                    let c1 = bytes[source + 1];
-                    let c2 = bytes[source + 2];
-                    let c3 = bytes[source + 3];
-                    if diagnostic && y == 0 && x == 0 {
-                        eprintln!("PipeWire callback: source pixel read");
-                    }
+                    let c0 = source_data[source];
+                    let c1 = source_data[source + 1];
+                    let c2 = source_data[source + 2];
+                    let c3 = source_data[source + 3];
                     let bgra = match pixel_format {
                         spa::param::video::VideoFormat::BGRA => [c0, c1, c2, c3],
                         spa::param::video::VideoFormat::BGRx => [c0, c1, c2, 255],
@@ -292,17 +273,8 @@ fn run_pipewire(
                         spa::param::video::VideoFormat::RGBx => [c2, c1, c0, 255],
                         _ => return,
                     };
-                    if diagnostic && y == 0 && x == 0 {
-                        eprintln!("PipeWire callback: writing destination pixel");
-                    }
                     pixels[target..target + 4].copy_from_slice(&bgra);
-                    if diagnostic && y == 0 && x == 0 {
-                        eprintln!("PipeWire callback: destination pixel written");
-                    }
                 }
-            }
-            if diagnostic {
-                eprintln!("PipeWire callback: conversion complete");
             }
             let frame = Frame {
                 width,
@@ -313,9 +285,6 @@ fn run_pipewire(
                 timestamp_us: now_us(),
             };
             let (lock, ready) = &*data.shared;
-            if diagnostic {
-                eprintln!("PipeWire callback: locking shared frame slot");
-            }
             if let Ok(mut slot) = lock.lock() {
                 *slot = Some(frame);
                 ready.notify_all();
