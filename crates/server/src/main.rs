@@ -5,6 +5,8 @@
 //! Wayland/portal capture and hardware encoders arrive in M2 (see
 //! `ARCHITECTURE.md` §9).
 
+mod cli;
+
 use std::env;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -21,32 +23,44 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
-/// Default listen address: all interfaces, port 4891.
-/// Override with `FOSS_RDP_ADDR=host:port`.
-const DEFAULT_ADDR: &str = "0.0.0.0:4891";
-
-/// Default streaming frame rate (`FOSS_RDP_FPS`).
-const DEFAULT_FPS: u32 = 30;
-
-/// Default encoder bitrate in bits/s (`FOSS_RDP_BITRATE`), 8 Mbps.
-const DEFAULT_BITRATE: u32 = 8_000_000;
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            env::var("RUST_LOG").unwrap_or_else(|_| "foss_rdp_server=info,info".to_string()),
-        )
-        .init();
+    let args = env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| "arguments must be valid UTF-8".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>();
+    let action = args.and_then(|args| cli::parse_args(args, |key| env::var(key).ok()));
+    let config = match action {
+        Ok(cli::Action::Help) => {
+            print!("{}", cli::help());
+            return Ok(());
+        }
+        Ok(cli::Action::Version) => {
+            println!("foss-rdp-server {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Ok(cli::Action::Run(config)) => Arc::new(config),
+        Err(error) => {
+            eprintln!("error: {error}\nTry --help for usage.");
+            std::process::exit(2);
+        }
+    };
+    let filter = tracing_subscriber::EnvFilter::try_new(&config.log)
+        .map_err(|error| format!("invalid --log filter: {error}"))?;
+    tracing_subscriber::fmt().with_env_filter(filter).init();
 
-    let addr = env::var("FOSS_RDP_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.to_string());
-    let listener = TcpListener::bind(&addr).await?;
-    info!("foss-rdp server listening on {addr}");
+    let listener = TcpListener::bind(&config.address).await?;
+    info!("foss-rdp server listening on {}", listener.local_addr()?);
+    warn!("server connections are unauthenticated and unencrypted; use only on a trusted network");
 
     loop {
         let (stream, peer) = listener.accept().await?;
+        let config = Arc::clone(&config);
         tokio::spawn(async move {
-            if let Err(err) = handle_client(stream).await {
+            if let Err(err) = handle_client(stream, config).await {
                 warn!("connection from {peer} ended with error: {err}");
             } else {
                 info!("connection from {peer} closed");
@@ -56,7 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Handle one client connection: handshake, then the session loop.
-async fn handle_client(stream: TcpStream) -> Result<(), TransportError> {
+async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<(), TransportError> {
     let (mut reader, mut writer) = FramedConnection::from_stream(stream).split();
 
     // All outgoing messages funnel through one channel so the session loop
@@ -94,7 +108,7 @@ async fn handle_client(stream: TcpStream) -> Result<(), TransportError> {
             out_tx
                 .send(ServerMessage::Hello {
                     version: PROTOCOL_VERSION,
-                    server_name: server_name(),
+                    server_name: config.name.clone(),
                     // Pairing/token authentication is planned (ARCHITECTURE.md §5).
                     auth_required: false,
                 })
@@ -141,7 +155,7 @@ async fn handle_client(stream: TcpStream) -> Result<(), TransportError> {
                         .ok();
                     continue;
                 }
-                match start_stream(display, &out_tx).await {
+                match start_stream(config.display.unwrap_or(display), &out_tx, &config).await {
                     Ok(new_job) => job = Some(new_job),
                     Err(message) => {
                         out_tx.send(ServerMessage::Error { message }).await.ok();
@@ -155,9 +169,12 @@ async fn handle_client(stream: TcpStream) -> Result<(), TransportError> {
                 }
             }
             ClientMessage::Input { event } => {
-                let worker = input.get_or_insert_with(start_input_worker);
-                if worker.sender.send(event).await.is_err() {
-                    warn!("input worker stopped unexpectedly");
+                if !config.no_input {
+                    let worker = input
+                        .get_or_insert_with(|| start_input_worker(config.input_backend.clone()));
+                    if worker.sender.send(event).await.is_err() {
+                        warn!("input worker stopped unexpectedly");
+                    }
                 }
             }
             ClientMessage::Auth { .. } => {
@@ -201,16 +218,11 @@ struct StreamJob {
 async fn start_stream(
     display_index: u32,
     out_tx: &mpsc::Sender<ServerMessage>,
+    config: &cli::Config,
 ) -> Result<StreamJob, String> {
-    let fps: u32 = env::var("FOSS_RDP_FPS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(DEFAULT_FPS)
-        .clamp(1, 240);
-    let bitrate: u32 = env::var("FOSS_RDP_BITRATE")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(DEFAULT_BITRATE);
+    let fps = config.fps;
+    let bitrate = config.bitrate;
+    let capture_backend = config.capture_backend.clone();
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_task = stop.clone();
@@ -220,8 +232,8 @@ async fn start_stream(
     // Wayland backend owns a Tokio runtime and blocks on portal operations.
     let handle = tokio::task::spawn_blocking(move || {
         let setup = || -> Result<_, String> {
-            let capture =
-                platform::create_capture(None, display_index).map_err(|e| e.to_string())?;
+            let capture = platform::create_capture(capture_backend.as_deref(), display_index)
+                .map_err(|e| e.to_string())?;
             let (width, height) = capture.dimensions();
             if width == 0 || height == 0 {
                 return Err(format!("display {display_index} reports {width}x{height}"));
@@ -277,8 +289,8 @@ struct InputJob {
     handle: tokio::task::JoinHandle<()>,
 }
 
-fn start_input_worker() -> InputJob {
-    start_input_worker_with(|| platform::create_input_injector(None))
+fn start_input_worker(backend: Option<String>) -> InputJob {
+    start_input_worker_with(move || platform::create_input_injector(backend.as_deref()))
 }
 
 fn start_input_worker_with(
@@ -404,14 +416,6 @@ fn stream_loop(
     }
 }
 
-/// Server display name: hostname, falling back to a generic label.
-fn server_name() -> String {
-    env::var("FOSS_RDP_NAME")
-        .or_else(|_| env::var("HOSTNAME"))
-        .or_else(|_| env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "foss-rdp server".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,7 +485,24 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
                 let (stream, _) = listener.accept().await.unwrap();
-                handle_client(stream).await.unwrap();
+                let cli::Action::Run(config) = cli::parse_args(
+                    [
+                        "--fps",
+                        "11",
+                        "--display",
+                        "0",
+                        "--name",
+                        "configured-server",
+                        "--no-input",
+                    ]
+                    .into_iter()
+                    .map(str::to_owned),
+                    |_| None,
+                )
+                .unwrap() else {
+                    panic!("expected config")
+                };
+                handle_client(stream, Arc::new(config)).await.unwrap();
             });
             let mut client = FramedConnection::connect(&addr.to_string()).await.unwrap();
             client
@@ -493,16 +514,16 @@ mod tests {
                 .unwrap();
             assert!(matches!(
                 client.recv_message::<ServerMessage>().await.unwrap(),
-                Some(ServerMessage::Hello { .. })
+                Some(ServerMessage::Hello { server_name, .. }) if server_name == "configured-server"
             ));
             for attempt in 0..2 {
                 client
-                    .send(&ClientMessage::StartStream { display: 0 })
+                    .send(&ClientMessage::StartStream { display: 999 })
                     .await
                     .unwrap();
                 let started = client.recv_message::<ServerMessage>().await.unwrap();
                 assert!(
-                    matches!(started, Some(ServerMessage::StreamStarted { .. })),
+                    matches!(started, Some(ServerMessage::StreamStarted { fps: 11, .. })),
                     "{started:?}"
                 );
                 let frame = client.recv_message::<ServerMessage>().await.unwrap();

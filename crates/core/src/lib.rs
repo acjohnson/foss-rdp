@@ -11,6 +11,7 @@
 //! module rather than restructuring the pipeline.
 
 pub mod capture;
+pub mod cli;
 pub mod codec;
 pub mod input;
 pub mod platform;
