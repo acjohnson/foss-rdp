@@ -12,21 +12,20 @@ use windows::core::{Interface, HRESULT};
 use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, IDXGIOutput1, IDXGIOutputDuplication, DXGI_OUTDUPL_FRAME_INFO,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY, XBUTTON1, XBUTTON2,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY, XBUTTON1, XBUTTON2,
 };
 
 use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat};
@@ -98,7 +97,12 @@ impl DxgiCapture {
         let output1: IDXGIOutput1 = output.cast().map_err(failed)?;
         let duplication = unsafe { output1.DuplicateOutput(&device) }.map_err(failed)?;
         let desc = unsafe { output.GetDesc() }.map_err(failed)?;
-        let RECT { left, top, right, bottom } = desc.DesktopCoordinates;
+        let RECT {
+            left,
+            top,
+            right,
+            bottom,
+        } = desc.DesktopCoordinates;
         let width = right.saturating_sub(left) as u32;
         let height = bottom.saturating_sub(top) as u32;
         if width == 0 || height == 0 {
@@ -114,17 +118,18 @@ impl DxgiCapture {
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Usage: D3D11_USAGE_STAGING,
             BindFlags: 0,
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             MiscFlags: 0,
         };
         let mut staging = None;
-        unsafe {
-            device.CreateTexture2D(&texture_desc, None, Some(&mut staging))
-        }
-        .map_err(failed)?;
+        unsafe { device.CreateTexture2D(&texture_desc, None, Some(&mut staging)) }
+            .map_err(failed)?;
         let staging = staging.ok_or(CaptureError::Failed(
             "D3D11 staging texture creation returned null".into(),
         ))?;
@@ -151,14 +156,17 @@ impl Capture for DxgiCapture {
     fn capture(&mut self) -> Result<Frame, CaptureError> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
-        unsafe { self.duplication.AcquireNextFrame(1000, &mut info, &mut resource) }
-            .map_err(|error| {
-                if error.code() == HRESULT(0x887A0027u32 as i32) {
-                    CaptureError::Failed("timed out waiting for a DXGI desktop frame".into())
-                } else {
-                    CaptureError::Failed(error.to_string())
-                }
-            })?;
+        unsafe {
+            self.duplication
+                .AcquireNextFrame(1000, &mut info, &mut resource)
+        }
+        .map_err(|error| {
+            if error.code() == HRESULT(0x887A0027u32 as i32) {
+                CaptureError::Failed("timed out waiting for a DXGI desktop frame".into())
+            } else {
+                CaptureError::Failed(error.to_string())
+            }
+        })?;
         let result = (|| {
             let resource = resource.ok_or(CaptureError::Failed(
                 "DXGI returned no frame resource".into(),
@@ -240,9 +248,8 @@ impl InputInjector for SendInputInjector {
             InputEvent::Key {
                 keysym, pressed, ..
             } => {
-                let vk = virtual_key(keysym).ok_or_else(|| {
-                    InputError::Failed(format!("unsupported keysym {keysym:#x}"))
-                })?;
+                let vk = virtual_key(keysym)
+                    .ok_or_else(|| InputError::Failed(format!("unsupported keysym {keysym:#x}")))?;
                 let input = INPUT {
                     r#type: INPUT_KEYBOARD,
                     Anonymous: INPUT_0 {
@@ -263,10 +270,20 @@ impl InputInjector for SendInputInjector {
             }
             InputEvent::Wheel { dx, dy } => {
                 if dy != 0.0 {
-                    send_mouse(0, 0, ((dy * 120.0).round() as i32) as u32, MOUSEEVENTF_WHEEL)?;
+                    send_mouse(
+                        0,
+                        0,
+                        ((dy * 120.0).round() as i32) as u32,
+                        MOUSEEVENTF_WHEEL,
+                    )?;
                 }
                 if dx != 0.0 {
-                    send_mouse(0, 0, ((dx * 120.0).round() as i32) as u32, MOUSEEVENTF_HWHEEL)?;
+                    send_mouse(
+                        0,
+                        0,
+                        ((dx * 120.0).round() as i32) as u32,
+                        MOUSEEVENTF_HWHEEL,
+                    )?;
                 }
                 Ok(())
             }
@@ -301,32 +318,34 @@ fn send(input: &INPUT) -> Result<(), InputError> {
     if sent == 1 {
         Ok(())
     } else {
-        Err(InputError::Failed("SendInput did not inject the event".into()))
+        Err(InputError::Failed(
+            "SendInput did not inject the event".into(),
+        ))
     }
 }
 
 fn virtual_key(keysym: u32) -> Option<u16> {
     match keysym {
         0x20..=0x7e => Some((keysym as u8).to_ascii_uppercase() as u16),
-        0xff08 => Some(0x08), // BackSpace
-        0xff09 => Some(0x09), // Tab
-        0xff0d => Some(0x0d), // Return
-        0xff1b => Some(0x1b), // Escape
-        0xffff => Some(0x2e), // Delete
-        0xff50 => Some(0x24), // Home
-        0xff51 => Some(0x25), // Left
-        0xff52 => Some(0x26), // Up
-        0xff53 => Some(0x27), // Right
-        0xff54 => Some(0x28), // Down
-        0xff55 => Some(0x21), // Page Up
-        0xff56 => Some(0x22), // Page Down
-        0xff57 => Some(0x23), // End
-        0xffe1 => Some(0xa0), // Shift_L
-        0xffe2 => Some(0xa1), // Shift_R
-        0xffe3 => Some(0xa2), // Control_L
-        0xffe4 => Some(0xa3), // Control_R
-        0xffe9 => Some(0xa4), // Alt_L
-        0xffea => Some(0xa5), // Alt_R
+        0xff08 => Some(0x08),                                       // BackSpace
+        0xff09 => Some(0x09),                                       // Tab
+        0xff0d => Some(0x0d),                                       // Return
+        0xff1b => Some(0x1b),                                       // Escape
+        0xffff => Some(0x2e),                                       // Delete
+        0xff50 => Some(0x24),                                       // Home
+        0xff51 => Some(0x25),                                       // Left
+        0xff52 => Some(0x26),                                       // Up
+        0xff53 => Some(0x27),                                       // Right
+        0xff54 => Some(0x28),                                       // Down
+        0xff55 => Some(0x21),                                       // Page Up
+        0xff56 => Some(0x22),                                       // Page Down
+        0xff57 => Some(0x23),                                       // End
+        0xffe1 => Some(0xa0),                                       // Shift_L
+        0xffe2 => Some(0xa1),                                       // Shift_R
+        0xffe3 => Some(0xa2),                                       // Control_L
+        0xffe4 => Some(0xa3),                                       // Control_R
+        0xffe9 => Some(0xa4),                                       // Alt_L
+        0xffea => Some(0xa5),                                       // Alt_R
         0xffbe..=0xffc9 => Some((0x70 + (keysym - 0xffbe)) as u16), // F1..F12
         _ => None,
     }

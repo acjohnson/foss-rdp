@@ -47,10 +47,9 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
             .map_err(failed)?
             .response()
             .map_err(failed)?;
-        let stream = response
-            .streams()
-            .first()
-            .ok_or(CaptureError::Failed("portal returned no screen streams".into()))?;
+        let stream = response.streams().first().ok_or(CaptureError::Failed(
+            "portal returned no screen streams".into(),
+        ))?;
         let node_id = stream.pipe_wire_node_id();
         let size = stream.size().unwrap_or((0, 0));
         let fd = portal
@@ -68,13 +67,9 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
     let worker = thread::Builder::new()
         .name("foss-rdp-pipewire".into())
         .spawn(move || {
-            if let Err(error) = run_pipewire(
-                node_id,
-                fd,
-                worker_shared,
-                worker_stop,
-                ready_tx.clone(),
-            ) {
+            if let Err(error) =
+                run_pipewire(node_id, fd, worker_shared, worker_stop, ready_tx.clone())
+            {
                 let _ = ready_tx.send(Err(error));
             }
         })
@@ -118,7 +113,8 @@ fn run_pipewire(
 
     pw::init();
     let mainloop = pw::main_loop::MainLoopBox::new(None).map_err(|e| e.to_string())?;
-    let context = pw::context::ContextBox::new(mainloop.loop_(), None).map_err(|e| e.to_string())?;
+    let context =
+        pw::context::ContextBox::new(mainloop.loop_(), None).map_err(|e| e.to_string())?;
     let core = context.connect_fd(fd, None).map_err(|e| e.to_string())?;
 
     let listener_shared = Arc::clone(&shared);
@@ -196,9 +192,8 @@ fn run_pipewire(
         .map_err(|e| e.to_string())?;
 
     let format_bytes = video_format_pod();
-    let mut params = [
-        spa::pod::Pod::from_bytes(&format_bytes).ok_or("invalid PipeWire format pod")?,
-    ];
+    let mut params =
+        [spa::pod::Pod::from_bytes(&format_bytes).ok_or("invalid PipeWire format pod")?];
     stream
         .connect(
             spa::utils::Direction::Input,
@@ -233,20 +228,35 @@ fn video_format_pod() -> Vec<u8> {
         ),
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoFormat,
-            Choice, Enum, Id,
+            Choice,
+            Enum,
+            Id,
             spa::param::video::VideoFormat::BGRA,
             spa::param::video::VideoFormat::BGRA
         ),
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoSize,
-            Choice, Range, Rectangle,
-            spa::utils::Rectangle { width: 1920, height: 1080 },
-            spa::utils::Rectangle { width: 1, height: 1 },
-            spa::utils::Rectangle { width: 8192, height: 8192 }
+            Choice,
+            Range,
+            Rectangle,
+            spa::utils::Rectangle {
+                width: 1920,
+                height: 1080
+            },
+            spa::utils::Rectangle {
+                width: 1,
+                height: 1
+            },
+            spa::utils::Rectangle {
+                width: 8192,
+                height: 8192
+            }
         ),
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoFramerate,
-            Choice, Range, Fraction,
+            Choice,
+            Range,
+            Fraction,
             spa::utils::Fraction { num: 30, denom: 1 },
             spa::utils::Fraction { num: 1, denom: 1 },
             spa::utils::Fraction { num: 120, denom: 1 }
@@ -319,7 +329,9 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
     use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
     let runtime = Runtime::new().map_err(input_failed)?;
     let (portal, session, stream_id, width, height) = runtime.block_on(async {
-        use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+        use ashpd::desktop::screencast::{
+            CursorMode, Screencast, SelectSourcesOptions, SourceType,
+        };
         let portal = RemoteDesktop::new().await.map_err(input_failed)?;
         let screencast = Screencast::new().await.map_err(input_failed)?;
         let session = portal
@@ -351,10 +363,9 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
             .map_err(input_failed)?
             .response()
             .map_err(input_failed)?;
-        let stream = response
-            .streams()
-            .first()
-            .ok_or(InputError::Failed("portal returned no screen streams".into()))?;
+        let stream = response.streams().first().ok_or(InputError::Failed(
+            "portal returned no screen streams".into(),
+        ))?;
         let (width, height) = stream.size().unwrap_or((1, 1));
         Ok::<_, InputError>((
             portal,
@@ -423,12 +434,18 @@ impl InputInjector for PortalInput {
                         )
                         .await
                         .map_err(input_failed)
-                },
-                InputEvent::Key { keysym, pressed, .. } => portal
+                }
+                InputEvent::Key {
+                    keysym, pressed, ..
+                } => portal
                     .notify_keyboard_keysym(
                         session,
                         keysym as i32,
-                        if pressed { KeyState::Pressed } else { KeyState::Released },
+                        if pressed {
+                            KeyState::Pressed
+                        } else {
+                            KeyState::Released
+                        },
                         Default::default(),
                     )
                     .await
