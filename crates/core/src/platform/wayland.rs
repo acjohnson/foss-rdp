@@ -261,10 +261,16 @@ fn run_pipewire(
                 for x in 0..width as usize {
                     let source = offset + y * stride + x * 4;
                     let target = y * row_bytes + x * 4;
+                    if diagnostic && y == 0 && x == 0 {
+                        eprintln!("PipeWire callback: reading source pixel at {source}");
+                    }
                     let c0 = bytes[source];
                     let c1 = bytes[source + 1];
                     let c2 = bytes[source + 2];
                     let c3 = bytes[source + 3];
+                    if diagnostic && y == 0 && x == 0 {
+                        eprintln!("PipeWire callback: source pixel read");
+                    }
                     let bgra = match pixel_format {
                         spa::param::video::VideoFormat::BGRA => [c0, c1, c2, c3],
                         spa::param::video::VideoFormat::BGRx => [c0, c1, c2, 255],
@@ -272,7 +278,13 @@ fn run_pipewire(
                         spa::param::video::VideoFormat::RGBx => [c2, c1, c0, 255],
                         _ => return,
                     };
+                    if diagnostic && y == 0 && x == 0 {
+                        eprintln!("PipeWire callback: writing destination pixel");
+                    }
                     pixels[target..target + 4].copy_from_slice(&bgra);
+                    if diagnostic && y == 0 && x == 0 {
+                        eprintln!("PipeWire callback: destination pixel written");
+                    }
                 }
             }
             if diagnostic {
