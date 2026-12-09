@@ -26,7 +26,6 @@ async fn smoke_options_reach_the_server() {
     let port = listener.local_addr().unwrap().port().to_string();
     let child = Command::new(env!("CARGO_BIN_EXE_foss-rdp-client"))
         .args([
-            "--host",
             "127.0.0.1",
             "--port",
             &port,

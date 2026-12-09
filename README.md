@@ -127,8 +127,8 @@ foss-rdp-client localhost:5000 --frames 60
 From source, replace `foss-rdp-client` with `cargo run -p foss-rdp-client --`.
 The optional positional address remains supported; a hostname or IP without a
 port uses 4891. `--addr` / `--address` provides an alternative to the
-positional address, and cannot be combined with `--host` or `--port`.
-`FOSS_RDP_SERVER` provides a default address and `FOSS_RDP_CLIENT_NAME` a
+positional address, and cannot be combined with `--host`. `--port` can be
+used with an address and overrides its port. `FOSS_RDP_SERVER` provides a default address and `FOSS_RDP_CLIENT_NAME` a
 default client name; CLI arguments take precedence.
 
 | Option | Purpose |
@@ -169,8 +169,8 @@ with artifacts built by CI:
 | `foss-rdp-flutter-linux-x86_64.tar.gz` / `-windows-x86_64.zip` / `-macos-arm64.zip` | Flutter desktop bundles |
 
 The `edge` tag is force-moved to each merge commit, so the release always
-points at the newest `main` build. Android, iOS, and desktop bundle builds run on every PR; desktop shells are
-generated with `flutter create` in CI (never committed) and the main-branch
+points at the newest `main` build. Android, iOS, and desktop bundle builds
+run on every PR; desktop shells are generated with `flutter create` in CI (never committed) and the main-branch
 builds feed the release.
 
 ## Repository layout

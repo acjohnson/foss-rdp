@@ -1,4 +1,4 @@
-use foss_rdp_core::cli::{parse, resolve_endpoint, OptionSpec};
+use foss_rdp_core::cli::{parse, parse_port, resolve_endpoint, OptionSpec};
 use std::time::Duration;
 
 const HELP: &str = "\
@@ -26,7 +26,8 @@ OPTIONS:
 
 CLI options override FOSS_RDP_SERVER and FOSS_RDP_CLIENT_NAME. Host/port
 override individual address components. ADDRESS/--addr/--address cannot be
-combined with --host or --port. For IPv6 with a port, use [ADDRESS]:PORT.
+combined with --host; --port overrides the address port. For IPv6 with a port,
+use [ADDRESS]:PORT.
 ";
 
 const SPECS: &[OptionSpec] = &[
@@ -149,14 +150,24 @@ where
         return Err("supply only one of ADDRESS, --addr, and --address".into());
     }
     let env_addr = env("FOSS_RDP_SERVER");
-    let endpoint = resolve_endpoint(
-        addresses.into_iter().flatten().next(),
+    let address = addresses.into_iter().flatten().next();
+    let mut endpoint = resolve_endpoint(
+        address,
         args.value("host"),
-        args.value("port"),
+        if address.is_some() {
+            None
+        } else {
+            args.value("port")
+        },
         env_addr.as_deref(),
         "127.0.0.1",
         false,
     )?;
+    if address.is_some() {
+        if let Some(port) = args.value("port") {
+            endpoint.port = parse_port(port, false)?;
+        }
+    }
     let display = number("display", args.value("display"), 0u32)?;
     let timeout = number("timeout", args.value("timeout"), 45u64)?;
     if timeout == 0 {
@@ -265,6 +276,12 @@ mod tests {
         );
         assert_eq!(parsed.mode, Mode::Smoke { pings: 2 });
         assert_eq!(
+            config(&["localhost:1234", "--port", "5000"], &[])
+                .unwrap()
+                .address,
+            "localhost:5000"
+        );
+        assert_eq!(
             config(&["localhost:1234", "--frames", "5"], &[])
                 .unwrap()
                 .mode,
@@ -282,7 +299,7 @@ mod tests {
             &["--timeout", "0"],
             &["--port", "0"],
             &["--max-fps", "241"],
-            &["--addr", "host:1", "--port", "2"],
+            &["--addr", "host:1", "--host", "other"],
             &["host:1", "other:2"],
             &["--bogus"],
         ] {
