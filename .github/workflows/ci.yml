@@ -41,12 +41,8 @@ jobs:
             exit 0
           fi
           cargo fmt --all
-          git diff -- crates/core/src/platform/wayland.rs | while IFS= read -r line; do
-            line=${line//'%'/'%25'}
-            line=${line//$'\r'/'%0D'}
-            line=${line//$'\n'/'%0A'}
-            echo "::error title=rustfmt-diff::$line"
-          done
+          diff=$(git diff --unified=0 -- crates/core/src/platform/wayland.rs | base64 -w0)
+          echo "::error title=rustfmt-diff-base64::$diff"
           exit 1
 
       - name: Clippy
