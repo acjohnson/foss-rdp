@@ -164,19 +164,52 @@ fn run_pipewire(
             }
         })
         .process(|stream, data| {
+            let diagnostic = data
+                .shared
+                .0
+                .lock()
+                .map(|slot| slot.is_none())
+                .unwrap_or(false);
+            if diagnostic {
+                eprintln!("PipeWire process callback entered");
+            }
+            if diagnostic {
+                eprintln!("PipeWire callback: dequeuing buffer");
+            }
             let Some(mut buffer) = stream.dequeue_buffer() else {
+                if diagnostic {
+                    eprintln!("PipeWire process callback had no buffer");
+                }
                 return;
             };
+            if diagnostic {
+                eprintln!("PipeWire callback: buffer dequeued");
+            }
             let datas = buffer.datas_mut();
+            if diagnostic {
+                eprintln!("PipeWire callback: {} planes", datas.len());
+            }
             let Some(plane) = datas.first_mut() else {
                 return;
             };
+            if diagnostic {
+                eprintln!("PipeWire callback: reading chunk metadata");
+            }
             let offset = plane.chunk().offset() as usize;
             let len = plane.chunk().size() as usize;
             let stride = plane.chunk().stride().unsigned_abs() as usize;
+            if diagnostic {
+                eprintln!("PipeWire callback: chunk offset={offset} size={len} stride={stride}");
+            }
             let Some(bytes) = plane.data() else {
+                if diagnostic {
+                    eprintln!("PipeWire callback: plane has no mapped data");
+                }
                 return;
             };
+            if diagnostic {
+                eprintln!("PipeWire callback: mapped {} bytes", bytes.len());
+            }
             let end = offset.saturating_add(len).min(bytes.len());
             if offset >= end {
                 return;
