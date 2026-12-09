@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Run Cargo without a pipe and surface structured rustc failures as GH annotations."""
+
+import json
+import subprocess
+import sys
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("usage: cargo-diagnostics.py COMMAND [ARGS...]", file=sys.stderr)
+        return 2
+
+    result = subprocess.run(sys.argv[1:], text=True, capture_output=True, check=False)
+    diagnostics = []
+    for line in result.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if message.get("reason") != "compiler-message":
+            continue
+        compiler_message = message.get("message", {})
+        if compiler_message.get("level") != "error":
+            continue
+        rendered = compiler_message.get("rendered") or compiler_message.get("message", "Cargo error")
+        diagnostics.append(rendered.rstrip())
+        for span in compiler_message.get("spans", []):
+            if not span.get("is_primary"):
+                continue
+            path = span.get("file_name", "")
+            line = span.get("line_start", 1)
+            text = compiler_message.get("message", "Cargo compilation error")
+            print(f"::error file={path},line={line}::{text}")
+
+    if result.returncode == 0:
+        print("Cargo completed successfully.")
+        return 0
+
+    if diagnostics:
+        print("\n".join(diagnostics))
+    else:
+        tail = (result.stdout + "\n" + result.stderr).splitlines()[-100:]
+        print("\n".join(tail))
+        print("::error::Cargo command failed; see the diagnostic tail above.")
+    return result.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

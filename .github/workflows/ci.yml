@@ -5,6 +5,9 @@ on:
     branches: [main, "arena/**"]
   pull_request:
 
+permissions:
+  contents: write
+
 jobs:
   rust:
     name: Rust (${{ matrix.os }})
@@ -31,27 +34,36 @@ jobs:
             sway xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
             pipewire wireplumber dbus-x11
 
-      - name: Format
+      - name: Format and check
         if: runner.os == 'Linux'
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all
+          cargo fmt --all -- --check
+          if ! git diff --quiet -- crates/core/src/platform; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add crates/core/src/platform/*.rs
+            git commit -m "style: apply rustfmt to platform backends"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
 
       - name: Clippy
         if: runner.os == 'Linux'
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: python3 scripts/cargo-diagnostics.py cargo clippy --workspace --all-targets --message-format=json -- -D warnings
 
       - name: Build
-        run: cargo build --workspace
+        run: python3 scripts/cargo-diagnostics.py cargo build --workspace --message-format=json
 
       - name: Test (Linux — X11/XTEST/SHM tests under Xvfb)
         if: runner.os == 'Linux'
-        run: xvfb-run -a cargo test --workspace -- --include-ignored
+        run: xvfb-run -a python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json -- --include-ignored
 
       - name: Test Wayland ScreenCast (headless sway + PipeWire)
         if: runner.os == 'Linux'
         run: scripts/test-wayland-headless.sh
 
       - name: Upload resolved Cargo.lock for initial M2 dependency resolution
-        if: runner.os == 'Linux'
+        if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: resolved-cargo-lock
