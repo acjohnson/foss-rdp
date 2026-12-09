@@ -12,6 +12,10 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # The runners' current Xcode rejects rust's default macOS deployment floor
+    # (10.12) at link time; harmless env on Linux/Windows.
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
     strategy:
       fail-fast: false
       matrix:
@@ -201,6 +205,10 @@ jobs:
   flutter-ios:
     name: Flutter (ios)
     runs-on: macos-latest
+    # rustc's aarch64-apple-ios default floor is iOS 10.0, which the runner's
+    # Xcode 26 clang rejects as an invalid deployment version at link time.
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: '17.0'
     steps:
       - uses: actions/checkout@v4
 
