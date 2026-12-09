@@ -30,7 +30,9 @@ def main() -> int:
                 continue
             path = span.get("file_name", "")
             line = span.get("line_start", 1)
-            text = compiler_message.get("message", "Cargo compilation error")
+            rendered = compiler_message.get("rendered") or compiler_message.get("message", "Cargo error")
+            text = " | ".join(rendered.splitlines())
+            text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
             print(f"::error file={path},line={line}::{text}")
 
     if result.returncode == 0:

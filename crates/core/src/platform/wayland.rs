@@ -34,8 +34,8 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
             .select_sources(
                 &session,
                 SelectSourcesOptions::default()
-                    .set_cursor_mode(CursorMode::EMBEDDED)
-                    .set_sources(SourceType::MONITOR)
+                    .set_cursor_mode(CursorMode::Embedded)
+                    .set_sources(SourceType::Monitor)
                     .set_multiple(false)
                     .set_persist_mode(PersistMode::DoNot),
             )
@@ -342,7 +342,7 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
             .select_devices(
                 &session,
                 SelectDevicesOptions::default()
-                    .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER),
+                    .set_devices(DeviceType::Keyboard | DeviceType::Pointer),
             )
             .await
             .map_err(input_failed)?;
@@ -350,8 +350,8 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
             .select_sources(
                 &session,
                 SelectSourcesOptions::default()
-                    .set_cursor_mode(CursorMode::EMBEDDED)
-                    .set_sources(SourceType::MONITOR)
+                    .set_cursor_mode(CursorMode::Embedded)
+                    .set_sources(SourceType::Monitor)
                     .set_multiple(false)
                     .set_persist_mode(PersistMode::DoNot),
             )
