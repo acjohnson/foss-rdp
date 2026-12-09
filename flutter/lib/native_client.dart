@@ -1,0 +1,302 @@
+import 'dart:ffi' as ffi;
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:ffi/ffi.dart';
+
+final class _NativeSession extends ffi.Opaque {}
+
+final class _NativeStreamInfo extends ffi.Struct {
+  @ffi.Uint32()
+  external int width;
+
+  @ffi.Uint32()
+  external int height;
+
+  @ffi.Uint32()
+  external int fps;
+}
+
+final class _NativeFrame extends ffi.Struct {
+  @ffi.Uint32()
+  external int width;
+
+  @ffi.Uint32()
+  external int height;
+
+  @ffi.IntPtr()
+  external int stride;
+
+  @ffi.IntPtr()
+  external int len;
+
+  external ffi.Pointer<ffi.Uint8> data;
+}
+
+typedef _ConnectNative = ffi.Pointer<_NativeSession> Function(
+  ffi.Pointer<Utf8>,
+  ffi.Uint16,
+  ffi.Uint32,
+  ffi.Pointer<_NativeStreamInfo>,
+  ffi.Pointer<ffi.Pointer<ffi.Int8>>,
+);
+typedef _ConnectDart = ffi.Pointer<_NativeSession> Function(
+  ffi.Pointer<Utf8>,
+  int,
+  int,
+  ffi.Pointer<_NativeStreamInfo>,
+  ffi.Pointer<ffi.Pointer<ffi.Int8>>,
+);
+
+typedef _PollNative = ffi.Int32 Function(
+  ffi.Pointer<_NativeSession>,
+  ffi.Uint32,
+  ffi.Pointer<ffi.Pointer<_NativeFrame>>,
+  ffi.Pointer<ffi.Pointer<ffi.Int8>>,
+);
+typedef _PollDart = int Function(
+  ffi.Pointer<_NativeSession>,
+  int,
+  ffi.Pointer<ffi.Pointer<_NativeFrame>>,
+  ffi.Pointer<ffi.Pointer<ffi.Int8>>,
+);
+typedef _DisconnectNative = ffi.Void Function(ffi.Pointer<_NativeSession>);
+typedef _DisconnectDart = void Function(ffi.Pointer<_NativeSession>);
+typedef _FrameFreeNative = ffi.Void Function(ffi.Pointer<_NativeFrame>);
+typedef _FrameFreeDart = void Function(ffi.Pointer<_NativeFrame>);
+typedef _StringFreeNative = ffi.Void Function(ffi.Pointer<ffi.Int8>);
+typedef _StringFreeDart = void Function(ffi.Pointer<ffi.Int8>);
+typedef _PointerMoveNative = ffi.Int32 Function(
+  ffi.Pointer<_NativeSession>,
+  ffi.Float,
+  ffi.Float,
+);
+typedef _PointerMoveDart = int Function(
+  ffi.Pointer<_NativeSession>,
+  double,
+  double,
+);
+typedef _PointerButtonNative = ffi.Int32 Function(
+  ffi.Pointer<_NativeSession>,
+  ffi.Uint8,
+  ffi.Uint8,
+);
+typedef _PointerButtonDart = int Function(
+  ffi.Pointer<_NativeSession>,
+  int,
+  int,
+);
+typedef _KeyNative = ffi.Int32 Function(
+  ffi.Pointer<_NativeSession>,
+  ffi.Uint32,
+  ffi.Uint8,
+  ffi.Uint8,
+);
+typedef _KeyDart = int Function(
+  ffi.Pointer<_NativeSession>,
+  int,
+  int,
+  int,
+);
+typedef _WheelNative = ffi.Int32 Function(
+  ffi.Pointer<_NativeSession>,
+  ffi.Float,
+  ffi.Float,
+);
+typedef _WheelDart = int Function(
+  ffi.Pointer<_NativeSession>,
+  double,
+  double,
+);
+
+/// Loaded Rust FFI entry points. Create one instance per isolate.
+final class _NativeApi {
+  _NativeApi() : _library = _openLibrary() {
+    _connect = _library.lookupFunction<_ConnectNative, _ConnectDart>(
+      'frdp_session_connect',
+    );
+    _poll = _library.lookupFunction<_PollNative, _PollDart>(
+      'frdp_session_poll_frame',
+    );
+    _disconnect = _library.lookupFunction<_DisconnectNative, _DisconnectDart>(
+      'frdp_session_disconnect',
+    );
+    _frameFree = _library.lookupFunction<_FrameFreeNative, _FrameFreeDart>(
+      'frdp_frame_free',
+    );
+    _stringFree = _library.lookupFunction<_StringFreeNative, _StringFreeDart>(
+      'frdp_string_free',
+    );
+    _pointerMove =
+        _library.lookupFunction<_PointerMoveNative, _PointerMoveDart>(
+      'frdp_session_pointer_move',
+    );
+    _pointerButton =
+        _library.lookupFunction<_PointerButtonNative, _PointerButtonDart>(
+      'frdp_session_pointer_button',
+    );
+    _key = _library.lookupFunction<_KeyNative, _KeyDart>('frdp_session_key');
+    _wheel = _library.lookupFunction<_WheelNative, _WheelDart>(
+      'frdp_session_wheel',
+    );
+  }
+
+  final ffi.DynamicLibrary _library;
+  late final _ConnectDart _connect;
+  late final _PollDart _poll;
+  late final _DisconnectDart _disconnect;
+  late final _FrameFreeDart _frameFree;
+  late final _StringFreeDart _stringFree;
+  late final _PointerMoveDart _pointerMove;
+  late final _PointerButtonDart _pointerButton;
+  late final _KeyDart _key;
+  late final _WheelDart _wheel;
+
+  static ffi.DynamicLibrary _openLibrary() {
+    if (Platform.isIOS) {
+      // The Rust static library must be linked into the iOS Runner target.
+      return ffi.DynamicLibrary.process();
+    }
+    if (Platform.isWindows) {
+      return ffi.DynamicLibrary.open('foss_rdp_ffi.dll');
+    }
+    if (Platform.isMacOS) {
+      return ffi.DynamicLibrary.open('libfoss_rdp_ffi.dylib');
+    }
+    return ffi.DynamicLibrary.open('libfoss_rdp_ffi.so');
+  }
+
+  static Map<String, int> connectInWorker(
+    String host,
+    int port,
+    int display,
+  ) {
+    final api = _NativeApi();
+    final nativeHost = host.toNativeUtf8();
+    final info = calloc<_NativeStreamInfo>();
+    final error = calloc<ffi.Pointer<ffi.Int8>>();
+    try {
+      final handle = api._connect(
+        nativeHost,
+        port,
+        display,
+        info,
+        error,
+      );
+      if (handle.address == 0) {
+        final message = error.value.address == 0
+            ? 'Could not connect to the server.'
+            : error.value.cast<Utf8>().toDartString();
+        if (error.value.address != 0) {
+          api._stringFree(error.value);
+        }
+        throw StateError(message);
+      }
+      return {
+        'handle': handle.address,
+        'width': info.ref.width,
+        'height': info.ref.height,
+        'fps': info.ref.fps,
+      };
+    } finally {
+      calloc.free(error);
+      calloc.free(info);
+      calloc.free(nativeHost);
+    }
+  }
+}
+
+/// A copied decoded frame that is safe to retain on the Dart side.
+final class NativeVideoFrame {
+  const NativeVideoFrame({
+    required this.width,
+    required this.height,
+    required this.stride,
+    required this.rgba,
+  });
+
+  final int width;
+  final int height;
+  final int stride;
+  final Uint8List rgba;
+}
+
+/// One active server connection and its negotiated stream dimensions.
+final class NativeSession {
+  NativeSession._(this._api, this._handle, this.width, this.height, this.fps);
+
+  final _NativeApi _api;
+  final ffi.Pointer<_NativeSession> _handle;
+  final int width;
+  final int height;
+  final int fps;
+  bool _closed = false;
+
+  static Future<NativeSession> connect({
+    required String host,
+    required int port,
+    int display = 0,
+  }) async {
+    final result = await Isolate.run(
+      () => _NativeApi.connectInWorker(host, port, display),
+    );
+    final api = _NativeApi();
+    return NativeSession._(
+      api,
+      ffi.Pointer<_NativeSession>.fromAddress(result['handle']!),
+      result['width']!,
+      result['height']!,
+      result['fps']!,
+    );
+  }
+
+  /// Returns a copied RGBA frame, or null when no frame is queued.
+  NativeVideoFrame? pollFrame() {
+    if (_closed) return null;
+    final frameOut = calloc<ffi.Pointer<_NativeFrame>>();
+    final error = calloc<ffi.Pointer<ffi.Int8>>();
+    try {
+      final status = _api._poll(_handle, 0, frameOut, error);
+      if (status == 1) return null;
+      if (status < 0) {
+        final message = error.value.address == 0
+            ? 'The stream ended unexpectedly.'
+            : error.value.cast<Utf8>().toDartString();
+        throw StateError(message);
+      }
+      final frame = frameOut.value;
+      try {
+        return NativeVideoFrame(
+          width: frame.ref.width,
+          height: frame.ref.height,
+          stride: frame.ref.stride,
+          rgba: Uint8List.fromList(frame.ref.data.asTypedList(frame.ref.len)),
+        );
+      } finally {
+        _api._frameFree(frame);
+      }
+    } finally {
+      if (error.value.address != 0) _api._stringFree(error.value);
+      calloc.free(error);
+      calloc.free(frameOut);
+    }
+  }
+
+  int pointerMove(double x, double y) =>
+      _api._pointerMove(_handle, x, y);
+
+  int pointerButton(int button, bool pressed) =>
+      _api._pointerButton(_handle, button, pressed ? 1 : 0);
+
+  int key(int keysym, bool pressed, int modifiers) =>
+      _api._key(_handle, keysym, pressed ? 1 : 0, modifiers);
+
+  int wheel(double dx, double dy) => _api._wheel(_handle, dx, dy);
+
+  void disconnect() {
+    if (_closed) return;
+    _closed = true;
+    _api._disconnect(_handle);
+  }
+}

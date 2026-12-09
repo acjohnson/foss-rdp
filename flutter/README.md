@@ -21,23 +21,27 @@ flutter run
 `analysis_options.yaml` — it only adds the platform folders
 (`android/`, `ios/`, `linux/`, `macos/`, `windows/`).
 
-## Wiring the Rust core (M3)
+## Rust core bridge (M3)
 
-1. Build the FFI library for your target:
+The C ABI and its matching header are in `crates/ffi/`. Build the library for
+its target with:
 
-   ```sh
-   cargo build -p foss-rdp-ffi --release
-   # linux:   target/release/libfoss_rdp_ffi.so
-   # macOS:   target/release/libfoss_rdp_ffi.dylib
-   # windows: target/release/foss_rdp_ffi.dll
-   ```
+```sh
+cargo build -p foss-rdp-ffi --release
+```
 
-2. Copy the library next to the app entry point (or add its directory to the
-   app bundle / `pubspec.yaml` `assets` + loader path per platform).
+Library names are `libfoss_rdp_ffi.so` (Linux/Android),
+`libfoss_rdp_ffi.dylib` (macOS), and `foss_rdp_ffi.dll` (Windows). On Android,
+place the target library under `android/app/src/main/jniLibs/<abi>/`. Desktop
+libraries must be available beside the application or on the platform library
+search path. iOS requires linking the Rust static library into the Runner; the
+Dart loader resolves those symbols from the process image.
 
-3. The Dart side loads it with `DynamicLibrary.open(...)` — see the
-   `TODO(M3)` in `lib/main.dart` for the exact signatures (`frdp_version`,
-   `frdp_ping`, …).
+The session API connects, requests a stream, decodes H.264 frames on a Rust
+worker, returns RGBA buffers, and queues normalized pointer/keyboard input.
+Connection setup is synchronous at the native boundary, so Flutter should call
+it from a background isolate. The C declarations and ownership rules are
+specified in `crates/ffi/include/foss_rdp.h`.
 
 ## Layout
 

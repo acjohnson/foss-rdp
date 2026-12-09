@@ -13,4 +13,7 @@ crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 foss-rdp-client = { workspace = true }
+foss-rdp-core = { workspace = true }
+foss-rdp-protocol = { workspace = true }
+foss-rdp-transport = { workspace = true }
 tokio = { workspace = true }

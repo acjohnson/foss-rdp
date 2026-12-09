@@ -102,6 +102,23 @@ flutter run
 
 See [`flutter/README.md`](flutter/README.md) for details.
 
+## Releases
+
+Every merge into `main` updates the rolling [`edge` prerelease](../../releases/tag/edge)
+with artifacts built by CI:
+
+| Asset | Contents |
+| ----- | -------- |
+| `foss-rdp-<version>-linux-x86_64.tar.gz` / `-windows-x86_64.zip` / `-macos-arm64.tar.gz` | server + CLI client binaries, `README.md`, `LICENSE` (built `--release` directly on each runner) |
+| `foss-rdp-flutter-android.apk` | Android client (arm64-v8a + x86_64) |
+| `foss-rdp-flutter-ios-unsigned.zip` | iOS client `Runner.app`, unsigned (`flutter build ios --no-codesign`) |
+| `foss-rdp-flutter-linux-x86_64.tar.gz` / `-windows-x86_64.zip` / `-macos-arm64.zip` | Flutter desktop bundles |
+
+The `edge` tag is force-moved to each merge commit, so the release always
+points at the newest `main` build. Android and iOS builds run on every PR;
+the desktop bundles are generated with `flutter create` in CI (never
+committed) only from `main` and feed the release.
+
 ## Repository layout
 
 | Path                | Purpose                                              |
