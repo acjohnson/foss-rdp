@@ -196,7 +196,7 @@ fn run_pipewire(
             }
             let mut pixels = bytes[offset..end].to_vec();
             if pixel_format == spa::param::video::VideoFormat::BGRx {
-                for pixel in pixels.chunks_exact_mut(4) {
+                for pixel in pixels.as_chunks_mut::<4>().0 {
                     pixel[3] = 255;
                 }
             }
