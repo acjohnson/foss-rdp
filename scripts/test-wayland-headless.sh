@@ -117,6 +117,13 @@ timeout --signal=TERM --kill-after=5s 360s env \
         portal_screencast_returns_a_valid_frame -- --ignored --nocapture \
         >"$TEST_LOG" 2>&1
 TEST_STATUS=$?
+if [[ "$TEST_STATUS" -eq 0 ]]; then
+    timeout --signal=TERM --kill-after=5s 180s env \
+        CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+        cargo test -j3 -p foss-rdp-server server_stream_lifecycle_with_desktop \
+        -- --ignored --nocapture >>"$TEST_LOG" 2>&1
+    TEST_STATUS=$?
+fi
 set -e
 if [[ "$TEST_STATUS" -ne 0 ]]; then
     echo "::error::Headless cargo test exited with status $TEST_STATUS"

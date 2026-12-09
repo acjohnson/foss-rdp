@@ -86,7 +86,7 @@ class _ConnectPageState extends State<ConnectPage> {
     final message = error.toString().replaceFirst('Bad state: ', '');
     if (message.contains('Failed to load dynamic library') ||
         message.contains('Cannot open dynamic library')) {
-      return 'The foss-rdp native library is not installed for this platform.';
+      return 'Could not load the foss-rdp native library or one of its dependencies: $message';
     }
     return message;
   }

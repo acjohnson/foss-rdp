@@ -12,13 +12,13 @@ use std::time::{Duration, Instant};
 
 use foss_rdp_core::capture::Capture;
 use foss_rdp_core::codec::{OpenH264Encoder, VideoEncoder};
-use foss_rdp_core::input::InputInjector;
+use foss_rdp_core::input::{InputError, InputInjector};
 use foss_rdp_core::platform;
-use foss_rdp_protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
+use foss_rdp_protocol::{ClientMessage, InputEvent, ServerMessage, PROTOCOL_VERSION};
 use foss_rdp_transport::{FramedConnection, TransportError};
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
 /// Default listen address: all interfaces, port 4891.
@@ -116,14 +116,19 @@ async fn handle_client(stream: TcpStream) -> Result<(), TransportError> {
     }
 
     // --- Session loop --------------------------------------------------
-    let mut injector: Option<Box<dyn InputInjector>> = None;
+    let mut input: Option<InputJob> = None;
     let mut job: Option<StreamJob> = None;
 
-    while let Some(msg) = reader.recv_message::<ClientMessage>().await? {
+    let result = loop {
+        let msg = match reader.recv_message::<ClientMessage>().await {
+            Ok(Some(msg)) => msg,
+            Ok(None) => break Ok(()),
+            Err(err) => break Err(err),
+        };
         match msg {
             ClientMessage::Ping { seq } => {
                 if out_tx.send(ServerMessage::Pong { seq }).await.is_err() {
-                    break;
+                    break Ok(());
                 }
             }
             ClientMessage::StartStream { display } => {
@@ -146,23 +151,13 @@ async fn handle_client(stream: TcpStream) -> Result<(), TransportError> {
             ClientMessage::StopStream => {
                 stop_stream(&mut job).await;
                 if out_tx.send(ServerMessage::StreamStopped).await.is_err() {
-                    break;
+                    break Ok(());
                 }
             }
             ClientMessage::Input { event } => {
-                if injector.is_none() {
-                    injector = match platform::create_input_injector(None) {
-                        Ok(inj) => Some(inj),
-                        Err(err) => {
-                            warn!("input backend unavailable: {err}");
-                            None
-                        }
-                    };
-                }
-                if let Some(inj) = injector.as_mut() {
-                    if let Err(err) = inj.inject(&event) {
-                        tracing::debug!("input injection failed: {err}");
-                    }
+                let worker = input.get_or_insert_with(start_input_worker);
+                if worker.sender.send(event).await.is_err() {
+                    warn!("input worker stopped unexpectedly");
                 }
             }
             ClientMessage::Auth { .. } => {
@@ -178,16 +173,22 @@ async fn handle_client(stream: TcpStream) -> Result<(), TransportError> {
             }
             ClientMessage::Bye => {
                 out_tx.send(ServerMessage::Bye).await.ok();
-                break;
+                break Ok(());
             }
         }
-    }
+    };
 
     // --- Teardown ------------------------------------------------------
     stop_stream(&mut job).await;
+    if let Some(input) = input {
+        drop(input.sender);
+        if let Err(err) = input.handle.await {
+            warn!("input worker failed: {err}");
+        }
+    }
     drop(out_tx);
     writer_task.await.ok();
-    Ok(())
+    result
 }
 
 /// A running capture→encode→send pipeline.
@@ -201,12 +202,6 @@ async fn start_stream(
     display_index: u32,
     out_tx: &mpsc::Sender<ServerMessage>,
 ) -> Result<StreamJob, String> {
-    let capture = platform::create_capture(None, display_index).map_err(|e| e.to_string())?;
-    let (width, height) = capture.dimensions();
-    if width == 0 || height == 0 {
-        return Err(format!("display {display_index} reports {width}x{height}"));
-    }
-
     let fps: u32 = env::var("FOSS_RDP_FPS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -217,35 +212,99 @@ async fn start_stream(
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_BITRATE);
 
-    let encoder = OpenH264Encoder::new(fps, bitrate).map_err(|e| e.to_string())?;
-    let session_id = format!(
-        "m1-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-
-    out_tx
-        .send(ServerMessage::StreamStarted {
-            session_id,
-            width,
-            height,
-            fps,
-            codec: "h264".into(),
-        })
-        .await
-        .map_err(|_| "connection closed".to_string())?;
-
     let stop = Arc::new(AtomicBool::new(false));
     let stop_task = stop.clone();
     let tx = out_tx.clone();
+    let (ready_tx, ready_rx) = oneshot::channel();
+    // Capture setup, use, and drop must all run outside async tasks: the
+    // Wayland backend owns a Tokio runtime and blocks on portal operations.
     let handle = tokio::task::spawn_blocking(move || {
-        stream_loop(capture, encoder, fps, stop_task, tx);
+        let setup = || -> Result<_, String> {
+            let capture = platform::create_capture(None, display_index).map_err(|e| e.to_string())?;
+            let (width, height) = capture.dimensions();
+            if width == 0 || height == 0 {
+                return Err(format!("display {display_index} reports {width}x{height}"));
+            }
+            let encoder = OpenH264Encoder::new(fps, bitrate).map_err(|e| e.to_string())?;
+            let session_id = format!(
+                "m1-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            tx.blocking_send(ServerMessage::StreamStarted {
+                session_id,
+                width,
+                height,
+                fps,
+                codec: "h264".into(),
+            })
+            .map_err(|_| "connection closed".to_string())?;
+            info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps");
+            Ok((capture, encoder))
+        };
+        match setup() {
+            Ok((capture, encoder)) => {
+                // If the session disappeared during setup, drop capture here.
+                if ready_tx.send(Ok(())).is_ok() {
+                    stream_loop(capture, encoder, fps, stop_task, tx);
+                }
+            }
+            Err(err) => {
+                let _ = ready_tx.send(Err(err));
+            }
+        }
     });
+    match ready_rx.await {
+        Ok(Ok(())) => Ok(StreamJob { stop, handle }),
+        Ok(Err(err)) => {
+            let _ = handle.await;
+            Err(err)
+        }
+        Err(_) => {
+            let err = handle.await.err();
+            Err(format!("capture worker failed: {err:?}"))
+        }
+    }
+}
 
-    info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps");
-    Ok(StreamJob { stop, handle })
+/// Input backends are synchronous too; keep their entire lifecycle on a
+/// blocking worker, preserving input order without blocking Tokio's executor.
+struct InputJob {
+    sender: mpsc::Sender<InputEvent>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+fn start_input_worker() -> InputJob {
+    start_input_worker_with(|| platform::create_input_injector(None))
+}
+
+fn start_input_worker_with(
+    create: impl Fn() -> Result<Box<dyn InputInjector>, InputError> + Send + 'static,
+) -> InputJob {
+    let (sender, mut receiver) = mpsc::channel::<InputEvent>(64);
+    let handle = tokio::task::spawn_blocking(move || {
+        let mut injector = None;
+        while let Some(event) = receiver.blocking_recv() {
+            if injector.is_none() {
+                injector = match create() {
+                    Ok(inj) => Some(inj),
+                    Err(err) => {
+                        warn!("input backend unavailable: {err}");
+                        None
+                    }
+                };
+            }
+            if let Some(inj) = injector.as_mut() {
+                if let Err(err) = inj.inject(&event) {
+                    tracing::debug!("input injection failed: {err}");
+                }
+            }
+        }
+        // `injector` drops here, not on an async runtime worker.
+    });
+    InputJob { sender, handle }
 }
 
 /// Stop a running stream, if any, and wait for its thread to finish.
@@ -350,4 +409,98 @@ fn server_name() -> String {
         .or_else(|_| env::var("HOSTNAME"))
         .or_else(|_| env::var("COMPUTERNAME"))
         .unwrap_or_else(|_| "foss-rdp server".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    // Like the portal backend, this mock owns a runtime and blocks during
+    // creation, injection and teardown. Any async-thread call would panic.
+    struct RuntimeInput {
+        runtime: tokio::runtime::Runtime,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl InputInjector for RuntimeInput {
+        fn backend_name(&self) -> &'static str {
+            "test-runtime"
+        }
+
+        fn inject(&mut self, _event: &InputEvent) -> Result<(), InputError> {
+            self.runtime.block_on(async {});
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    impl Drop for RuntimeInput {
+        fn drop(&mut self) {
+            self.runtime.block_on(async {});
+            self.calls.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn input_runtime_lifecycle_stays_on_blocking_worker() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let worker_calls = calls.clone();
+        let worker = start_input_worker_with(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {});
+            Ok(Box::new(RuntimeInput {
+                runtime,
+                calls: worker_calls.clone(),
+            }))
+        });
+        worker.sender.send(InputEvent::PointerMove { x: 0.5, y: 0.5 }).await.unwrap();
+        worker.sender.send(InputEvent::PointerMove { x: 0.3, y: 0.3 }).await.unwrap();
+        drop(worker.sender);
+        worker.handle.await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    // Run under Xvfb and, separately, headless sway/portal in CI. Unlike a
+    // direct backend test this exercises the real async server lifecycle.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires an X11 or Wayland desktop session"]
+    async fn server_stream_lifecycle_with_desktop() {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                handle_client(stream).await.unwrap();
+            });
+            let mut client = FramedConnection::connect(&addr.to_string()).await.unwrap();
+            client.send(&ClientMessage::Hello {
+                version: PROTOCOL_VERSION,
+                client_name: "integration-test".into(),
+            }).await.unwrap();
+            assert!(matches!(client.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::Hello { .. })));
+            for _ in 0..2 {
+                client.send(&ClientMessage::StartStream { display: 0 }).await.unwrap();
+                let started = client.recv_message::<ServerMessage>().await.unwrap();
+                assert!(matches!(started, Some(ServerMessage::StreamStarted { .. })), "{started:?}");
+                let frame = client.recv_message::<ServerMessage>().await.unwrap();
+                assert!(matches!(frame, Some(ServerMessage::VideoFrame { .. })), "{frame:?}");
+                client.send(&ClientMessage::StopStream).await.unwrap();
+                loop {
+                    let msg = client.recv_message::<ServerMessage>().await.unwrap();
+                    match msg {
+                        Some(ServerMessage::StreamStopped) => break,
+                        Some(ServerMessage::VideoFrame { .. }) => {},
+                        other => panic!("unexpected message: {other:?}"),
+                    }
+                }
+            }
+            client.send(&ClientMessage::Bye).await.unwrap();
+            assert!(matches!(client.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::Bye)));
+            server.await.unwrap();
+        }).await.expect("server stream lifecycle timed out");
+    }
 }
