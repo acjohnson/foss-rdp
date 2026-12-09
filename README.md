@@ -94,7 +94,7 @@ trusted network, or bind to loopback and use a secure tunnel.
 
 | Option | Purpose |
 | --- | --- |
-| `--host`, `--port`, `--listen` / `--addr` | Listen host and port; port 0 asks the OS to choose a free port |
+| `--host`, `--port`, `--listen` / `--addr` / `--address` | Listen host and port; port 0 asks the OS to choose a free port |
 | `--fps`, `--bitrate` | Stream frame rate (1–240 fps) and H.264 bitrate in bits/second |
 | `--name` | Server name sent in the handshake |
 | `--display` | Force a display index instead of accepting the client's choice |
@@ -110,7 +110,7 @@ and input backends can be selected independently.
 Existing `FOSS_RDP_ADDR`, `FOSS_RDP_FPS`, `FOSS_RDP_BITRATE`,
 `FOSS_RDP_NAME`, and `RUST_LOG` environment variables remain supported. CLI
 arguments override them; `--host` and `--port` each override their respective
-address component. An explicit `--listen` / `--addr` cannot be combined with
+address component. An explicit `--listen` / `--addr` / `--address` cannot be combined with
 `--host` or `--port`. Invalid settings are reported at startup rather than
 silently replaced or clamped.
 

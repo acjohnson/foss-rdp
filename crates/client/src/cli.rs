@@ -13,7 +13,7 @@ OPTIONS:
   -V, --version              Print version
   -H, --host HOST            Server hostname or IP
   -p, --port PORT            Server port (1–65535)
-      --addr ADDRESS         Server address (alias: --address)
+  -a, --addr ADDRESS         Server address (alias: --address)
       --address ADDRESS      Server address (alias: --addr)
   -d, --display N            Remote display index (default 0)
       --name NAME            Client name sent in the handshake
@@ -53,7 +53,7 @@ const SPECS: &[OptionSpec] = &[
     },
     OptionSpec {
         name: "addr",
-        short: None,
+        short: Some('a'),
         takes_value: true,
     },
     OptionSpec {

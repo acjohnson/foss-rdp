@@ -10,8 +10,9 @@ OPTIONS:
   -V, --version               Print version
   -H, --host HOST             Listen host or IP (default 0.0.0.0)
   -p, --port PORT             Listen port (default 4891; 0 selects a free port)
-      --listen HOST:PORT      Listen address (alias: --addr)
-      --addr HOST:PORT        Listen address (alias: --listen)
+      --listen HOST:PORT      Listen address (aliases: --addr, --address)
+  -a, --addr HOST:PORT        Listen address
+      --address HOST:PORT     Listen address
       --fps N                 Frames per second, 1–240 (default 30)
       --bitrate BPS           H.264 bitrate in bits/sec (default 8000000)
       --name NAME             Server name announced to clients
@@ -55,6 +56,11 @@ const SPECS: &[OptionSpec] = &[
     },
     OptionSpec {
         name: "addr",
+        short: Some('a'),
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "address",
         short: None,
         takes_value: true,
     },
@@ -133,10 +139,15 @@ where
     if !args.positional.is_empty() {
         return Err("server does not accept positional arguments".into());
     }
-    if args.value("listen").is_some() && args.value("addr").is_some() {
-        return Err("--listen and --addr cannot be used together".into());
+    let addresses = [
+        args.value("listen"),
+        args.value("addr"),
+        args.value("address"),
+    ];
+    if addresses.iter().flatten().count() > 1 {
+        return Err("supply only one of --listen, --addr, and --address".into());
     }
-    let listen = args.value("listen").or(args.value("addr"));
+    let listen = addresses.into_iter().flatten().next();
     let env_addr = env("FOSS_RDP_ADDR");
     let endpoint = resolve_endpoint(
         listen,
@@ -281,6 +292,12 @@ mod tests {
         );
         assert_eq!(parsed.name, "office");
         assert_eq!(config(&[], &[]).unwrap().address, "0.0.0.0:4891");
+        assert_eq!(
+            config(&["--address", "localhost:5000"], &[])
+                .unwrap()
+                .address,
+            "localhost:5000"
+        );
     }
 
     #[test]
@@ -291,6 +308,7 @@ mod tests {
             &["--bitrate", "0"],
             &["--display", "-1"],
             &["--listen", "x:9", "--port", "1"],
+            &["--listen", "x:9", "--address", "x:10"],
             &["--no-input", "--input-backend", "x11"],
             &["--capture-backend", "bogus"],
             &["--unknown"],
