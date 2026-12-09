@@ -243,24 +243,38 @@ jobs:
       - name: Vendor native library
         shell: bash
         run: |
-          mkdir -p flutter/ios/foss_rdp_ffi
-          if [ ! -f target/aarch64-apple-ios/release/libfoss_rdp_ffi.a ] \
-              || [ ! -f flutter/ios/Runner/Debug.xcconfig ]; then
-            {
-              echo "== target/aarch64-apple-ios/release =="
-              ls -la target/aarch64-apple-ios/release/ 2>&1 | head -40
-              echo "== flutter/ios =="
-              find flutter/ios -maxdepth 2 2>&1 | head -40
-            } > /tmp/vendor-diag.log
-            cat /tmp/vendor-diag.log
-            scripts/ci-failure-tail.sh /tmp/vendor-diag.log
-            exit 1
-          fi
-          cp target/aarch64-apple-ios/release/libfoss_rdp_ffi.a flutter/ios/foss_rdp_ffi/
+          # set +e: every command's output must reach the diagnostics file even
+          # when one of them fails, and failures are reported as per-line
+          # annotations (immune to any payload-encoding issues).
+          set +e
+          DIAG=/tmp/vendor-diag.log
+          {
+            echo "== target/aarch64-apple-ios/release =="
+            ls -la target/aarch64-apple-ios/release/
+            echo "== flutter/ios =="
+            find flutter/ios -maxdepth 3
+          } > "$DIAG" 2>&1
+          status=0
+          mkdir -p flutter/ios/foss_rdp_ffi || status=1
+          cp target/aarch64-apple-ios/release/libfoss_rdp_ffi.a flutter/ios/foss_rdp_ffi/ || status=1
           for cfg in Debug Release; do
             echo 'OTHER_LDFLAGS = $(inherited) -force_load $(SRCROOT)/foss_rdp_ffi/libfoss_rdp_ffi.a' \
-              >> "flutter/ios/Runner/$cfg.xcconfig"
+              >> "flutter/ios/Runner/$cfg.xcconfig" || status=1
           done
+          if [ "$status" -ne 0 ]; then
+            echo "vendor step failed (status=$status)" >> "$DIAG"
+            cat "$DIAG"
+            if [ ! -s "$DIAG" ]; then
+              echo "::error::vendor-diag: diagnostics file empty (status=$status)"
+            else
+              n=0
+              while IFS= read -r line && [ "$n" -lt 8 ]; do
+                echo "::error::vendor-diag: $line"
+                n=$((n + 1))
+              done < "$DIAG"
+            fi
+            exit 1
+          fi
 
       - name: Build iOS app
         working-directory: flutter
