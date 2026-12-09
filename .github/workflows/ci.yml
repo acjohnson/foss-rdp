@@ -174,6 +174,15 @@ jobs:
         working-directory: flutter
         run: flutter create --platforms=android .
 
+      - name: Use the installed NDK in the generated Android project
+        shell: bash
+        run: |
+          version="$(sed -n 's/^Pkg.Revision *= *//p' "$ANDROID_NDK_HOME/source.properties" | tr -d '\r')"
+          test -n "$version"
+          file=flutter/android/app/build.gradle.kts
+          grep -q 'ndkVersion = flutter.ndkVersion' "$file"
+          sed -i "s/ndkVersion = flutter.ndkVersion/ndkVersion = \"$version\"/" "$file"
+
       - name: Build Rust native libraries
         shell: bash
         run: |

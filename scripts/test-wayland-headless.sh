@@ -111,17 +111,17 @@ dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTI
 
 TEST_LOG="$XDG_RUNTIME_DIR/wayland-test.log"
 set +e
-timeout --signal=TERM --kill-after=5s 360s env \
+timeout --signal=TERM --kill-after=5s 180s env \
     CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
-    FOSS_RDP_RUN_WAYLAND_TESTS=1 cargo test -j3 -p foss-rdp-core \
-        portal_screencast_returns_a_valid_frame -- --ignored --nocapture \
-        >"$TEST_LOG" 2>&1
+    cargo test -j3 -p foss-rdp-server server_stream_lifecycle_with_desktop \
+    -- --ignored --nocapture >"$TEST_LOG" 2>&1
 TEST_STATUS=$?
 if [[ "$TEST_STATUS" -eq 0 ]]; then
     timeout --signal=TERM --kill-after=5s 180s env \
         CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
-        cargo test -j3 -p foss-rdp-server server_stream_lifecycle_with_desktop \
-        -- --ignored --nocapture >>"$TEST_LOG" 2>&1
+        FOSS_RDP_RUN_WAYLAND_TESTS=1 cargo test -j3 -p foss-rdp-core \
+        portal_screencast_returns_a_valid_frame -- --ignored --nocapture \
+        >>"$TEST_LOG" 2>&1
     TEST_STATUS=$?
 fi
 set -e

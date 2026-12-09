@@ -25,12 +25,15 @@ use foss_rdp_protocol::InputEvent;
 pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
     let runtime = Runtime::new().map_err(failed)?;
     let (node_id, fd, size, session) = runtime.block_on(async {
+        let mut phase = "connecting to ScreenCast portal";
         tokio::time::timeout(Duration::from_secs(30), async {
             let portal = Screencast::new().await.map_err(failed)?;
+            phase = "creating ScreenCast session";
             let session = portal
                 .create_session(Default::default())
                 .await
                 .map_err(failed)?;
+            phase = "selecting screen sources";
             portal
                 .select_sources(
                     &session,
@@ -42,6 +45,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
                 )
                 .await
                 .map_err(failed)?;
+            phase = "waiting for screen-sharing approval";
             let response = portal
                 .start(&session, None, Default::default())
                 .await
@@ -53,6 +57,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
             ))?;
             let node_id = stream.pipe_wire_node_id();
             let size = stream.size().unwrap_or((0, 0));
+            phase = "opening PipeWire remote";
             let fd = portal
                 .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
                 .await
@@ -60,7 +65,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
             Ok::<_, CaptureError>((node_id, fd, size, session))
         })
         .await
-        .map_err(failed)?
+        .map_err(|_| CaptureError::Failed(format!("portal timed out while {phase}")))?
     })?;
 
     let shared = Arc::new((Mutex::new(None), Condvar::new()));
