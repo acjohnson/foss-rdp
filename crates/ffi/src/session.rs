@@ -151,8 +151,7 @@ pub unsafe extern "C" fn frdp_session_connect(
         .name("foss-rdp-flutter-session".into())
         .spawn(move || {
             run_session_worker(runtime, reader, writer, outbound_rx, frame_tx, cancel_rx);
-        })
-    {
+        }) {
         Ok(worker) => worker,
         Err(error) => {
             report_error!(err_out, &format!("failed to start session worker: {error}"));
@@ -292,7 +291,10 @@ pub unsafe extern "C" fn frdp_session_poll_frame(
     unsafe { *frame_out = std::ptr::null_mut() };
     // SAFETY: the caller guarantees the session handle is live and synchronized.
     let session = unsafe { &mut *session };
-    match session.frames.recv_timeout(Duration::from_millis(u64::from(timeout_ms))) {
+    match session
+        .frames
+        .recv_timeout(Duration::from_millis(u64::from(timeout_ms)))
+    {
         Ok(Ok(frame)) => {
             let mut pixels = frame.data.into_boxed_slice();
             let len = pixels.len();
@@ -371,7 +373,15 @@ pub unsafe extern "C" fn frdp_session_pointer_button(
         return -1;
     }
     // SAFETY: the caller guarantees the session handle is live.
-    unsafe { send_input(session, InputEvent::PointerButton { button, pressed: pressed != 0 }) }
+    unsafe {
+        send_input(
+            session,
+            InputEvent::PointerButton {
+                button,
+                pressed: pressed != 0,
+            },
+        )
+    }
 }
 
 /// Queue a keyboard event. `keysym` uses the X11 keysym values in the protocol.
@@ -389,7 +399,16 @@ pub unsafe extern "C" fn frdp_session_key(
         return -1;
     }
     // SAFETY: the caller guarantees the session handle is live.
-    unsafe { send_input(session, InputEvent::Key { keysym, pressed: pressed != 0, modifiers }) }
+    unsafe {
+        send_input(
+            session,
+            InputEvent::Key {
+                keysym,
+                pressed: pressed != 0,
+                modifiers,
+            },
+        )
+    }
 }
 
 /// Queue a mouse-wheel event. Returns -1 for non-finite deltas or a closed session.
@@ -397,11 +416,7 @@ pub unsafe extern "C" fn frdp_session_key(
 /// # Safety
 /// `session` must be a live, synchronized handle.
 #[no_mangle]
-pub unsafe extern "C" fn frdp_session_wheel(
-    session: *mut FrdpSession,
-    dx: f32,
-    dy: f32,
-) -> i32 {
+pub unsafe extern "C" fn frdp_session_wheel(session: *mut FrdpSession, dx: f32, dy: f32) -> i32 {
     if !dx.is_finite() || !dy.is_finite() {
         return -1;
     }
