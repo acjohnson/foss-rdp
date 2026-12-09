@@ -138,11 +138,16 @@ fn run_pipewire(
     .map_err(|e| e.to_string())?;
     let _listener = stream
         .add_local_listener_with_user_data(user_data)
+        .state_changed(|_, _, old, new| {
+            eprintln!("PipeWire stream state: {old:?} -> {new:?}");
+        })
         .param_changed(|_, data, id, param| {
+            eprintln!("PipeWire stream parameter changed: id={id}");
             if id != spa::param::ParamType::Format.as_raw() {
                 return;
             }
             let Some(param) = param else {
+                eprintln!("PipeWire stream format parameter was empty");
                 return;
             };
             if let Ok((
@@ -150,7 +155,12 @@ fn run_pipewire(
                 spa::param::format::MediaSubtype::Raw,
             )) = spa::param::format_utils::parse_format(param)
             {
-                let _ = data.format.parse(param);
+                if data.format.parse(param).is_ok() {
+                    let size = data.format.size();
+                    eprintln!("PipeWire negotiated frame: {}x{}", size.width, size.height);
+                }
+            } else {
+                eprintln!("PipeWire stream negotiated an unsupported format");
             }
         })
         .process(|stream, data| {
