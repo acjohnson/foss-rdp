@@ -223,10 +223,10 @@ inside `core`'s backend modules and behind OS target gates.
 | **M0** ✅ | Repository, workspace, protocol, transport, handshake, CI          |
 | **M1** ✅ | X11 capture+input, software H.264, CLI client renders frames — 30 fps at 1280×720 verified end to end (MIT-SHM, release build) |
 | **M2** ✅ | Wayland portal/PipeWire capture+input, Windows DXGI capture + SendInput |
-| **M3**    | Flutter client (desktop): pairing UI, hardware decode, input       |
+| **M3**    | Flutter client on all five platforms: connection UI, streaming viewer, pointer/keyboard input |
 | **M4**    | Stability pass on LAN: latency tuning, damage-based capture, audio |
 | **M5**    | Clipboard sync, multi-monitor                                      |
-| **M6**    | Android/iOS clients                                               |
+| **M6**    | Mobile hardening: touch gestures, background modes, mature Android/iOS clients |
 | **M7**    | File transfer, printing                                            |
 
 M1–M2 deliver the primary focus: **stable, high-performance streaming and
