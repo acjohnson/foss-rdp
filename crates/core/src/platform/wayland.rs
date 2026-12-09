@@ -255,6 +255,9 @@ fn run_pipewire(
                 eprintln!("PipeWire callback: converting {output_len} bytes");
             }
             for y in 0..height as usize {
+                if diagnostic && y % 64 == 0 {
+                    eprintln!("PipeWire callback: converting row {y}");
+                }
                 for x in 0..width as usize {
                     let source = offset + y * stride + x * 4;
                     let target = y * row_bytes + x * 4;
