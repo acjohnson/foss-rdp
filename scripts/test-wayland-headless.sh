@@ -31,18 +31,63 @@ cat > "$SWAY_CONFIG" <<'SWAY'
 output * mode 1280x720
 SWAY
 
+PIPEWIRE_PID=
+WIREPLUMBER_PID=
+SWAY_PID=
+cleanup() {
+    for pid in "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+        if [[ -n "$pid" ]]; then
+            kill "$pid" 2>/dev/null || true
+        fi
+    done
+    for pid in "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+        if [[ -n "$pid" ]]; then
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
+    rm -rf "$XDG_RUNTIME_DIR" 2>/dev/null || true
+}
+trap cleanup EXIT
+
 pipewire >"$XDG_RUNTIME_DIR/pipewire.log" 2>&1 &
 PIPEWIRE_PID=$!
+pipewire_ready() {
+    python3 - "$XDG_RUNTIME_DIR/pipewire-0" <<'PY'
+import socket
+import sys
+
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.settimeout(0.2)
+try:
+    sock.connect(sys.argv[1])
+except OSError:
+    sys.exit(1)
+finally:
+    sock.close()
+PY
+}
+PIPEWIRE_READY=false
+for _ in $(seq 1 100); do
+    if pipewire_ready; then
+        PIPEWIRE_READY=true
+        break
+    fi
+    if ! kill -0 "$PIPEWIRE_PID" 2>/dev/null; then
+        cat "$XDG_RUNTIME_DIR/pipewire.log"
+        echo "PipeWire exited before creating its socket" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+if [[ "$PIPEWIRE_READY" != true ]]; then
+    cat "$XDG_RUNTIME_DIR/pipewire.log"
+    echo "PipeWire did not accept a client connection" >&2
+    exit 1
+fi
 wireplumber >"$XDG_RUNTIME_DIR/wireplumber.log" 2>&1 &
 WIREPLUMBER_PID=$!
 sway --config "$SWAY_CONFIG" >"$XDG_RUNTIME_DIR/sway.log" 2>&1 &
 SWAY_PID=$!
-cleanup() {
-    kill "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID" 2>/dev/null || true
-    wait "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID" 2>/dev/null || true
-    rm -rf "$XDG_RUNTIME_DIR"
-}
-trap cleanup EXIT
 
 WAYLAND_SOCKET=
 for _ in $(seq 1 100); do
