@@ -36,7 +36,18 @@ jobs:
 
       - name: Format
         if: runner.os == 'Linux'
-        run: cargo fmt --all -- --check
+        run: |
+          if cargo fmt --all -- --check; then
+            exit 0
+          fi
+          cargo fmt --all
+          git diff -- crates/core/src/platform/wayland.rs | while IFS= read -r line; do
+            line=${line//'%'/'%25'}
+            line=${line//$'\r'/'%0D'}
+            line=${line//$'\n'/'%0A'}
+            echo "::error title=rustfmt-diff::$line"
+          done
+          exit 1
 
       - name: Clippy
         if: runner.os == 'Linux'
