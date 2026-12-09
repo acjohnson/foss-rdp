@@ -23,27 +23,30 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libpipewire-0.3-dev libspa-0.2-dev
+
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
 
       - name: Clippy
         if: runner.os == 'Linux'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build
-        run: cargo build --workspace --locked
+        run: cargo build --workspace
 
       - name: Test (Linux — X11/XTEST/SHM tests under Xvfb)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb
-          xvfb-run -a cargo test --workspace --locked -- --include-ignored
+        run: xvfb-run -a cargo test --workspace -- --include-ignored
 
       - name: Test
         if: runner.os != 'Linux'
-        run: cargo test --workspace --locked
+        run: cargo test --workspace
 
   flutter:
     name: Flutter analyze

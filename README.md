@@ -7,12 +7,12 @@ on LANs (Wi-Fi and wired Ethernet). A single server runs on **Windows** or
 **Linux**; lightweight clients connect from **Windows, Linux, macOS, Android,
 and iOS** — with a design that keeps the door open for more platforms later.
 
-> **Status: Milestone 1 — first working slice.** The streaming pipeline is
-> functional end to end on X11/Xlibre: MIT-SHM screen capture, software
-> H.264 (OpenH264) encoding, a framed TCP transport, client-side decoding
-> with a desktop viewer, and XTEST mouse/keyboard injection — **30 fps at
-> 1280×720 verified end to end** (release build). Wayland capture/input,
-> DXGI, and the Flutter UIs are the next milestones.
+**Status: Milestones 1–2.** The X11/Xlibre streaming pipeline is verified
+end to end at **30 fps, 1280×720** (release build). Linux now selects Wayland
+when `WAYLAND_DISPLAY` is set, using xdg-desktop-portal ScreenCast/RemoteDesktop
+and PipeWire; Windows has DXGI Desktop Duplication capture and `SendInput`.
+The Wayland integration test requires a running portal session and is ignored
+by default. Flutter UIs remain the next milestone.
 
 ## Goals
 
@@ -32,9 +32,9 @@ and iOS** — with a design that keeps the door open for more platforms later.
 
 | Component | Platforms | Display stack            | Status            |
 | --------- | --------- | ------------------------ | ----------------- |
-| Server    | Windows   | DXGI Desktop Duplication | planned (M2)      |
+| Server    | Windows   | DXGI Desktop Duplication + SendInput | **implemented (M2)** |
 | Server    | Linux     | X11, Xlibre              | **working (M1)**  |
-| Server    | Linux     | Wayland (portals)        | planned (M2)      |
+| Server    | Linux     | Wayland (portals + PipeWire) | **implemented (M2)** |
 | Client    | Windows, Linux, macOS | —             | CLI working (M1), Flutter planned (M3) |
 | Client    | Android, iOS          | —             | planned (M3)      |
 
@@ -53,6 +53,19 @@ default and need a display — run them headlessly with:
 ```sh
 xvfb-run -a cargo test --workspace -- --include-ignored
 ```
+
+The ignored Wayland integration test is also discovered by that command, but
+skips unless `FOSS_RDP_RUN_WAYLAND_TESTS=1` and `WAYLAND_DISPLAY` are set. Run
+it only in a headless wlroots session with `xdg-desktop-portal-wlr`, PipeWire,
+and ScreenCast/RemoteDesktop permission-store grants pre-seeded:
+
+```sh
+FOSS_RDP_RUN_WAYLAND_TESTS=1 cargo test -p foss-rdp-core \
+  portal_pipewire_capture_and_remote_input_work -- --ignored --nocapture
+```
+
+The portal owns its permission store and backend policy; the test intentionally
+does not manipulate permissions or auto-accept user consent.
 
 For real-world frame rates build with optimizations (the M1 numbers —
 30 fps at 1280×720 — are from `--release`):
@@ -103,8 +116,8 @@ See [`flutter/README.md`](flutter/README.md) for details.
 
 - **M1 (done)** — X11/Xlibre slice: SHM capture → H.264 → transport →
   decode/viewer → XTEST input, verified at interactive frame rates
-- **M2** — Wayland (xdg-desktop-portal ScreenCast/RemoteDesktop over
-  PipeWire) and Windows DXGI capture
+- **M2 (done)** — Wayland (xdg-desktop-portal ScreenCast/RemoteDesktop over
+  PipeWire) and Windows DXGI capture/SendInput
 - **M3** — Flutter client UIs on all five platforms
 - **v1** — audio, clipboard sync, multi-monitor, pairing/authentication
 - **v2** — file transfer, printing, mature Android/iOS clients

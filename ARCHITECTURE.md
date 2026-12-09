@@ -1,6 +1,6 @@
 # foss-rdp Architecture
 
-This document describes the intended design of foss-rdp. Milestones M0–M1
+This document describes the intended design of foss-rdp. Milestones M0–M2
 are implemented (see §9); sections marked *planned* describe work that has
 not landed yet.
 
@@ -63,21 +63,23 @@ All backends implement two traits from `crates/core`:
 - `Capture` — produces `Frame`s (BGRA/RGBA, stride, timestamp)
 - `InputInjector` — consumes `InputEvent`s (pointer, keys, wheel)
 
-### 3.1 Wayland — *planned, primary Linux target*
+### 3.1 Wayland — **implemented (M2, primary Linux target)**
 
-- **Capture:** the cross-compositor path is **PipeWire +
-  xdg-desktop-portal** (`org.freedesktop.portal.ScreenCast`). It works on
-  GNOME, KDE, and wlroots-based compositors without per-compositor code, and
-  it handles the user-consent prompt natively.
-- **Input injection:** the portal's `RemoteDesktop` interface
-  (`org.freedesktop.portal.RemoteDesktop`) provides pointer/keyboard
-  injection with the same consent model.
-- **Low-latency optimization (later):** direct wlroots protocols
-  (`wlr-screencopy`, `wlr-virtual-pointer`) bypass PipeWire for supported
-  compositors. Same trait, different backend — selected at runtime.
-- **Headless/virtual displays (later):** for servers without a physical
-  session, a headless compositor (e.g. via `wlroots` headless backend)
-  provides the display the capture backend reads from.
+- **Capture:** ashpd drives the cross-compositor
+  `org.freedesktop.portal.ScreenCast` session and obtains its PipeWire remote;
+  pipewire-rs consumes the selected monitor stream. The portal owns the
+  consent flow, and `WAYLAND_DISPLAY` selects this backend by default.
+- **Input injection:** ashpd's `RemoteDesktop` portal requests pointer and
+  keyboard access and injects absolute pointer, button, keysym, and wheel
+  events. Consent denial is surfaced as a permission error.
+- **Verification:** an ignored headless portal/PipeWire integration test
+  checks a captured BGRA frame and sends a portal pointer event. It requires a
+  headless wlroots compositor and pre-authorized portal permissions; ordinary
+  unit tests do not open dialogs.
+- **Known follow-ups:** direct wlroots protocols (`wlr-screencopy`,
+  `wlr-virtual-pointer`) may reduce latency later. PipeWire delivers CPU
+  frames in this slice; DMA-BUF and cursor metadata optimizations remain
+  future work.
 
 ### 3.2 X11 and Xlibre — **implemented (M1)**
 
@@ -95,12 +97,16 @@ All backends implement two traits from `crates/core`:
   will verify against Xlibre when packaging allows. No `#ifdef`-style
   divergence is planned.
 
-### 3.3 Windows — *planned*
+### 3.3 Windows — **implemented (M2)**
 
-- **Capture:** DXGI Desktop Duplication API (GPU-to-GPU, no readback
-  stalls), with cursor composited from the duplication's pointer shape
-  updates.
-- **Input:** `SendInput` for pointer/keyboard; `BlockInput` never used.
+- **Capture:** DXGI Desktop Duplication API captures the selected output and
+  copies frames into a CPU-readable staging texture as BGRA8. Output index is
+  selected by the caller. Cursor-shape compositing and a fully GPU-resident
+  encoder path remain follow-ups.
+- **Input:** `SendInput` handles normalized absolute pointer motion, mouse
+  buttons, wheel, and common X11 keysyms. `BlockInput` is never used.
+- The implementation and its windows-rs dependency are target-gated so Linux
+  and macOS builds do not pull in Windows APIs.
 
 ### 3.4 macOS — *planned (server is a stretch goal)*
 
@@ -206,8 +212,8 @@ foss-rdp/
 
 Dependency rule: `protocol` depends on nothing internal; `core` depends only
 on `protocol`; `transport` depends only on `protocol`; `server`/`client`/`ffi`
-compose them. Platform crates (wayland-client, pipewire, windows-rs, …) will
-be introduced *only* inside `core`'s backend modules, behind `cfg` targets.
+compose them. Platform crates (ashpd, pipewire-rs, windows-rs, …) are introduced only
+inside `core`'s backend modules and behind OS target gates.
 
 ## 9. Roadmap
 
@@ -215,7 +221,7 @@ be introduced *only* inside `core`'s backend modules, behind `cfg` targets.
 | --------- | ----------------------------------------------------------------- |
 | **M0** ✅ | Repository, workspace, protocol, transport, handshake, CI          |
 | **M1** ✅ | X11 capture+input, software H.264, CLI client renders frames — 30 fps at 1280×720 verified end to end (MIT-SHM, release build) |
-| **M2**    | Wayland capture+input via portals, Windows DXGI backend            |
+| **M2** ✅ | Wayland portal/PipeWire capture+input, Windows DXGI capture + SendInput |
 | **M3**    | Flutter client (desktop): pairing UI, hardware decode, input       |
 | **M4**    | Stability pass on LAN: latency tuning, damage-based capture, audio |
 | **M5**    | Clipboard sync, multi-monitor                                      |
@@ -223,11 +229,12 @@ be introduced *only* inside `core`'s backend modules, behind `cfg` targets.
 | **M7**    | File transfer, printing                                            |
 
 M1–M2 deliver the primary focus: **stable, high-performance streaming and
-input over the LAN**. Everything after builds on that foundation.
+input over the LAN**. Wayland uses compositor-mediated consent; Windows and
+X11 use their native desktop APIs. Everything after builds on that foundation.
 
 ## 10. Non-goals (for now)
 
 - Internet-scale NAT traversal, relays, or hosted infrastructure
 - Being a virtualization/VDI solution (this is remote *access*, not remote
-  *machines* — headless session support is the one exception, planned for M2+)
+  *machines* — a headless Wayland session is supported for testing from M2)
 - Supporting X11-only or Wayland-only Linux: both are required, always
