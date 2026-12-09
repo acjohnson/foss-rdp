@@ -76,6 +76,8 @@ set -e
 if [[ "$TEST_STATUS" -ne 0 ]]; then
     echo "::error::Headless cargo test exited with status $TEST_STATUS"
     cat "$TEST_LOG"
+    TEST_LOG_BASE64=$(base64 -w0 "$TEST_LOG")
+    echo "::error title=wayland-full-log-base64::$TEST_LOG_BASE64"
     if [[ -s "$TEST_LOG" ]]; then
         echo "::group::Wayland test output (last 80 lines)"
         tail -n 80 "$TEST_LOG"
