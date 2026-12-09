@@ -164,6 +164,12 @@ fn run_pipewire(
             }
         })
         .process(|stream, data| {
+            let diagnostic = data
+                .shared
+                .0
+                .lock()
+                .map(|slot| slot.is_none())
+                .unwrap_or(false);
             let Some(mut buffer) = stream.dequeue_buffer() else {
                 return;
             };
@@ -194,6 +200,11 @@ fn run_pipewire(
                     bytes.to_vec()
                 }
                 spa::buffer::DataType::MemFd => {
+                    if diagnostic {
+                        eprintln!(
+                            "PipeWire memfd read: fd={fd} offset={map_offset} len={chunk_size}"
+                        );
+                    }
                     let Ok(fd) = libc::c_int::try_from(fd) else {
                         return;
                     };
@@ -221,9 +232,15 @@ fn run_pipewire(
                             )
                         };
                         if result <= 0 {
+                            if diagnostic {
+                                eprintln!("PipeWire memfd pread failed: {result}");
+                            }
                             return;
                         }
                         read += result as usize;
+                    }
+                    if diagnostic {
+                        eprintln!("PipeWire memfd frame copied: {} bytes", bytes.len());
                     }
                     bytes
                 }
