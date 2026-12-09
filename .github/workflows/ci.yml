@@ -66,6 +66,42 @@ jobs:
         if: runner.os != 'Linux'
         run: cargo test --workspace
 
+      # Release binaries ship only from main (i.e. after each PR merge).
+      - name: Package release binaries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          cargo build --release -p foss-rdp-server -p foss-rdp-client
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          mkdir -p pkg
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/release/foss-rdp-server.exe target/release/foss-rdp-client.exe README.md LICENSE pkg/
+            echo "ASSET_NAME=foss-rdp-${version}-windows-x86_64" >> "$GITHUB_ENV"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
+            echo "ASSET_NAME=foss-rdp-${version}-macos-arm64" >> "$GITHUB_ENV"
+            tar czf "foss-rdp-${version}-macos-arm64.tar.gz" -C pkg .
+          else
+            cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
+            echo "ASSET_NAME=foss-rdp-${version}-linux-x86_64" >> "$GITHUB_ENV"
+            tar czf "foss-rdp-${version}-linux-x86_64.tar.gz" -C pkg .
+          fi
+
+      - name: Archive Windows release binaries
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: Compress-Archive -Path pkg/* -DestinationPath "$env:ASSET_NAME.zip"
+
+      - name: Upload release binaries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ env.ASSET_NAME }}
+          path: |
+            foss-rdp-*.tar.gz
+            foss-rdp-*.zip
+          if-no-files-found: error
+
   flutter:
     name: Flutter analyze
     runs-on: ubuntu-latest
@@ -84,3 +120,293 @@ jobs:
         run: |
           flutter pub get
           flutter analyze
+
+  # Mobile build runners: verify the Android/iOS packaging path on every PR.
+  flutter-android:
+    name: Flutter (android)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+
+      - name: Locate Android NDK
+        run: |
+          ndk="$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -n1)"
+          if [ -z "$ndk" ]; then
+            echo "::error::No preinstalled Android NDK found under /usr/local/lib/android/sdk/ndk"
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "Using NDK: $ndk"
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Generate Android shell
+        working-directory: flutter
+        run: flutter create --platforms=android .
+
+      - name: Build Rust native libraries
+        run: |
+          mkdir -p flutter/android/app/src/main/jniLibs
+          code=0
+          cargo ndk -t arm64-v8a -t x86_64 \
+            -o flutter/android/app/src/main/jniLibs \
+            build --release -p foss-rdp-ffi 2>&1 | tee /tmp/android-rust.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/android-rust.log
+            exit "$code"
+          fi
+
+      - name: Build APK
+        working-directory: flutter
+        run: |
+          code=0
+          flutter build apk --release 2>&1 | tee /tmp/android-apk.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            ../scripts/ci-failure-tail.sh /tmp/android-apk.log
+            exit "$code"
+          fi
+
+      - name: Package APK
+        run: cp flutter/build/app/outputs/flutter-apk/app-release.apk foss-rdp-flutter-android.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: foss-rdp-flutter-android
+          path: foss-rdp-flutter-android.apk
+          if-no-files-found: error
+
+  flutter-ios:
+    name: Flutter (ios)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+
+      - name: Build Rust static library
+        run: |
+          code=0
+          cargo build --release -p foss-rdp-ffi --target aarch64-apple-ios 2>&1 | tee /tmp/ios-rust.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/ios-rust.log
+            exit "$code"
+          fi
+
+      - name: Generate iOS shell
+        working-directory: flutter
+        run: flutter create --platforms=ios .
+
+      - name: Vendor native library
+        run: |
+          mkdir -p flutter/ios/foss_rdp_ffi
+          cp target/aarch64-apple-ios/release/libfoss_rdp_ffi.a flutter/ios/foss_rdp_ffi/
+          for cfg in Debug Release; do
+            echo 'OTHER_LDFLAGS = $(inherited) -force_load $(SRCROOT)/foss_rdp_ffi/libfoss_rdp_ffi.a' \
+              >> "flutter/ios/Runner/$cfg.xcconfig"
+          done
+
+      - name: Build iOS app
+        working-directory: flutter
+        run: |
+          code=0
+          flutter build ios --no-codesign --release 2>&1 | tee /tmp/ios-app.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            ../scripts/ci-failure-tail.sh /tmp/ios-app.log
+            exit "$code"
+          fi
+
+      - name: Package iOS app
+        run: |
+          cd flutter/build/ios/iphoneos
+          zip -qry "$GITHUB_WORKSPACE/foss-rdp-flutter-ios-unsigned.zip" Runner.app
+
+      - name: Upload iOS app
+        uses: actions/upload-artifact@v4
+        with:
+          name: foss-rdp-flutter-ios
+          path: foss-rdp-flutter-ios-unsigned.zip
+          if-no-files-found: error
+
+  # Desktop Flutter bundles are release inputs: build them only from main so
+  # PR runs stay lean (mobile builds above still gate every PR).
+  flutter-desktop:
+    name: Flutter (desktop ${{ matrix.os }})
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libglu1-mesa
+
+      - name: Generate Linux shell
+        if: runner.os == 'Linux'
+        working-directory: flutter
+        run: flutter create --platforms=linux .
+
+      - name: Build Linux bundle
+        if: runner.os == 'Linux'
+        working-directory: flutter
+        run: |
+          code=0
+          flutter build linux --release 2>&1 | tee /tmp/linux-desktop.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            ../scripts/ci-failure-tail.sh /tmp/linux-desktop.log
+            exit "$code"
+          fi
+
+      - name: Package Linux bundle
+        if: runner.os == 'Linux'
+        run: tar czf foss-rdp-flutter-linux-x86_64.tar.gz -C flutter/build/linux/x64/release bundle
+
+      - name: Upload Linux bundle
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: foss-rdp-flutter-linux-x86_64
+          path: foss-rdp-flutter-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+      - name: Generate Windows shell
+        if: runner.os == 'Windows'
+        working-directory: flutter
+        run: flutter create --platforms=windows .
+
+      - name: Build Windows bundle
+        if: runner.os == 'Windows'
+        working-directory: flutter
+        shell: bash
+        run: |
+          code=0
+          flutter build windows --release 2>&1 | tee /tmp/windows-desktop.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            ../scripts/ci-failure-tail.sh /tmp/windows-desktop.log
+            exit "$code"
+          fi
+
+      - name: Package Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path stage\foss-rdp-client | Out-Null
+          Copy-Item flutter\build\windows\x64\runner\Release\* stage\foss-rdp-client\
+          Compress-Archive -Path stage\foss-rdp-client -DestinationPath foss-rdp-flutter-windows-x86_64.zip
+
+      - name: Upload Windows bundle
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: foss-rdp-flutter-windows-x86_64
+          path: foss-rdp-flutter-windows-x86_64.zip
+          if-no-files-found: error
+
+      - name: Generate macOS shell
+        if: runner.os == 'macOS'
+        working-directory: flutter
+        run: flutter create --platforms=macos .
+
+      - name: Build macOS bundle
+        if: runner.os == 'macOS'
+        working-directory: flutter
+        run: |
+          code=0
+          flutter build macos --release 2>&1 | tee /tmp/macos-desktop.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            ../scripts/ci-failure-tail.sh /tmp/macos-desktop.log
+            exit "$code"
+          fi
+
+      - name: Package macOS bundle
+        if: runner.os == 'macOS'
+        run: |
+          cd flutter/build/macos/Build/Products/Release
+          zip -qry "$GITHUB_WORKSPACE/foss-rdp-flutter-macos-arm64.zip" *.app
+
+      - name: Upload macOS bundle
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: foss-rdp-flutter-macos-arm64
+          path: foss-rdp-flutter-macos-arm64.zip
+          if-no-files-found: error
+
+  # Every merge to main moves the rolling `edge` prerelease to the merge
+  # commit and refreshes its assets with everything built above.
+  publish:
+    name: Publish edge release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [rust, flutter, flutter-android, flutter-ios, flutter-desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Move edge tag and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f edge "$GITHUB_SHA"
+          git push origin refs/tags/edge --force
+          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' | sort)
+          short_sha="${GITHUB_SHA:0:7}"
+          notes="Automated build of \`${short_sha}\` merged to main (run ${GITHUB_RUN_ID})."
+          notes+=$'\n\n'
+          notes+="Assets: \`foss-rdp-<version>-<platform>\` archives contain the server and CLI client binaries; the \`foss-rdp-flutter-*\` assets are the Flutter clients (Android APK, unsigned iOS app, desktop bundles for Linux/Windows/macOS)."
+          if gh release view edge >/dev/null 2>&1; then
+            gh release upload edge "${assets[@]}" --clobber
+            gh release edit edge --prerelease --title "edge" --notes "$notes"
+          else
+            gh release create edge "${assets[@]}" \
+              --prerelease --title "edge" --notes "$notes" --target "$GITHUB_SHA"
+          fi

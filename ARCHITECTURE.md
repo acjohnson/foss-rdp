@@ -208,7 +208,8 @@ foss-rdp/
 │   ├── client/           # client core library + CLI binary
 │   └── ffi/              # C ABI for Flutter
 ├── flutter/              # Flutter client app
-└── .github/workflows/    # CI: fmt, clippy, build, test (3 OSes) + analyze
+└── .github/workflows/    # CI: fmt, clippy, test (3 OSes), analyze,
+                          # Android/iOS build runners, edge releases on main
 ```
 
 Dependency rule: `protocol` depends on nothing internal; `core` depends only
