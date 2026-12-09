@@ -30,12 +30,18 @@ its target with:
 cargo build -p foss-rdp-ffi --release
 ```
 
-Library names are `libfoss_rdp_ffi.so` (Linux/Android),
-`libfoss_rdp_ffi.dylib` (macOS), and `foss_rdp_ffi.dll` (Windows). On Android,
-place the target library under `android/app/src/main/jniLibs/<abi>/`. Desktop
-libraries must be available beside the application or on the platform library
-search path. iOS requires linking the Rust static library into the Runner; the
-Dart loader resolves those symbols from the process image.
+Release desktop bundles contain the bridge and load it relative to the
+executable, independent of the current working directory: `lib/libfoss_rdp_ffi.so`
+on Linux, `foss_rdp_ffi.dll` beside the executable on Windows, and
+`Contents/Frameworks/libfoss_rdp_ffi.dylib` inside the macOS app. Keep the
+bundle directory intact when moving or launching it. Like other native desktop
+apps, system libraries (including GTK on Linux) are still required.
+
+For a local desktop build, build the Rust library as above and copy it into
+those same locations in the generated Flutter build bundle. On Android, place
+the target library under `android/app/src/main/jniLibs/<abi>/`. iOS requires
+linking the Rust static library into the Runner; the Dart loader resolves those
+symbols from the process image.
 
 The session API connects, requests a stream, decodes H.264 frames on a Rust
 worker, returns RGBA buffers, and queues normalized pointer/keyboard input.

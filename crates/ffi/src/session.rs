@@ -119,7 +119,7 @@ pub unsafe extern "C" fn frdp_session_connect(
         }
     };
     let connected = runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(Duration::from_secs(45), async {
             let mut client = Client::connect(&addr, "foss-rdp-flutter").await?;
             let info = client.request_stream(display).await?;
             Ok::<_, foss_rdp_client::ClientError>((client, info))

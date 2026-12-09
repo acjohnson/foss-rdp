@@ -121,9 +121,15 @@ jobs:
           cache: true
 
       - name: Analyze
+        shell: bash
         run: |
           flutter pub get
-          flutter analyze
+          code=0
+          flutter analyze 2>&1 | tee /tmp/flutter-analyze.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            ../scripts/ci-failure-tail.sh /tmp/flutter-analyze.log
+            exit "$code"
+          fi
 
   # Mobile build runners: verify the Android/iOS packaging path on every PR.
   flutter-android:
@@ -167,6 +173,15 @@ jobs:
       - name: Generate Android shell
         working-directory: flutter
         run: flutter create --platforms=android .
+
+      - name: Use the installed NDK in the generated Android project
+        shell: bash
+        run: |
+          version="$(sed -n 's/^Pkg.Revision *= *//p' "$ANDROID_NDK_HOME/source.properties" | tr -d '\r')"
+          test -n "$version"
+          file=flutter/android/app/build.gradle.kts
+          grep -q 'ndkVersion = flutter.ndkVersion' "$file"
+          sed -i "s/ndkVersion = flutter.ndkVersion/ndkVersion = \"$version\"/" "$file"
 
       - name: Build Rust native libraries
         shell: bash
@@ -299,16 +314,17 @@ jobs:
           path: foss-rdp-flutter-ios-unsigned.zip
           if-no-files-found: error
 
-  # Desktop Flutter bundles are release inputs: build them only from main so
-  # PR runs stay lean (mobile builds above still gate every PR).
+  # Build and smoke-test desktop bundles on PRs, too: Flutter itself does not
+  # validate that the Rust bridge is packaged and loadable.
   flutter-desktop:
     name: Flutter (desktop ${{ matrix.os }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
     steps:
       - uses: actions/checkout@v4
 
@@ -317,9 +333,25 @@ jobs:
           channel: stable
           cache: true
 
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: flutter-desktop
+
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libglu1-mesa
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev
+
+      - name: Build desktop native library
+        shell: bash
+        run: |
+          code=0
+          cargo build --release -p foss-rdp-ffi 2>&1 | tee /tmp/desktop-rust.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/desktop-rust.log
+            exit "$code"
+          fi
 
       - name: Generate Linux shell
         if: runner.os == 'Linux'
@@ -338,9 +370,21 @@ jobs:
             exit "$code"
           fi
 
+      - name: Install and smoke-test Linux native library
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bundle="$GITHUB_WORKSPACE/flutter/build/linux/x64/release/bundle"
+          cp target/release/libfoss_rdp_ffi.so "$bundle/lib/"
+          executable="$(find "$bundle" -maxdepth 1 -type f -executable -print -quit)"
+          test -n "$executable"
+          dart run flutter/tool/smoke_native_library.dart "$executable"
+
       - name: Package Linux bundle
         if: runner.os == 'Linux'
-        run: tar czf foss-rdp-flutter-linux-x86_64.tar.gz -C flutter/build/linux/x64/release bundle
+        run: |
+          tar czf foss-rdp-flutter-linux-x86_64.tar.gz -C flutter/build/linux/x64/release bundle
+          tar tzf foss-rdp-flutter-linux-x86_64.tar.gz | grep -Fx 'bundle/lib/libfoss_rdp_ffi.so'
 
       - name: Upload Linux bundle
         if: runner.os == 'Linux'
@@ -367,13 +411,29 @@ jobs:
             exit "$code"
           fi
 
+      - name: Install and smoke-test Windows native library
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bundle = "$env:GITHUB_WORKSPACE\flutter\build\windows\x64\runner\Release"
+          Copy-Item target\release\foss_rdp_ffi.dll "$bundle\"
+          $exe = Get-ChildItem "$bundle\*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "Flutter executable not found" }
+          dart run flutter/tool/smoke_native_library.dart $exe.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Package Windows bundle
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path stage\foss-rdp-client | Out-Null
-          Copy-Item flutter\build\windows\x64\runner\Release\* stage\foss-rdp-client\
+          Copy-Item -Recurse flutter\build\windows\x64\runner\Release\* stage\foss-rdp-client\
           Compress-Archive -Path stage\foss-rdp-client -DestinationPath foss-rdp-flutter-windows-x86_64.zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead("$env:GITHUB_WORKSPACE\foss-rdp-flutter-windows-x86_64.zip")
+          try {
+            if (-not ($archive.Entries | Where-Object { $_.FullName -eq 'foss-rdp-client/foss_rdp_ffi.dll' -or $_.FullName -eq 'foss-rdp-client\foss_rdp_ffi.dll' })) { throw "Native library missing from archive" }
+          } finally { $archive.Dispose() }
 
       - name: Upload Windows bundle
         if: runner.os == 'Windows'
@@ -400,11 +460,24 @@ jobs:
             exit "$code"
           fi
 
+      - name: Install and smoke-test macOS native library
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app=(flutter/build/macos/Build/Products/Release/*.app)
+          test "${#app[@]}" -eq 1 && test -d "${app[0]}"
+          cp target/release/libfoss_rdp_ffi.dylib "${app[0]}/Contents/Frameworks/"
+          codesign --force --deep --preserve-metadata=entitlements,requirements,flags,runtime --sign - "${app[0]}"
+          executable="$(find "$GITHUB_WORKSPACE/${app[0]}/Contents/MacOS" -maxdepth 1 -type f -perm +111 -print -quit)"
+          test -n "$executable"
+          dart run flutter/tool/smoke_native_library.dart "$executable"
+
       - name: Package macOS bundle
         if: runner.os == 'macOS'
         run: |
           cd flutter/build/macos/Build/Products/Release
           zip -qry "$GITHUB_WORKSPACE/foss-rdp-flutter-macos-arm64.zip" *.app
+          unzip -Z1 "$GITHUB_WORKSPACE/foss-rdp-flutter-macos-arm64.zip" | grep -E '/Contents/Frameworks/libfoss_rdp_ffi[.]dylib$'
 
       - name: Upload macOS bundle
         if: runner.os == 'macOS'

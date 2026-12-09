@@ -5,7 +5,7 @@
 //! at the `Capture` trait boundary without blocking the portal's Tokio runtime.
 
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -21,16 +21,30 @@ use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat};
 use crate::input::{InputError, InputInjector};
 use foss_rdp_protocol::InputEvent;
 
+// ashpd/zbus may share a session-bus connection across portal proxies. Its
+// background tasks must outlive individual capture/input sessions; dropping a
+// per-session runtime can strand the shared connection on the next session.
+fn portal_runtime() -> Result<&'static Runtime, String> {
+    static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| Runtime::new().map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 /// Open a portal ScreenCast session, including the OS consent flow.
 pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
-    let runtime = Runtime::new().map_err(failed)?;
+    let runtime = portal_runtime().map_err(failed)?;
     let (node_id, fd, size, session) = runtime.block_on(async {
+        let mut phase = "connecting to ScreenCast portal";
         tokio::time::timeout(Duration::from_secs(30), async {
             let portal = Screencast::new().await.map_err(failed)?;
+            phase = "creating ScreenCast session";
             let session = portal
                 .create_session(Default::default())
                 .await
                 .map_err(failed)?;
+            phase = "selecting screen sources";
             portal
                 .select_sources(
                     &session,
@@ -42,6 +56,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
                 )
                 .await
                 .map_err(failed)?;
+            phase = "waiting for screen-sharing approval";
             let response = portal
                 .start(&session, None, Default::default())
                 .await
@@ -53,6 +68,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
             ))?;
             let node_id = stream.pipe_wire_node_id();
             let size = stream.size().unwrap_or((0, 0));
+            phase = "opening PipeWire remote";
             let fd = portal
                 .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
                 .await
@@ -60,7 +76,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
             Ok::<_, CaptureError>((node_id, fd, size, session))
         })
         .await
-        .map_err(failed)?
+        .map_err(|_| CaptureError::Failed(format!("portal timed out while {phase}")))?
     })?;
 
     let shared = Arc::new((Mutex::new(None), Condvar::new()));
@@ -409,7 +425,7 @@ struct WaylandCapture {
     shared: Arc<(Mutex<Option<Frame>>, Condvar)>,
     worker: Option<JoinHandle<()>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
-    runtime: Runtime,
+    runtime: &'static Runtime,
     session: ashpd::desktop::Session<Screencast>,
     width: u32,
     height: u32,
@@ -425,6 +441,9 @@ impl Capture for WaylandCapture {
     }
 
     fn capture(&mut self) -> Result<Frame, CaptureError> {
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            return Err(CaptureError::Failed("PipeWire worker stopped".into()));
+        }
         let (lock, ready) = &*self.shared;
         let mut frame = lock
             .lock()
@@ -440,9 +459,14 @@ impl Capture for WaylandCapture {
                 ));
             }
         }
-        let next = frame
-            .take()
+        // PipeWire can send only damaged frames. Keep the most recent one so
+        // a static desktop remains streamable without timing out. Refresh the
+        // timestamp for each capture, including repeats of unchanged frames.
+        let mut next = frame
+            .as_ref()
+            .cloned()
             .ok_or(CaptureError::Failed("PipeWire frame disappeared".into()))?;
+        next.timestamp_us = now_us();
         self.width = next.width;
         self.height = next.height;
         next.sanity_check()?;
@@ -463,7 +487,7 @@ impl Drop for WaylandCapture {
 /// Initialize the RemoteDesktop portal and hold its authorized session.
 pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
     use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
-    let runtime = Runtime::new().map_err(input_failed)?;
+    let runtime = portal_runtime().map_err(input_failed)?;
     let (portal, session, stream_id, width, height) = runtime.block_on(async {
         use ashpd::desktop::screencast::{
             CursorMode, Screencast, SelectSourcesOptions, SourceType,
@@ -522,7 +546,7 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
 }
 
 struct PortalInput {
-    runtime: Runtime,
+    runtime: &'static Runtime,
     portal: ashpd::desktop::remote_desktop::RemoteDesktop,
     session: ashpd::desktop::Session<ashpd::desktop::remote_desktop::RemoteDesktop>,
     stream_id: u32,

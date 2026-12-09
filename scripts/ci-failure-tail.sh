@@ -13,8 +13,7 @@ if [ ! -f "$log" ]; then
   exit 0
 fi
 
-{
-  echo "::error title=Build failed::log context for the failing command"
+context="$(
   # Highest-signal error patterns first (linker/clang/rustc diagnostics),
   # then any line mentioning 'error' at all.
   err_line="$(grep -n -E 'ld: error|clang: error|undefined symbol|^error(\[[A-Z0-9]+\])?:' "$log" | tail -n 1 | cut -d: -f1)"
@@ -29,6 +28,11 @@ fi
   else
     tail -c 6000 "$log"
   fi
-} | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/$/%0A/'
+)"
+# GitHub expects the entire escaped payload on the same annotation line.
+context=${context//\%/\%25}
+context=${context//$'\r'/\%0D}
+context=${context//$'\n'/\%0A}
+printf '::error title=Build failed::%s\n' "$context"
 
 exit 0

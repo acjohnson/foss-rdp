@@ -1,9 +1,10 @@
 import 'dart:ffi' as ffi;
-import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+
+import 'native_library.dart';
 
 final class _NativeSession extends ffi.Opaque {}
 
@@ -112,7 +113,7 @@ typedef _WheelDart = int Function(
 
 /// Loaded Rust FFI entry points. Create one instance per isolate.
 final class _NativeApi {
-  _NativeApi() : _library = _openLibrary() {
+  _NativeApi() : _library = openNativeLibrary() {
     _connect = _library.lookupFunction<_ConnectNative, _ConnectDart>(
       'frdp_session_connect',
     );
@@ -152,20 +153,6 @@ final class _NativeApi {
   late final _PointerButtonDart _pointerButton;
   late final _KeyDart _key;
   late final _WheelDart _wheel;
-
-  static ffi.DynamicLibrary _openLibrary() {
-    if (Platform.isIOS) {
-      // The Rust static library must be linked into the iOS Runner target.
-      return ffi.DynamicLibrary.process();
-    }
-    if (Platform.isWindows) {
-      return ffi.DynamicLibrary.open('foss_rdp_ffi.dll');
-    }
-    if (Platform.isMacOS) {
-      return ffi.DynamicLibrary.open('libfoss_rdp_ffi.dylib');
-    }
-    return ffi.DynamicLibrary.open('libfoss_rdp_ffi.so');
-  }
 
   static Map<String, int> connectInWorker(
     String host,
