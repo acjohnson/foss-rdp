@@ -11,7 +11,18 @@ def main() -> int:
         print("usage: cargo-diagnostics.py COMMAND [ARGS...]", file=sys.stderr)
         return 2
 
-    result = subprocess.run(sys.argv[1:], text=True, capture_output=True, check=False)
+    # Cargo's JSON is UTF-8, irrespective of the Windows console code page.
+    # Other subprocess output may not be valid UTF-8; replacement preserves
+    # the command's exit status and the rest of its diagnostics in that case.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    result = subprocess.run(
+        sys.argv[1:],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+    )
     diagnostics = []
     for line in result.stdout.splitlines():
         try:
