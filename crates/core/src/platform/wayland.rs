@@ -204,6 +204,13 @@ fn run_pipewire(
                     plane.type_(),
                     plane.as_raw().data
                 );
+                eprintln!("PipeWire callback: data flags={:?}", plane.flags());
+                eprintln!(
+                    "PipeWire callback: raw fd={} mapoffset={} maxsize={}",
+                    plane.as_raw().fd,
+                    plane.as_raw().mapoffset,
+                    plane.as_raw().maxsize
+                );
             }
             if diagnostic {
                 eprintln!("PipeWire callback: chunk offset={offset} size={len} stride={stride}");
