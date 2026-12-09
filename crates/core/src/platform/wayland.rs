@@ -35,7 +35,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
                 &session,
                 SelectSourcesOptions::default()
                     .set_cursor_mode(CursorMode::Embedded)
-                    .set_sources(SourceType::Monitor)
+                    .set_sources(ashpd::enumflags2::BitFlags::from_flag(SourceType::Monitor))
                     .set_multiple(false)
                     .set_persist_mode(PersistMode::DoNot),
             )
@@ -207,7 +207,9 @@ fn run_pipewire(
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        mainloop.loop_().iterate(Duration::from_millis(2));
+        mainloop
+            .loop_()
+            .iterate(pw::loop_::Timeout::Finite(Duration::from_millis(2)));
     }
     Ok(())
 }
@@ -351,7 +353,7 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
                 &session,
                 SelectSourcesOptions::default()
                     .set_cursor_mode(CursorMode::Embedded)
-                    .set_sources(SourceType::Monitor)
+                    .set_sources(ashpd::enumflags2::BitFlags::from_flag(SourceType::Monitor))
                     .set_multiple(false)
                     .set_persist_mode(PersistMode::DoNot),
             )
