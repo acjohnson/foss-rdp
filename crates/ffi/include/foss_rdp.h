@@ -1,0 +1,62 @@
+#ifndef FOSS_RDP_H
+#define FOSS_RDP_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct FrdpSession FrdpSession;
+
+typedef struct FrdpStreamInfo {
+    uint32_t width;
+    uint32_t height;
+    uint32_t fps;
+} FrdpStreamInfo;
+
+typedef struct FrdpFrame {
+    uint32_t width;
+    uint32_t height;
+    size_t stride;
+    size_t len;
+    uint8_t *data; /* decoded RGBA8 pixels */
+} FrdpFrame;
+
+const char *frdp_version(void);
+int32_t frdp_ping(const char *host, uint16_t port, char **err_out);
+void frdp_string_free(char *value);
+
+/* Blocking connect + stream setup; returns NULL on failure. */
+FrdpSession *frdp_session_connect(const char *host,
+                                  uint16_t port,
+                                  uint32_t display,
+                                  FrdpStreamInfo *info_out,
+                                  char **err_out);
+int32_t frdp_session_get_info(const FrdpSession *session,
+                              FrdpStreamInfo *info_out);
+
+/* poll_frame: 0=frame, 1=timeout, -1=error. */
+int32_t frdp_session_poll_frame(FrdpSession *session,
+                                uint32_t timeout_ms,
+                                FrdpFrame **frame_out,
+                                char **err_out);
+void frdp_frame_free(FrdpFrame *frame);
+
+/* Input APIs return 0 when queued and -1 for invalid/closed sessions. */
+int32_t frdp_session_pointer_move(FrdpSession *session, float x, float y);
+int32_t frdp_session_pointer_button(FrdpSession *session,
+                                    uint8_t button,
+                                    uint8_t pressed);
+int32_t frdp_session_key(FrdpSession *session,
+                         uint32_t keysym,
+                         uint8_t pressed,
+                         uint8_t modifiers);
+int32_t frdp_session_wheel(FrdpSession *session, float dx, float dy);
+void frdp_session_disconnect(FrdpSession *session);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

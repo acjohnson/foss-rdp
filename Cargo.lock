@@ -325,6 +325,9 @@ name = "foss-rdp-ffi"
 version = "0.0.1"
 dependencies = [
  "foss-rdp-client",
+ "foss-rdp-core",
+ "foss-rdp-protocol",
+ "foss-rdp-transport",
  "tokio",
 ]
 

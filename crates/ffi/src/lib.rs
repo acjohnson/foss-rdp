@@ -7,13 +7,28 @@
 //! - functions return `0` on success and a negative code on failure;
 //! - out-parameters pointing at strings are UTF-8 C strings owned by the
 //!   caller, freed with [`frdp_string_free`];
-//! - every function is self-contained (no cross-call state yet); session
-//!   handles arrive with the streaming pipeline (M3).
+//! - session handles own the async connection, decoder, and bounded frame queue;
+//! - callers free returned strings and frames with the matching library functions.
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
 use foss_rdp_client::Client;
+
+mod session;
+pub use session::{FrdpFrame, FrdpSession, FrdpStreamInfo};
+
+/// Write an owned, caller-freed error string when the output pointer is set.
+///
+/// # Safety
+/// `err_out` must be null or a valid writable pointer-to-pointer.
+pub(crate) unsafe fn write_error(err_out: *mut *mut c_char, message: &str) {
+    if !err_out.is_null() {
+        let owned = CString::new(message.replace('\0', "?")).unwrap_or_default();
+        // SAFETY: guaranteed by the caller's contract.
+        unsafe { *err_out = owned.into_raw() };
+    }
+}
 
 /// Returns the library version as a static UTF-8 C string.
 #[no_mangle]
