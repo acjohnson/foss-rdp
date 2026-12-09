@@ -194,6 +194,9 @@ fn run_pipewire(
                     bytes.to_vec()
                 }
                 spa::buffer::DataType::MemFd => {
+                    let Ok(fd) = libc::c_int::try_from(fd) else {
+                        return;
+                    };
                     let Some(file_offset) = i64::try_from(chunk_offset)
                         .ok()
                         .and_then(|offset| map_offset.checked_add(offset))
