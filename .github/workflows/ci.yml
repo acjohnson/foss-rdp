@@ -36,14 +36,7 @@ jobs:
 
       - name: Format
         if: runner.os == 'Linux'
-        run: |
-          if cargo fmt --all -- --check; then
-            exit 0
-          fi
-          cargo fmt --all
-          diff=$(git diff --unified=0 -- crates/core/src/platform/wayland.rs | base64 -w0)
-          echo "::error title=rustfmt-diff-base64::$diff"
-          exit 1
+        run: cargo fmt --all -- --check
 
       - name: Clippy
         if: runner.os == 'Linux'

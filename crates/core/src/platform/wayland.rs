@@ -24,9 +24,8 @@ use foss_rdp_protocol::InputEvent;
 /// Open a portal ScreenCast session, including the OS consent flow.
 pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
     let runtime = Runtime::new().map_err(failed)?;
-    let (node_id, fd, size, session) = runtime.block_on(tokio::time::timeout(
-        Duration::from_secs(30),
-        async {
+    let (node_id, fd, size, session) = runtime
+        .block_on(tokio::time::timeout(Duration::from_secs(30), async {
             let portal = Screencast::new().await.map_err(failed)?;
             let session = portal
                 .create_session(Default::default())
@@ -59,9 +58,8 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
                 .await
                 .map_err(failed)?;
             Ok::<_, CaptureError>((node_id, fd, size, session))
-        },
-    ))
-    .map_err(failed)??;
+        }))
+        .map_err(failed)??;
 
     let shared = Arc::new((Mutex::new(None), Condvar::new()));
     let worker_shared = Arc::clone(&shared);
