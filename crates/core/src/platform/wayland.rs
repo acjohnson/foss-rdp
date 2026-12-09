@@ -187,7 +187,19 @@ fn run_pipewire(
             if width == 0 || height == 0 {
                 return;
             }
-            let pixels = bytes[offset..end].to_vec();
+            let pixel_format = data.format.format();
+            if !matches!(
+                pixel_format,
+                spa::param::video::VideoFormat::BGRA | spa::param::video::VideoFormat::BGRx
+            ) {
+                return;
+            }
+            let mut pixels = bytes[offset..end].to_vec();
+            if pixel_format == spa::param::video::VideoFormat::BGRx {
+                for pixel in pixels.chunks_exact_mut(4) {
+                    pixel[3] = 255;
+                }
+            }
             let frame = Frame {
                 width,
                 height,
@@ -248,7 +260,8 @@ fn video_format_pod() -> Vec<u8> {
             Enum,
             Id,
             spa::param::video::VideoFormat::BGRA,
-            spa::param::video::VideoFormat::BGRA
+            spa::param::video::VideoFormat::BGRA,
+            spa::param::video::VideoFormat::BGRx
         ),
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoSize,
