@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -229,6 +228,7 @@ class _ViewerPageState extends State<ViewerPage> {
   bool _decoding = false;
   String? _error;
   int _frames = 0;
+  int _heldButtons = 0;
 
   NativeSession get _session => widget.session;
 
@@ -296,24 +296,25 @@ class _ViewerPageState extends State<ViewerPage> {
 
   void _onPointerDown(PointerDownEvent event) {
     _sendPointer(event);
-    final button = switch (event.button) {
-      1 => 1,
-      2 => 2,
-      4 => 3,
-      _ => null,
-    };
-    if (button != null) _session.pointerButton(button, true);
+    const mask = kPrimaryButton | kSecondaryButton | kTertiaryButton;
+    final pressed = event.buttons & mask;
+    final newlyPressed = pressed & ~_heldButtons;
+    _heldButtons = pressed;
+    if ((newlyPressed & kPrimaryButton) != 0) _session.pointerButton(1, true);
+    if ((newlyPressed & kSecondaryButton) != 0) _session.pointerButton(2, true);
+    if ((newlyPressed & kTertiaryButton) != 0) _session.pointerButton(3, true);
   }
 
   void _onPointerUp(PointerUpEvent event) {
     _sendPointer(event);
-    final button = switch (event.button) {
-      1 => 1,
-      2 => 2,
-      4 => 3,
-      _ => null,
-    };
-    if (button != null) _session.pointerButton(button, false);
+    // Up events report the buttons that are still held (usually none), so
+    // anything we pressed that is no longer set has been released.
+    final stillHeld = event.buttons & _heldButtons;
+    final released = _heldButtons & ~stillHeld;
+    _heldButtons = stillHeld;
+    if ((released & kPrimaryButton) != 0) _session.pointerButton(1, false);
+    if ((released & kSecondaryButton) != 0) _session.pointerButton(2, false);
+    if ((released & kTertiaryButton) != 0) _session.pointerButton(3, false);
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
