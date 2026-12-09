@@ -220,7 +220,8 @@ async fn start_stream(
     // Wayland backend owns a Tokio runtime and blocks on portal operations.
     let handle = tokio::task::spawn_blocking(move || {
         let setup = || -> Result<_, String> {
-            let capture = platform::create_capture(None, display_index).map_err(|e| e.to_string())?;
+            let capture =
+                platform::create_capture(None, display_index).map_err(|e| e.to_string())?;
             let (width, height) = capture.dimensions();
             if width == 0 || height == 0 {
                 return Err(format!("display {display_index} reports {width}x{height}"));
@@ -454,8 +455,16 @@ mod tests {
                 calls: worker_calls.clone(),
             }))
         });
-        worker.sender.send(InputEvent::PointerMove { x: 0.5, y: 0.5 }).await.unwrap();
-        worker.sender.send(InputEvent::PointerMove { x: 0.3, y: 0.3 }).await.unwrap();
+        worker
+            .sender
+            .send(InputEvent::PointerMove { x: 0.5, y: 0.5 })
+            .await
+            .unwrap();
+        worker
+            .sender
+            .send(InputEvent::PointerMove { x: 0.3, y: 0.3 })
+            .await
+            .unwrap();
         drop(worker.sender);
         worker.handle.await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 3);
@@ -475,32 +484,50 @@ mod tests {
                 handle_client(stream).await.unwrap();
             });
             let mut client = FramedConnection::connect(&addr.to_string()).await.unwrap();
-            client.send(&ClientMessage::Hello {
-                version: PROTOCOL_VERSION,
-                client_name: "integration-test".into(),
-            }).await.unwrap();
-            assert!(matches!(client.recv_message::<ServerMessage>().await.unwrap(),
-                Some(ServerMessage::Hello { .. })));
+            client
+                .send(&ClientMessage::Hello {
+                    version: PROTOCOL_VERSION,
+                    client_name: "integration-test".into(),
+                })
+                .await
+                .unwrap();
+            assert!(matches!(
+                client.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::Hello { .. })
+            ));
             for _ in 0..2 {
-                client.send(&ClientMessage::StartStream { display: 0 }).await.unwrap();
+                client
+                    .send(&ClientMessage::StartStream { display: 0 })
+                    .await
+                    .unwrap();
                 let started = client.recv_message::<ServerMessage>().await.unwrap();
-                assert!(matches!(started, Some(ServerMessage::StreamStarted { .. })), "{started:?}");
+                assert!(
+                    matches!(started, Some(ServerMessage::StreamStarted { .. })),
+                    "{started:?}"
+                );
                 let frame = client.recv_message::<ServerMessage>().await.unwrap();
-                assert!(matches!(frame, Some(ServerMessage::VideoFrame { .. })), "{frame:?}");
+                assert!(
+                    matches!(frame, Some(ServerMessage::VideoFrame { .. })),
+                    "{frame:?}"
+                );
                 client.send(&ClientMessage::StopStream).await.unwrap();
                 loop {
                     let msg = client.recv_message::<ServerMessage>().await.unwrap();
                     match msg {
                         Some(ServerMessage::StreamStopped) => break,
-                        Some(ServerMessage::VideoFrame { .. }) => {},
+                        Some(ServerMessage::VideoFrame { .. }) => {}
                         other => panic!("unexpected message: {other:?}"),
                     }
                 }
             }
             client.send(&ClientMessage::Bye).await.unwrap();
-            assert!(matches!(client.recv_message::<ServerMessage>().await.unwrap(),
-                Some(ServerMessage::Bye)));
+            assert!(matches!(
+                client.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::Bye)
+            ));
             server.await.unwrap();
-        }).await.expect("server stream lifecycle timed out");
+        })
+        .await
+        .expect("server stream lifecycle timed out");
     }
 }

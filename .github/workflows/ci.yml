@@ -40,21 +40,7 @@ jobs:
 
       - name: Format
         if: runner.os == 'Linux'
-        id: format
-        run: |
-          cargo fmt --all
-          if ! git diff --quiet; then
-            python3 -c 'import base64, pathlib; b=base64.b64encode(pathlib.Path("crates/server/src/main.rs").read_bytes()).decode(); [print(f"::notice title=rustfmt-{i//3000:03d}::{b[i:i+3000]}") for i in range(0,len(b),3000)]'
-            git diff
-            exit 1
-          fi
-
-      - name: Upload formatting suggestions
-        if: failure() && steps.format.outcome == 'failure' && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: formatting-suggestions
-          path: crates/server/src/main.rs
+        run: cargo fmt --all -- --check
 
       - name: Clippy
         if: runner.os == 'Linux'
