@@ -221,6 +221,9 @@ fn run_pipewire(
                 return;
             }
             let pixel_format = data.format.format();
+            if diagnostic {
+                eprintln!("PipeWire callback: dimensions={width}x{height}, format={pixel_format:?}");
+            }
             if !matches!(
                 pixel_format,
                 spa::param::video::VideoFormat::BGRA
@@ -246,6 +249,9 @@ fn run_pipewire(
                 return;
             }
             let mut pixels = vec![0; output_len];
+            if diagnostic {
+                eprintln!("PipeWire callback: converting {output_len} bytes");
+            }
             for y in 0..height as usize {
                 for x in 0..width as usize {
                     let source = offset + y * stride + x * 4;
@@ -264,6 +270,9 @@ fn run_pipewire(
                     pixels[target..target + 4].copy_from_slice(&bgra);
                 }
             }
+            if diagnostic {
+                eprintln!("PipeWire callback: conversion complete");
+            }
             let frame = Frame {
                 width,
                 height,
@@ -273,6 +282,9 @@ fn run_pipewire(
                 timestamp_us: now_us(),
             };
             let (lock, ready) = &*data.shared;
+            if diagnostic {
+                eprintln!("PipeWire callback: locking shared frame slot");
+            }
             if let Ok(mut slot) = lock.lock() {
                 *slot = Some(frame);
                 ready.notify_all();
