@@ -65,9 +65,16 @@ export WAYLAND_DISPLAY="${WAYLAND_SOCKET##*/}"
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR
 
 TEST_LOG="$XDG_RUNTIME_DIR/wayland-test.log"
-if ! timeout --signal=TERM --kill-after=5s 360s env FOSS_RDP_RUN_WAYLAND_TESTS=1 \
-    cargo test -p foss-rdp-core portal_screencast_returns_a_valid_frame \
-        -- --ignored --nocapture >"$TEST_LOG" 2>&1; then
+set +e
+timeout --signal=TERM --kill-after=5s 360s env \
+    CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+    FOSS_RDP_RUN_WAYLAND_TESTS=1 cargo test -j3 -p foss-rdp-core \
+        portal_screencast_returns_a_valid_frame -- --ignored --nocapture \
+        >"$TEST_LOG" 2>&1
+TEST_STATUS=$?
+set -e
+if [[ "$TEST_STATUS" -ne 0 ]]; then
+    echo "::error::Headless cargo test exited with status $TEST_STATUS"
     cat "$TEST_LOG"
     if [[ -s "$TEST_LOG" ]]; then
         echo "::group::Wayland test output (last 80 lines)"
