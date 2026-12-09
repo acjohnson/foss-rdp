@@ -190,21 +190,52 @@ fn run_pipewire(
             let pixel_format = data.format.format();
             if !matches!(
                 pixel_format,
-                spa::param::video::VideoFormat::BGRA | spa::param::video::VideoFormat::BGRx
+                spa::param::video::VideoFormat::BGRA
+                    | spa::param::video::VideoFormat::BGRx
+                    | spa::param::video::VideoFormat::RGBA
+                    | spa::param::video::VideoFormat::RGBx
             ) {
                 return;
             }
-            let mut pixels = bytes[offset..end].to_vec();
-            if pixel_format == spa::param::video::VideoFormat::BGRx {
-                for pixel in pixels.as_chunks_mut::<4>().0 {
-                    pixel[3] = 255;
+            let Some(row_bytes) = (width as usize).checked_mul(4) else {
+                return;
+            };
+            let Some(source_len) = (height as usize - 1)
+                .checked_mul(stride)
+                .and_then(|rows| rows.checked_add(row_bytes))
+            else {
+                return;
+            };
+            let Some(output_len) = row_bytes.checked_mul(height as usize) else {
+                return;
+            };
+            if stride < row_bytes || end - offset < source_len {
+                return;
+            }
+            let mut pixels = vec![0; output_len];
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let source = offset + y * stride + x * 4;
+                    let target = y * row_bytes + x * 4;
+                    let c0 = bytes[source];
+                    let c1 = bytes[source + 1];
+                    let c2 = bytes[source + 2];
+                    let c3 = bytes[source + 3];
+                    let bgra = match pixel_format {
+                        spa::param::video::VideoFormat::BGRA => [c0, c1, c2, c3],
+                        spa::param::video::VideoFormat::BGRx => [c0, c1, c2, 255],
+                        spa::param::video::VideoFormat::RGBA => [c2, c1, c0, c3],
+                        spa::param::video::VideoFormat::RGBx => [c2, c1, c0, 255],
+                        _ => return,
+                    };
+                    pixels[target..target + 4].copy_from_slice(&bgra);
                 }
             }
             let frame = Frame {
                 width,
                 height,
                 format: PixelFormat::Bgra8,
-                stride,
+                stride: row_bytes,
                 data: pixels,
                 timestamp_us: now_us(),
             };
@@ -259,9 +290,11 @@ fn video_format_pod() -> Vec<u8> {
             Choice,
             Enum,
             Id,
+            spa::param::video::VideoFormat::BGRx,
+            spa::param::video::VideoFormat::BGRx,
             spa::param::video::VideoFormat::BGRA,
-            spa::param::video::VideoFormat::BGRA,
-            spa::param::video::VideoFormat::BGRx
+            spa::param::video::VideoFormat::RGBx,
+            spa::param::video::VideoFormat::RGBA
         ),
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoSize,
@@ -269,16 +302,16 @@ fn video_format_pod() -> Vec<u8> {
             Range,
             Rectangle,
             spa::utils::Rectangle {
-                width: 1920,
-                height: 1080
+                width: 1280,
+                height: 720
             },
             spa::utils::Rectangle {
                 width: 1,
                 height: 1
             },
             spa::utils::Rectangle {
-                width: 8192,
-                height: 8192
+                width: 4096,
+                height: 4096
             }
         ),
         spa::pod::property!(
@@ -287,8 +320,11 @@ fn video_format_pod() -> Vec<u8> {
             Range,
             Fraction,
             spa::utils::Fraction { num: 30, denom: 1 },
-            spa::utils::Fraction { num: 1, denom: 1 },
-            spa::utils::Fraction { num: 120, denom: 1 }
+            spa::utils::Fraction { num: 0, denom: 1 },
+            spa::utils::Fraction {
+                num: 1000,
+                denom: 1
+            }
         )
     );
     spa::pod::serialize::PodSerializer::serialize(
