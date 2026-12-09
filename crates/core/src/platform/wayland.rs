@@ -222,7 +222,9 @@ fn run_pipewire(
             }
             let pixel_format = data.format.format();
             if diagnostic {
-                eprintln!("PipeWire callback: dimensions={width}x{height}, format={pixel_format:?}");
+                eprintln!(
+                    "PipeWire callback: dimensions={width}x{height}, format={pixel_format:?}"
+                );
             }
             if !matches!(
                 pixel_format,
