@@ -5,7 +5,7 @@
 //! at the `Capture` trait boundary without blocking the portal's Tokio runtime.
 
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -21,9 +21,20 @@ use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat};
 use crate::input::{InputError, InputInjector};
 use foss_rdp_protocol::InputEvent;
 
+// ashpd/zbus may share a session-bus connection across portal proxies. Its
+// background tasks must outlive individual capture/input sessions; dropping a
+// per-session runtime can strand the shared connection on the next session.
+fn portal_runtime() -> Result<&'static Runtime, String> {
+    static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| Runtime::new().map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 /// Open a portal ScreenCast session, including the OS consent flow.
 pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
-    let runtime = Runtime::new().map_err(failed)?;
+    let runtime = portal_runtime().map_err(failed)?;
     let (node_id, fd, size, session) = runtime.block_on(async {
         let mut phase = "connecting to ScreenCast portal";
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -414,7 +425,7 @@ struct WaylandCapture {
     shared: Arc<(Mutex<Option<Frame>>, Condvar)>,
     worker: Option<JoinHandle<()>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
-    runtime: Runtime,
+    runtime: &'static Runtime,
     session: ashpd::desktop::Session<Screencast>,
     width: u32,
     height: u32,
@@ -476,7 +487,7 @@ impl Drop for WaylandCapture {
 /// Initialize the RemoteDesktop portal and hold its authorized session.
 pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
     use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
-    let runtime = Runtime::new().map_err(input_failed)?;
+    let runtime = portal_runtime().map_err(input_failed)?;
     let (portal, session, stream_id, width, height) = runtime.block_on(async {
         use ashpd::desktop::screencast::{
             CursorMode, Screencast, SelectSourcesOptions, SourceType,
@@ -535,7 +546,7 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
 }
 
 struct PortalInput {
-    runtime: Runtime,
+    runtime: &'static Runtime,
     portal: ashpd::desktop::remote_desktop::RemoteDesktop,
     session: ashpd::desktop::Session<ashpd::desktop::remote_desktop::RemoteDesktop>,
     stream_id: u32,
