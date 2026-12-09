@@ -54,18 +54,21 @@ default and need a display — run them headlessly with:
 xvfb-run -a cargo test --workspace -- --include-ignored
 ```
 
-The ignored Wayland integration test is also discovered by that command, but
-skips unless `FOSS_RDP_RUN_WAYLAND_TESTS=1` and `WAYLAND_DISPLAY` are set. Run
-it only in a headless wlroots session with `xdg-desktop-portal-wlr`, PipeWire,
-and ScreenCast/RemoteDesktop permission-store grants pre-seeded:
+The ignored Wayland ScreenCast integration test is also discovered by that
+command, but skips unless `FOSS_RDP_RUN_WAYLAND_TESTS=1` and `WAYLAND_DISPLAY`
+are set. It can run in a headless wlroots session with `xdg-desktop-portal-wlr`
+and PipeWire:
 
 ```sh
 FOSS_RDP_RUN_WAYLAND_TESTS=1 cargo test -p foss-rdp-core \
-  portal_pipewire_capture_and_remote_input_work -- --ignored --nocapture
+  portal_screencast_returns_a_valid_frame -- --ignored --nocapture
 ```
 
-The portal owns its permission store and backend policy; the test intentionally
-does not manipulate permissions or auto-accept user consent.
+A separate ignored `remote_desktop_portal_injects_pointer` test is available
+for portal backends that implement RemoteDesktop. xdg-desktop-portal-wlr
+implements ScreenCast but not RemoteDesktop, so input verification needs a
+RemoteDesktop-capable backend and pre-authorized permission. Tests do not
+auto-accept user consent.
 
 For real-world frame rates build with optimizations (the M1 numbers —
 30 fps at 1280×720 — are from `--release`):

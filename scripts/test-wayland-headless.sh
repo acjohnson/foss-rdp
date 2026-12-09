@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Run the ScreenCast/PipeWire ignored test under headless sway and xdg-desktop-portal-wlr.
+set -euo pipefail
+
+exec dbus-run-session -- bash -euo pipefail -s <<'SESSION'
+set -euo pipefail
+
+export XDG_RUNTIME_DIR="$(mktemp -d "/tmp/foss-rdp-runtime-${UID}.XXXXXX")"
+chmod 700 "$XDG_RUNTIME_DIR"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_CURRENT_DESKTOP=sway
+export WLR_BACKENDS=headless
+export WLR_LIBINPUT_NO_DEVICES=1
+export WLR_RENDERER=pixman
+
+mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal" \
+    "$XDG_CONFIG_HOME/xdg-desktop-portal-wlr"
+cat > "$XDG_CONFIG_HOME/xdg-desktop-portal/sway-portals.conf" <<'PORTALS'
+[preferred]
+default=gtk
+org.freedesktop.impl.portal.ScreenCast=wlr
+PORTALS
+cat > "$XDG_CONFIG_HOME/xdg-desktop-portal-wlr/config" <<'PORTAL_WLR'
+[screencast]
+chooser_type=none
+max_fps=30
+PORTAL_WLR
+
+SWAY_CONFIG="$XDG_RUNTIME_DIR/sway.conf"
+cat > "$SWAY_CONFIG" <<'SWAY'
+output * mode 1280x720
+SWAY
+
+pipewire >"$XDG_RUNTIME_DIR/pipewire.log" 2>&1 &
+PIPEWIRE_PID=$!
+wireplumber >"$XDG_RUNTIME_DIR/wireplumber.log" 2>&1 &
+WIREPLUMBER_PID=$!
+sway --config "$SWAY_CONFIG" >"$XDG_RUNTIME_DIR/sway.log" 2>&1 &
+SWAY_PID=$!
+cleanup() {
+    kill "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID" 2>/dev/null || true
+    wait "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID" 2>/dev/null || true
+    rm -rf "$XDG_RUNTIME_DIR"
+}
+trap cleanup EXIT
+
+WAYLAND_SOCKET=
+for _ in $(seq 1 100); do
+    WAYLAND_SOCKET=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -print -quit)
+    if [[ -n "$WAYLAND_SOCKET" ]]; then
+        break
+    fi
+    if ! kill -0 "$SWAY_PID" 2>/dev/null; then
+        cat "$XDG_RUNTIME_DIR/sway.log"
+        exit 1
+    fi
+    sleep 0.1
+done
+if [[ -z "$WAYLAND_SOCKET" ]]; then
+    cat "$XDG_RUNTIME_DIR/sway.log"
+    echo "sway did not create a Wayland socket" >&2
+    exit 1
+fi
+export WAYLAND_DISPLAY="${WAYLAND_SOCKET##*/}"
+dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR
+
+if ! FOSS_RDP_RUN_WAYLAND_TESTS=1 cargo test -p foss-rdp-core \
+    portal_screencast_returns_a_valid_frame -- --ignored --nocapture; then
+    cat "$XDG_RUNTIME_DIR/sway.log" "$XDG_RUNTIME_DIR/pipewire.log" \
+        "$XDG_RUNTIME_DIR/wireplumber.log"
+    exit 1
+fi
+SESSION

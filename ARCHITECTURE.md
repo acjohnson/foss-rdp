@@ -73,8 +73,9 @@ All backends implement two traits from `crates/core`:
   keyboard access and injects absolute pointer, button, keysym, and wheel
   events. Consent denial is surfaced as a permission error.
 - **Verification:** an ignored headless portal/PipeWire integration test
-  checks a captured BGRA frame and sends a portal pointer event. It requires a
-  headless wlroots compositor and pre-authorized portal permissions; ordinary
+  checks a captured BGRA frame. A separate ignored test exercises pointer
+  injection on RemoteDesktop-capable portals. xdg-desktop-portal-wlr provides
+  ScreenCast but not RemoteDesktop, so it cannot run the input test; ordinary
   unit tests do not open dialogs.
 - **Known follow-ups:** direct wlroots protocols (`wlr-screencopy`,
   `wlr-virtual-pointer`) may reduce latency later. PipeWire delivers CPU

@@ -486,12 +486,12 @@ fn input_failed(error: impl std::fmt::Display) -> InputError {
 mod tests {
     use super::*;
 
-    /// End-to-end headless portal check. Run inside a headless wlroots session
-    /// with ScreenCast and RemoteDesktop grants already present in the portal
-    /// permission store; otherwise the compositor's consent flow is expected.
+    /// End-to-end headless ScreenCast/PipeWire check. The wlroots portal can
+    /// select its configured output without a chooser; other backends may
+    /// require pre-authorized ScreenCast permissions.
     #[test]
-    #[ignore = "requires headless Wayland, PipeWire, and pre-authorized portal permissions"]
-    fn portal_pipewire_capture_and_remote_input_work() {
+    #[ignore = "requires headless Wayland, PipeWire, and a ScreenCast portal"]
+    fn portal_screencast_returns_a_valid_frame() {
         if std::env::var_os("FOSS_RDP_RUN_WAYLAND_TESTS").is_none()
             || std::env::var_os("WAYLAND_DISPLAY").is_none()
         {
@@ -506,7 +506,22 @@ mod tests {
         assert!(frame.width > 0 && frame.height > 0);
         assert_eq!(frame.format, PixelFormat::Bgra8);
         assert_eq!(frame.stride, frame.width as usize * 4);
+    }
 
+    /// RemoteDesktop is not provided by xdg-desktop-portal-wlr. Run this only
+    /// against a portal backend that implements RemoteDesktop, with its
+    /// permission store pre-seeded or its consent dialog handled explicitly.
+    #[test]
+    #[ignore = "requires a RemoteDesktop-capable portal and pre-authorized input permission"]
+    fn remote_desktop_portal_injects_pointer() {
+        if std::env::var_os("FOSS_RDP_RUN_WAYLAND_INPUT_TESTS").is_none()
+            || std::env::var_os("WAYLAND_DISPLAY").is_none()
+        {
+            eprintln!(
+                "skipping: set FOSS_RDP_RUN_WAYLAND_INPUT_TESTS=1 in an authorized Wayland session"
+            );
+            return;
+        }
         let mut input = open_input().expect("open portal remote desktop input");
         input
             .inject(&InputEvent::PointerMove { x: 0.5, y: 0.5 })

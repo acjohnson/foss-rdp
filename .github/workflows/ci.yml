@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "arena/**"]
   pull_request:
 
 jobs:
@@ -27,7 +27,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libpipewire-0.3-dev libspa-0.2-dev
+          sudo apt-get install -y xvfb libpipewire-0.3-dev libspa-0.2-dev \
+            sway xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
+            pipewire wireplumber dbus-x11
 
       - name: Format
         if: runner.os == 'Linux'
@@ -43,6 +45,18 @@ jobs:
       - name: Test (Linux — X11/XTEST/SHM tests under Xvfb)
         if: runner.os == 'Linux'
         run: xvfb-run -a cargo test --workspace -- --include-ignored
+
+      - name: Test Wayland ScreenCast (headless sway + PipeWire)
+        if: runner.os == 'Linux'
+        run: scripts/test-wayland-headless.sh
+
+      - name: Upload resolved Cargo.lock for initial M2 dependency resolution
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: resolved-cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
 
       - name: Test
         if: runner.os != 'Linux'
