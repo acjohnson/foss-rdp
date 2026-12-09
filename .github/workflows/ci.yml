@@ -36,18 +36,49 @@ jobs:
 
       - name: Format
         if: runner.os == 'Linux'
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all
+          if ! git diff --quiet; then
+            fmtdiff="$(git diff -U2 | head -c 6000)"
+            fmtdiff="${fmtdiff//%/%25}"
+            fmtdiff="${fmtdiff//$'\r'/%0D}"
+            fmtdiff="${fmtdiff//$'\n'/%0A}"
+            echo "::error title=cargo fmt diff::${fmtdiff}"
+          fi
+          cargo fmt --all -- --check
 
       - name: Clippy
         if: runner.os == 'Linux'
-        run: python3 scripts/cargo-diagnostics.py cargo clippy --workspace --all-targets --message-format=json -- -D warnings
+        run: |
+          set -o pipefail
+          code=0
+          python3 scripts/cargo-diagnostics.py cargo clippy --workspace --all-targets --message-format=json -- -D warnings 2>&1 | tee /tmp/clippy.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            logtail="$(tail -c 6000 /tmp/clippy.log)"
+            logtail="${logtail//%/%25}"
+            logtail="${logtail//$'\r'/%0D}"
+            logtail="${logtail//$'\n'/%0A}"
+            echo "::error title=clippy failure::${logtail}"
+          fi
+          exit "$code"
 
       - name: Build
         run: python3 scripts/cargo-diagnostics.py cargo build --workspace --message-format=json
 
       - name: Test (Linux — X11/XTEST/SHM tests under Xvfb)
         if: runner.os == 'Linux'
-        run: xvfb-run -a python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json -- --include-ignored
+        run: |
+          set -o pipefail
+          code=0
+          xvfb-run -a python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json -- --include-ignored 2>&1 | tee /tmp/rust-test.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            logtail="$(tail -c 6000 /tmp/rust-test.log)"
+            logtail="${logtail//%/%25}"
+            logtail="${logtail//$'\r'/%0D}"
+            logtail="${logtail//$'\n'/%0A}"
+            echo "::error title=rust test failure (linux)::${logtail}"
+          fi
+          exit "$code"
 
       - name: Test Wayland ScreenCast (headless sway + PipeWire)
         if: runner.os == 'Linux'
@@ -64,7 +95,19 @@ jobs:
 
       - name: Test
         if: runner.os != 'Linux'
-        run: cargo test --workspace
+        shell: bash
+        run: |
+          set -o pipefail
+          code=0
+          cargo test --workspace 2>&1 | tee /tmp/rust-test.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            logtail="$(tail -c 6000 /tmp/rust-test.log)"
+            logtail="${logtail//%/%25}"
+            logtail="${logtail//$'\r'/%0D}"
+            logtail="${logtail//$'\n'/%0A}"
+            echo "::error title=rust test failure::${logtail}"
+          fi
+          exit "$code"
 
   flutter:
     name: Flutter analyze
@@ -83,4 +126,14 @@ jobs:
       - name: Analyze
         run: |
           flutter pub get
-          flutter analyze
+          set -o pipefail
+          code=0
+          flutter analyze 2>&1 | tee /tmp/flutter-analyze.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            out="$(head -c 6000 /tmp/flutter-analyze.log)"
+            out="${out//%/%25}"
+            out="${out//$'\r'/%0D}"
+            out="${out//$'\n'/%0A}"
+            echo "::error title=flutter analyze::${out}"
+          fi
+          exit "$code"

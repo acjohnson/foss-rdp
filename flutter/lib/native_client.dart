@@ -5,7 +5,6 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
-@ffi.Opaque()
 final class _NativeSession extends ffi.Opaque {}
 
 final class _NativeStreamInfo extends ffi.Struct {

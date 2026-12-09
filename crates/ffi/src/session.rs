@@ -217,7 +217,7 @@ fn run_session_worker(
                                         Ok(()) | Err(TrySendError::Full(_)) => {}
                                         Err(TrySendError::Disconnected(_)) => break,
                                     }
-                                },
+                                }
                                 Err(error) => {
                                     let _ = frame_tx.try_send(Err(error.to_string()));
                                     break;
@@ -386,16 +386,7 @@ pub unsafe extern "C" fn frdp_session_key(
         return -1;
     }
     // SAFETY: the caller guarantees the session handle is live.
-    unsafe {
-        send_input(
-            session,
-            InputEvent::Key {
-                keysym,
-                pressed: pressed != 0,
-                modifiers,
-            },
-        )
-    }
+    unsafe { send_input(session, InputEvent::Key { keysym, pressed: pressed != 0, modifiers }) }
 }
 
 /// Queue a mouse-wheel event. Returns -1 for non-finite deltas or a closed session.
@@ -516,13 +507,7 @@ mod tests {
         let mut info = FrdpStreamInfo::default();
         let mut error = std::ptr::null_mut();
         let session = unsafe {
-            frdp_session_connect(
-                host.as_ptr(),
-                address.port(),
-                2,
-                &mut info,
-                &mut error,
-            )
+            frdp_session_connect(host.as_ptr(), address.port(), 2, &mut info, &mut error)
         };
         assert!(!session.is_null());
         assert!(error.is_null());
