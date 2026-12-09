@@ -1,0 +1,308 @@
+use foss_rdp_core::cli::{parse, resolve_endpoint, OptionSpec};
+
+const HELP: &str = "\
+foss-rdp-server — stream this desktop to foss-rdp clients
+
+USAGE: foss-rdp-server [OPTIONS]
+
+OPTIONS:
+  -h, --help                  Print this help
+  -V, --version               Print version
+  -H, --host HOST             Listen host or IP (default 0.0.0.0)
+  -p, --port PORT             Listen port (default 4891; 0 selects a free port)
+      --listen HOST:PORT      Listen address (alias: --addr)
+      --addr HOST:PORT        Listen address (alias: --listen)
+      --fps N                 Frames per second, 1–240 (default 30)
+      --bitrate BPS           H.264 bitrate in bits/sec (default 8000000)
+      --name NAME             Server name announced to clients
+      --display N             Force a display index instead of the client's selection
+      --capture-backend NAME  auto, x11, wayland, dxgi, or screenkit (platform-dependent)
+      --input-backend NAME    auto, x11, wayland, sendinput, or cgevent (platform-dependent)
+      --no-input              Ignore all remote input (view-only)
+      --log FILTER            tracing filter, e.g. info or foss_rdp_server=debug
+
+CLI options override FOSS_RDP_ADDR, FOSS_RDP_FPS, FOSS_RDP_BITRATE,
+FOSS_RDP_NAME, and RUST_LOG. Host/port override individual address components.
+Address options cannot be combined with --host or --port.
+This server has no authentication or encryption: use only on a trusted network.
+";
+
+const SPECS: &[OptionSpec] = &[
+    OptionSpec {
+        name: "help",
+        short: Some('h'),
+        takes_value: false,
+    },
+    OptionSpec {
+        name: "version",
+        short: Some('V'),
+        takes_value: false,
+    },
+    OptionSpec {
+        name: "host",
+        short: Some('H'),
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "port",
+        short: Some('p'),
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "listen",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "addr",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "fps",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "bitrate",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "name",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "display",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "capture-backend",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "input-backend",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "no-input",
+        short: None,
+        takes_value: false,
+    },
+    OptionSpec {
+        name: "log",
+        short: None,
+        takes_value: true,
+    },
+];
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub address: String,
+    pub fps: u32,
+    pub bitrate: u32,
+    pub name: String,
+    pub display: Option<u32>,
+    pub capture_backend: Option<String>,
+    pub input_backend: Option<String>,
+    pub no_input: bool,
+    pub log: String,
+}
+
+pub enum Action {
+    Run(Config),
+    Help,
+    Version,
+}
+
+pub fn parse_args<I>(args: I, env: impl Fn(&str) -> Option<String>) -> Result<Action, String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let args = parse(args, SPECS)?;
+    if args.flag("help") {
+        return Ok(Action::Help);
+    }
+    if args.flag("version") {
+        return Ok(Action::Version);
+    }
+    if !args.positional.is_empty() {
+        return Err("server does not accept positional arguments".into());
+    }
+    if args.value("listen").is_some() && args.value("addr").is_some() {
+        return Err("--listen and --addr cannot be used together".into());
+    }
+    let listen = args.value("listen").or(args.value("addr"));
+    let env_addr = env("FOSS_RDP_ADDR");
+    let endpoint = resolve_endpoint(
+        listen,
+        args.value("host"),
+        args.value("port"),
+        env_addr.as_deref(),
+        "0.0.0.0",
+        true,
+    )?;
+    let fps = number("fps", args.value("fps"), env("FOSS_RDP_FPS"), 30)?;
+    if !(1..=240).contains(&fps) {
+        return Err("--fps must be between 1 and 240".into());
+    }
+    let bitrate = number(
+        "bitrate",
+        args.value("bitrate"),
+        env("FOSS_RDP_BITRATE"),
+        8_000_000,
+    )?;
+    if bitrate == 0 {
+        return Err("--bitrate must be greater than zero".into());
+    }
+    let display = args
+        .value("display")
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .map_err(|_| "--display must be a non-negative integer".to_string())
+        })
+        .transpose()?;
+    let capture_backend = backend(
+        args.value("capture-backend"),
+        foss_rdp_core::platform::available_capture_backends(),
+        "capture",
+    )?;
+    let input_backends: &[&str] = if cfg!(target_os = "linux") {
+        &["x11", "wayland"]
+    } else if cfg!(target_os = "windows") {
+        &["sendinput"]
+    } else {
+        &["cgevent"]
+    };
+    let input_backend = backend(args.value("input-backend"), input_backends, "input")?;
+    if args.flag("no-input") && input_backend.is_some() {
+        return Err("--no-input cannot be combined with --input-backend".into());
+    }
+    let name = args
+        .value("name")
+        .map(str::to_owned)
+        .or_else(|| env("FOSS_RDP_NAME"))
+        .or_else(|| env("HOSTNAME"))
+        .or_else(|| env("COMPUTERNAME"))
+        .unwrap_or_else(|| "foss-rdp server".into());
+    let log = args
+        .value("log")
+        .map(str::to_owned)
+        .or_else(|| env("RUST_LOG"))
+        .unwrap_or_else(|| "foss_rdp_server=info,info".into());
+    Ok(Action::Run(Config {
+        address: endpoint.address(),
+        fps,
+        bitrate,
+        name,
+        display,
+        capture_backend,
+        input_backend,
+        no_input: args.flag("no-input"),
+        log,
+    }))
+}
+
+fn number(
+    name: &str,
+    cli: Option<&str>,
+    environment: Option<String>,
+    default: u32,
+) -> Result<u32, String> {
+    match cli.or(environment.as_deref()) {
+        Some(value) => value
+            .parse::<u32>()
+            .map_err(|_| format!("--{name} must be a non-negative integer")),
+        None => Ok(default),
+    }
+}
+
+fn backend(value: Option<&str>, available: &[&str], kind: &str) -> Result<Option<String>, String> {
+    match value {
+        None | Some("auto") => Ok(None),
+        Some(value) if available.contains(&value) => Ok(Some(value.to_owned())),
+        Some(value) => Err(format!(
+            "invalid {kind} backend '{value}'; available: auto, {}",
+            available.join(", ")
+        )),
+    }
+}
+
+pub fn help() -> &'static str {
+    HELP
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(args: &[&str], env: &[(&str, &str)]) -> Result<Config, String> {
+        match parse_args(args.iter().map(|s| s.to_string()), |key| {
+            env.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (*value).to_owned())
+        })? {
+            Action::Run(config) => Ok(config),
+            _ => Err("expected config".into()),
+        }
+    }
+
+    #[test]
+    fn defaults_and_environment_precedence() {
+        let parsed = config(
+            &[
+                "--host",
+                "::1",
+                "--fps",
+                "60",
+                "--bitrate",
+                "1000000",
+                "--name",
+                "office",
+                "--display",
+                "2",
+            ],
+            &[
+                ("FOSS_RDP_ADDR", "0.0.0.0:5000"),
+                ("FOSS_RDP_FPS", "20"),
+                ("FOSS_RDP_NAME", "old"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(parsed.address, "[::1]:5000");
+        assert_eq!(
+            (parsed.fps, parsed.bitrate, parsed.display),
+            (60, 1_000_000, Some(2))
+        );
+        assert_eq!(parsed.name, "office");
+        assert_eq!(config(&[], &[]).unwrap().address, "0.0.0.0:4891");
+    }
+
+    #[test]
+    fn rejects_invalid_or_conflicting_values() {
+        for args in [
+            &["--fps", "0"][..],
+            &["--fps", "241"],
+            &["--bitrate", "0"],
+            &["--display", "-1"],
+            &["--listen", "x:9", "--port", "1"],
+            &["--no-input", "--input-backend", "x11"],
+            &["--capture-backend", "bogus"],
+            &["--unknown"],
+        ] {
+            assert!(config(args, &[]).is_err(), "accepted {args:?}");
+        }
+        assert!(config(&[], &[("FOSS_RDP_FPS", "bad")]).is_err());
+        assert_eq!(
+            config(&["--fps", "15"], &[("FOSS_RDP_FPS", "bad")])
+                .unwrap()
+                .fps,
+            15
+        );
+    }
+}

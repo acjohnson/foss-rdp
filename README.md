@@ -80,15 +80,69 @@ cargo build --workspace --release
 ### Server
 
 ```sh
-cargo run -p foss-rdp-server
-# listens on 0.0.0.0:4891 — override with FOSS_RDP_ADDR=host:port
+# Default: 0.0.0.0:4891, 30 fps, 8 Mbps H.264
+foss-rdp-server --help
+foss-rdp-server --host 192.168.1.10 --port 5000 --fps 30 --bitrate 4000000
+# Or use one address (brackets are required around IPv6 when specifying a port):
+foss-rdp-server --listen '[::1]:5000' --name 'Workstation' --no-input
 ```
 
-### CLI client (smoke test)
+When running from source, replace `foss-rdp-server` with
+`cargo run -p foss-rdp-server --`. The server has **no authentication or
+encryption** and listens on all interfaces by default; use it only on a
+trusted network, or bind to loopback and use a secure tunnel.
+
+| Option | Purpose |
+| --- | --- |
+| `--host`, `--port`, `--listen` / `--addr` | Listen host and port; port 0 asks the OS to choose a free port |
+| `--fps`, `--bitrate` | Stream frame rate (1–240 fps) and H.264 bitrate in bits/second |
+| `--name` | Server name sent in the handshake |
+| `--display` | Force a display index instead of accepting the client's choice |
+| `--capture-backend`, `--input-backend` | Choose `auto` or a supported platform backend (Linux: `x11` / `wayland`; Windows: `dxgi` capture / `sendinput` input) |
+| `--no-input` | View-only server: ignore all remote input |
+| `--log` | tracing filter, e.g. `info` or `foss_rdp_server=debug` |
+
+macOS server backends are not implemented. Wayland's portal chooses the
+screen and ignores the display index; it may ask for local consent. X11 uses
+the index as a screen number, while Windows uses a DXGI output index. Capture
+and input backends can be selected independently.
+
+Existing `FOSS_RDP_ADDR`, `FOSS_RDP_FPS`, `FOSS_RDP_BITRATE`,
+`FOSS_RDP_NAME`, and `RUST_LOG` environment variables remain supported. CLI
+arguments override them; `--host` and `--port` each override their respective
+address component. An explicit `--listen` / `--addr` cannot be combined with
+`--host` or `--port`. Invalid settings are reported at startup rather than
+silently replaced or clamped.
+
+### CLI client
 
 ```sh
-cargo run -p foss-rdp-client -- 127.0.0.1:4891
+foss-rdp-client --help
+foss-rdp-client 192.168.1.10:5000 --display 0
+foss-rdp-client --host 192.168.1.10 --port 5000 --view-only
+foss-rdp-client --addr '[::1]:5000' --smoke --pings 3
+foss-rdp-client localhost:5000 --frames 60
 ```
+
+From source, replace `foss-rdp-client` with `cargo run -p foss-rdp-client --`.
+The optional positional address remains supported; a hostname or IP without a
+port uses 4891. `--addr` / `--address` provides an alternative to the
+positional address, and cannot be combined with `--host` or `--port`.
+`FOSS_RDP_SERVER` provides a default address and `FOSS_RDP_CLIENT_NAME` a
+default client name; CLI arguments take precedence.
+
+| Option | Purpose |
+| --- | --- |
+| `--host`, `--port`, `--addr` / `--address` | Server hostname/IP and port (IPv6 with a port must be bracketed) |
+| `--display` | Requested remote display index (default 0) |
+| `--name` | Client name sent in the handshake |
+| `--timeout` | Seconds allowed for connection/handshake, each ping, and stream startup (default 45) |
+| `--smoke`, `--pings` | Headless handshake and pings, followed by a best-effort stream request (`--pings` requires `--smoke`) |
+| `--frames` | Headless mode: decode a positive number of frames and exit |
+| `--view-only`, `--max-fps` | Disable forwarded input or limit interactive viewer refresh (not used in headless modes) |
+
+Both tools support `--help` / `-h` and `--version` / `-V`. Unknown,
+conflicting, missing, or invalid arguments return a nonzero exit status.
 
 ### Flutter client
 
@@ -115,9 +169,9 @@ with artifacts built by CI:
 | `foss-rdp-flutter-linux-x86_64.tar.gz` / `-windows-x86_64.zip` / `-macos-arm64.zip` | Flutter desktop bundles |
 
 The `edge` tag is force-moved to each merge commit, so the release always
-points at the newest `main` build. Android and iOS builds run on every PR;
-the desktop bundles are generated with `flutter create` in CI (never
-committed) only from `main` and feed the release.
+points at the newest `main` build. Android, iOS, and desktop bundle builds run on every PR; desktop shells are
+generated with `flutter create` in CI (never committed) and the main-branch
+builds feed the release.
 
 ## Repository layout
 

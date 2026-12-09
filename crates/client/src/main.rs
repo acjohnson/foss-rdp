@@ -10,79 +10,75 @@
 //! forwards local mouse/keyboard input. `--frames` is the headless variant
 //! used for integration testing (e.g. under Xvfb in CI).
 
+mod cli;
 mod input_map;
 
 use std::collections::HashSet;
 use std::sync::mpsc as std_mpsc;
 use std::time::Instant;
 
-use foss_rdp_client::{Client, ClientError};
+use foss_rdp_client::Client;
 use foss_rdp_core::capture::Frame;
 use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
 use foss_rdp_core::input::modifiers;
 use foss_rdp_protocol::{ClientMessage, InputEvent, ServerMessage};
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
-const DEFAULT_ADDR: &str = "127.0.0.1:4891";
-
-enum Mode {
-    Interactive,
-    Smoke,
-    Frames(usize),
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut addr = DEFAULT_ADDR.to_string();
-    let mut mode = Mode::Interactive;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--smoke" => mode = Mode::Smoke,
-            "--frames" => {
-                let n = args
-                    .get(i + 1)
-                    .ok_or("--frames requires a number")?
-                    .parse()
-                    .map_err(|_| "--frames requires a number")?;
-                mode = Mode::Frames(n);
-                i += 1;
-            }
-            flag if flag.starts_with("--") => {
-                return Err(format!("unknown flag: {flag}").into());
-            }
-            other => addr = other.to_string(),
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| "arguments must be valid UTF-8".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>();
+    let action = args.and_then(|args| cli::parse_args(args, |key| std::env::var(key).ok()));
+    let config = match action {
+        Ok(cli::Action::Help) => {
+            print!("{}", cli::help());
+            return Ok(());
         }
-        i += 1;
-    }
-
-    match mode {
-        Mode::Smoke => smoke(addr),
-        Mode::Frames(n) => frames(addr, n),
-        Mode::Interactive => interactive(addr),
+        Ok(cli::Action::Version) => {
+            println!("foss-rdp-client {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Ok(cli::Action::Run(config)) => config,
+        Err(error) => {
+            eprintln!("error: {error}\nTry --help for usage.");
+            std::process::exit(2);
+        }
+    };
+    match config.mode {
+        cli::Mode::Smoke { pings } => smoke(config, pings),
+        cli::Mode::Frames(n) => frames(config, n),
+        cli::Mode::Interactive => interactive(config),
     }
 }
 
-/// Handshake + three pings + best-effort stream request. No window.
-fn smoke(addr: String) -> Result<(), Box<dyn std::error::Error>> {
+/// Handshake + pings + best-effort stream request. No window.
+fn smoke(config: cli::Config, pings: u32) -> Result<(), Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     rt.block_on(async move {
-        println!("connecting to {addr} ...");
-        let mut client = Client::connect(&addr, "foss-rdp-cli").await?;
+        println!("connecting to {} ...", config.address);
+        let mut client = tokio::time::timeout(
+            config.timeout,
+            Client::connect(&config.address, &config.name),
+        )
+        .await??;
         println!("connected to server '{}'", client.server_name);
-        for i in 1..=3 {
-            let rtt = client.ping().await?;
+        for i in 1..=pings {
+            let rtt = tokio::time::timeout(config.timeout, client.ping()).await??;
             println!("ping {i}: {rtt} ms");
         }
-        match client.request_stream(0).await {
-            Ok(info) => println!(
+        match tokio::time::timeout(config.timeout, client.request_stream(config.display)).await {
+            Ok(Ok(info)) => println!(
                 "stream: {}x{} @ {} fps ({})",
                 info.width, info.height, info.fps, info.codec
             ),
-            Err(err) => println!("stream request: {err}"),
+            Ok(Err(err)) => println!("stream request: {err}"),
+            Err(err) => println!("stream request timed out: {err}"),
         }
         client.bye().await?;
         println!("bye");
@@ -91,13 +87,18 @@ fn smoke(addr: String) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Headless: decode `count` frames, report throughput, exit 0 on success.
-fn frames(addr: String, count: usize) -> Result<(), Box<dyn std::error::Error>> {
+fn frames(config: cli::Config, count: usize) -> Result<(), Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     rt.block_on(async move {
-        let mut client = Client::connect(&addr, "foss-rdp-cli").await?;
-        let info = client.request_stream(0).await?;
+        let mut client = tokio::time::timeout(
+            config.timeout,
+            Client::connect(&config.address, &config.name),
+        )
+        .await??;
+        let info =
+            tokio::time::timeout(config.timeout, client.request_stream(config.display)).await??;
         println!(
             "streaming {}x{} @ {} fps ({}, session {})",
             info.width, info.height, info.fps, info.codec, info.session_id
@@ -162,16 +163,20 @@ fn frames(addr: String, count: usize) -> Result<(), Box<dyn std::error::Error>> 
 }
 
 /// Interactive viewer: window + input forwarding.
-fn interactive(addr: String) -> Result<(), Box<dyn std::error::Error>> {
+fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     // Phase 1: handshake and stream setup (blocking, before any window).
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let connect_addr = addr.clone();
-    let (client, info) = rt.block_on(async move {
-        let mut client = Client::connect(&connect_addr, "foss-rdp-cli").await?;
-        let info = client.request_stream(0).await?;
-        Ok::<_, ClientError>((client, info))
+    let (client, info) = rt.block_on(async {
+        let mut client = tokio::time::timeout(
+            config.timeout,
+            Client::connect(&config.address, &config.name),
+        )
+        .await??;
+        let info =
+            tokio::time::timeout(config.timeout, client.request_stream(config.display)).await??;
+        Ok::<_, Box<dyn std::error::Error>>((client, info))
     })?;
     println!(
         "streaming {}x{} @ {} fps ({})",
@@ -244,13 +249,14 @@ fn interactive(addr: String) -> Result<(), Box<dyn std::error::Error>> {
     // Phase 3: UI loop on the main thread.
     let (w, h) = (info.width as usize, info.height as usize);
     let mut window = Window::new(
-        &format!("foss-rdp — {addr}"),
+        &format!("foss-rdp — {}", config.address),
         w,
         h,
         WindowOptions::default(),
     )
     .map_err(|e| format!("failed to open window: {e}"))?;
-    window.set_target_fps(info.fps.max(1) as usize);
+    let target_fps = config.max_fps.map_or(info.fps, |limit| info.fps.min(limit));
+    window.set_target_fps(target_fps.max(1) as usize);
 
     let mut buf = vec![0u32; w * h];
     let mut latest: Option<Frame> = None;
@@ -269,68 +275,70 @@ fn interactive(addr: String) -> Result<(), Box<dyn std::error::Error>> {
             .update_with_buffer(&buf, w, h)
             .map_err(|e| format!("window update: {e}"))?;
 
-        // Pointer (normalized 0..=1; the server maps to screen pixels).
-        if let Some((mx, my)) = window.get_mouse_pos(MouseMode::Pass) {
-            let nx = (mx / w as f32).clamp(0.0, 1.0);
-            let ny = (my / h as f32).clamp(0.0, 1.0);
-            let moved = prev_mouse
-                .map(|(px, py)| (px - nx).abs() > 0.0004 || (py - ny).abs() > 0.0004)
-                .unwrap_or(true);
-            if moved {
-                input_tx
-                    .blocking_send(InputEvent::PointerMove { x: nx, y: ny })
-                    .ok();
-                prev_mouse = Some((nx, ny));
+        if !config.view_only {
+            // Pointer (normalized 0..=1; the server maps to screen pixels).
+            if let Some((mx, my)) = window.get_mouse_pos(MouseMode::Pass) {
+                let nx = (mx / w as f32).clamp(0.0, 1.0);
+                let ny = (my / h as f32).clamp(0.0, 1.0);
+                let moved = prev_mouse
+                    .map(|(px, py)| (px - nx).abs() > 0.0004 || (py - ny).abs() > 0.0004)
+                    .unwrap_or(true);
+                if moved {
+                    input_tx
+                        .blocking_send(InputEvent::PointerMove { x: nx, y: ny })
+                        .ok();
+                    prev_mouse = Some((nx, ny));
+                }
             }
-        }
 
-        // Buttons.
-        for (idx, (mb, code)) in [
-            (MouseButton::Left, 1u8),
-            (MouseButton::Right, 2),
-            (MouseButton::Middle, 3),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let down = window.get_mouse_down(mb);
-            if down != prev_buttons[idx] {
-                input_tx
-                    .blocking_send(InputEvent::PointerButton {
-                        button: code,
-                        pressed: down,
-                    })
-                    .ok();
-                prev_buttons[idx] = down;
+            // Buttons.
+            for (idx, (mb, code)) in [
+                (MouseButton::Left, 1u8),
+                (MouseButton::Right, 2),
+                (MouseButton::Middle, 3),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let down = window.get_mouse_down(mb);
+                if down != prev_buttons[idx] {
+                    input_tx
+                        .blocking_send(InputEvent::PointerButton {
+                            button: code,
+                            pressed: down,
+                        })
+                        .ok();
+                    prev_buttons[idx] = down;
+                }
             }
-        }
 
-        // Keys: diff the currently-down set against the previous frame.
-        let current: HashSet<Key> = window.get_keys().into_iter().collect();
-        let mods = modifiers_from(&current);
-        for key in current.difference(&prev_keys) {
-            if let Some(keysym) = input_map::keysym(*key) {
-                input_tx
-                    .blocking_send(InputEvent::Key {
-                        keysym,
-                        pressed: true,
-                        modifiers: mods,
-                    })
-                    .ok();
+            // Keys: diff the currently-down set against the previous frame.
+            let current: HashSet<Key> = window.get_keys().into_iter().collect();
+            let mods = modifiers_from(&current);
+            for key in current.difference(&prev_keys) {
+                if let Some(keysym) = input_map::keysym(*key) {
+                    input_tx
+                        .blocking_send(InputEvent::Key {
+                            keysym,
+                            pressed: true,
+                            modifiers: mods,
+                        })
+                        .ok();
+                }
             }
-        }
-        for key in prev_keys.difference(&current) {
-            if let Some(keysym) = input_map::keysym(*key) {
-                input_tx
-                    .blocking_send(InputEvent::Key {
-                        keysym,
-                        pressed: false,
-                        modifiers: mods,
-                    })
-                    .ok();
+            for key in prev_keys.difference(&current) {
+                if let Some(keysym) = input_map::keysym(*key) {
+                    input_tx
+                        .blocking_send(InputEvent::Key {
+                            keysym,
+                            pressed: false,
+                            modifiers: mods,
+                        })
+                        .ok();
+                }
             }
+            prev_keys = current;
         }
-        prev_keys = current;
     }
 
     drop(input_tx);
