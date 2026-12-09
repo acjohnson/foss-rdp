@@ -67,8 +67,20 @@ dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTI
 if ! timeout --signal=TERM --kill-after=5s 90s env FOSS_RDP_RUN_WAYLAND_TESTS=1 \
     cargo test -p foss-rdp-core portal_screencast_returns_a_valid_frame \
         -- --ignored --nocapture; then
-    cat "$XDG_RUNTIME_DIR/sway.log" "$XDG_RUNTIME_DIR/pipewire.log" \
-        "$XDG_RUNTIME_DIR/wireplumber.log"
+    for log in "$XDG_RUNTIME_DIR/sway.log" "$XDG_RUNTIME_DIR/pipewire.log" \
+        "$XDG_RUNTIME_DIR/wireplumber.log"; do
+        if [[ -s "$log" ]]; then
+            echo "::group::${log##*/} (last 40 lines)"
+            tail -n 40 "$log"
+            while IFS= read -r line; do
+                line=${line//'%'/'%25'}
+                line=${line//$'\r'/'%0D'}
+                line=${line//$'\n'/'%0A'}
+                echo "::error title=${log##*/}::$line"
+            done < <(tail -n 40 "$log")
+            echo "::endgroup::"
+        fi
+    done
     exit 1
 fi
 SESSION

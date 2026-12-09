@@ -24,40 +24,44 @@ use foss_rdp_protocol::InputEvent;
 /// Open a portal ScreenCast session, including the OS consent flow.
 pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
     let runtime = Runtime::new().map_err(failed)?;
-    let (node_id, fd, size, session) = runtime.block_on(async {
-        let portal = Screencast::new().await.map_err(failed)?;
-        let session = portal
-            .create_session(Default::default())
-            .await
-            .map_err(failed)?;
-        portal
-            .select_sources(
-                &session,
-                SelectSourcesOptions::default()
-                    .set_cursor_mode(CursorMode::Embedded)
-                    .set_sources(ashpd::enumflags2::BitFlags::from_flag(SourceType::Monitor))
-                    .set_multiple(false)
-                    .set_persist_mode(PersistMode::DoNot),
-            )
-            .await
-            .map_err(failed)?;
-        let response = portal
-            .start(&session, None, Default::default())
-            .await
-            .map_err(failed)?
-            .response()
-            .map_err(failed)?;
-        let stream = response.streams().first().ok_or(CaptureError::Failed(
-            "portal returned no screen streams".into(),
-        ))?;
-        let node_id = stream.pipe_wire_node_id();
-        let size = stream.size().unwrap_or((0, 0));
-        let fd = portal
-            .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
-            .await
-            .map_err(failed)?;
-        Ok::<_, CaptureError>((node_id, fd, size, session))
-    })?;
+    let (node_id, fd, size, session) = runtime.block_on(tokio::time::timeout(
+        Duration::from_secs(30),
+        async {
+            let portal = Screencast::new().await.map_err(failed)?;
+            let session = portal
+                .create_session(Default::default())
+                .await
+                .map_err(failed)?;
+            portal
+                .select_sources(
+                    &session,
+                    SelectSourcesOptions::default()
+                        .set_cursor_mode(CursorMode::Embedded)
+                        .set_sources(ashpd::enumflags2::BitFlags::from_flag(SourceType::Monitor))
+                        .set_multiple(false)
+                        .set_persist_mode(PersistMode::DoNot),
+                )
+                .await
+                .map_err(failed)?;
+            let response = portal
+                .start(&session, None, Default::default())
+                .await
+                .map_err(failed)?
+                .response()
+                .map_err(failed)?;
+            let stream = response.streams().first().ok_or(CaptureError::Failed(
+                "portal returned no screen streams".into(),
+            ))?;
+            let node_id = stream.pipe_wire_node_id();
+            let size = stream.size().unwrap_or((0, 0));
+            let fd = portal
+                .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
+                .await
+                .map_err(failed)?;
+            Ok::<_, CaptureError>((node_id, fd, size, session))
+        },
+    ))
+    .map_err(failed)??;
 
     let shared = Arc::new((Mutex::new(None), Condvar::new()));
     let worker_shared = Arc::clone(&shared);
@@ -302,9 +306,15 @@ impl Capture for WaylandCapture {
             .lock()
             .map_err(|e| CaptureError::Failed(e.to_string()))?;
         while frame.is_none() {
-            frame = ready
-                .wait(frame)
+            let (next, timeout) = ready
+                .wait_timeout(frame, Duration::from_secs(15))
                 .map_err(|e| CaptureError::Failed(e.to_string()))?;
+            frame = next;
+            if timeout.timed_out() && frame.is_none() {
+                return Err(CaptureError::Failed(
+                    "timed out waiting for the first PipeWire frame".into(),
+                ));
+            }
         }
         let next = frame
             .take()
@@ -519,7 +529,9 @@ mod tests {
             );
             return;
         }
+        eprintln!("Wayland ScreenCast test: opening portal capture");
         let mut capture = open_capture().expect("open portal capture");
+        eprintln!("Wayland ScreenCast test: capturing first PipeWire frame");
         let frame = capture.capture().expect("capture PipeWire frame");
         frame.sanity_check().expect("frame geometry");
         assert!(frame.width > 0 && frame.height > 0);
