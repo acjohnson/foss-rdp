@@ -30,7 +30,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libpipewire-0.3-dev libspa-0.2-dev \
+          sudo apt-get install -y xvfb xwayland libpipewire-0.3-dev libspa-0.2-dev \
             sway xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
             pipewire wireplumber dbus-x11
 

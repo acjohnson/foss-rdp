@@ -64,9 +64,22 @@ fi
 export WAYLAND_DISPLAY="${WAYLAND_SOCKET##*/}"
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR
 
+TEST_LOG="$XDG_RUNTIME_DIR/wayland-test.log"
 if ! timeout --signal=TERM --kill-after=5s 90s env FOSS_RDP_RUN_WAYLAND_TESTS=1 \
     cargo test -p foss-rdp-core portal_screencast_returns_a_valid_frame \
-        -- --ignored --nocapture; then
+        -- --ignored --nocapture >"$TEST_LOG" 2>&1; then
+    cat "$TEST_LOG"
+    if [[ -s "$TEST_LOG" ]]; then
+        echo "::group::Wayland test output (last 80 lines)"
+        tail -n 80 "$TEST_LOG"
+        while IFS= read -r line; do
+            line=${line//'%'/'%25'}
+            line=${line//$'\r'/'%0D'}
+            line=${line//$'\n'/'%0A'}
+            echo "::error title=wayland-test::$line"
+        done < <(tail -n 80 "$TEST_LOG")
+        echo "::endgroup::"
+    fi
     for log in "$XDG_RUNTIME_DIR/sway.log" "$XDG_RUNTIME_DIR/pipewire.log" \
         "$XDG_RUNTIME_DIR/wireplumber.log"; do
         if [[ -s "$log" ]]; then
