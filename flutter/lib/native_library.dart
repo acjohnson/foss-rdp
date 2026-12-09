@@ -15,7 +15,7 @@ ffi.DynamicLibrary openNativeLibrary({String? executablePath}) {
   }
   if (Platform.isMacOS) {
     return ffi.DynamicLibrary.open(
-      '$directory${sep}..${sep}Frameworks${sep}libfoss_rdp_ffi.dylib',
+      '$directory$sep..${sep}Frameworks${sep}libfoss_rdp_ffi.dylib',
     );
   }
   return ffi.DynamicLibrary.open('$directory${sep}lib${sep}libfoss_rdp_ffi.so');

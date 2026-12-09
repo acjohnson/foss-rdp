@@ -425,6 +425,9 @@ impl Capture for WaylandCapture {
     }
 
     fn capture(&mut self) -> Result<Frame, CaptureError> {
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            return Err(CaptureError::Failed("PipeWire worker stopped".into()));
+        }
         let (lock, ready) = &*self.shared;
         let mut frame = lock
             .lock()
@@ -440,9 +443,14 @@ impl Capture for WaylandCapture {
                 ));
             }
         }
-        let next = frame
-            .take()
+        // PipeWire can send only damaged frames. Keep the most recent one so
+        // a static desktop remains streamable without timing out. Refresh the
+        // timestamp for each capture, including repeats of unchanged frames.
+        let mut next = frame
+            .as_ref()
+            .cloned()
             .ok_or(CaptureError::Failed("PipeWire frame disappeared".into()))?;
+        next.timestamp_us = now_us();
         self.width = next.width;
         self.height = next.height;
         next.sanity_check()?;

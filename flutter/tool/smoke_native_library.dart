@@ -1,3 +1,7 @@
+// Standalone Dart runs from outside the Flutter project, so a relative import
+// and command-line output are intentional.
+// ignore_for_file: avoid_relative_lib_imports, avoid_print
+
 // Run against a built bundle from a different working directory. This uses the
 // same loader as the app, then verifies the ABI symbols it needs are present.
 import 'dart:ffi';

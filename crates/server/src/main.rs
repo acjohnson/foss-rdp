@@ -495,7 +495,7 @@ mod tests {
                 client.recv_message::<ServerMessage>().await.unwrap(),
                 Some(ServerMessage::Hello { .. })
             ));
-            for _ in 0..2 {
+            for attempt in 0..2 {
                 client
                     .send(&ClientMessage::StartStream { display: 0 })
                     .await
@@ -510,6 +510,18 @@ mod tests {
                     matches!(frame, Some(ServerMessage::VideoFrame { .. })),
                     "{frame:?}"
                 );
+                // Headless compositors may send no damage after the first
+                // frame. Ensure a static desktop outlives the old 15s timeout.
+                if attempt == 0 && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(17);
+                    while tokio::time::Instant::now() < deadline {
+                        let msg = client.recv_message::<ServerMessage>().await.unwrap();
+                        assert!(
+                            matches!(msg, Some(ServerMessage::VideoFrame { .. })),
+                            "{msg:?}"
+                        );
+                    }
+                }
                 client.send(&ClientMessage::StopStream).await.unwrap();
                 loop {
                     let msg = client.recv_message::<ServerMessage>().await.unwrap();
