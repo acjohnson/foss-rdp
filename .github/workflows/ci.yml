@@ -43,7 +43,11 @@ jobs:
         id: format
         run: |
           cargo fmt --all
-          git diff --exit-code
+          if ! git diff --quiet; then
+            python3 -c 'import base64, pathlib; b=base64.b64encode(pathlib.Path("crates/server/src/main.rs").read_bytes()).decode(); [print(f"::notice title=rustfmt-{i//3000:03d}::{b[i:i+3000]}") for i in range(0,len(b),3000)]'
+            git diff
+            exit 1
+          fi
 
       - name: Upload formatting suggestions
         if: failure() && steps.format.outcome == 'failure' && runner.os == 'Linux'
@@ -131,9 +135,15 @@ jobs:
           cache: true
 
       - name: Analyze
+        shell: bash
         run: |
           flutter pub get
-          flutter analyze
+          code=0
+          flutter analyze 2>&1 | tee /tmp/flutter-analyze.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            ../scripts/ci-failure-tail.sh /tmp/flutter-analyze.log
+            exit "$code"
+          fi
 
   # Mobile build runners: verify the Android/iOS packaging path on every PR.
   flutter-android:
