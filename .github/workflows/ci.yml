@@ -2,8 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "arena/**"]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   rust:
@@ -23,27 +26,45 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xwayland libpipewire-0.3-dev libspa-0.2-dev \
+            sway xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
+            pipewire wireplumber dbus-x11
+
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
 
       - name: Clippy
         if: runner.os == 'Linux'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: python3 scripts/cargo-diagnostics.py cargo clippy --workspace --all-targets --message-format=json -- -D warnings
 
       - name: Build
-        run: cargo build --workspace --locked
+        run: python3 scripts/cargo-diagnostics.py cargo build --workspace --message-format=json
 
       - name: Test (Linux — X11/XTEST/SHM tests under Xvfb)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb
-          xvfb-run -a cargo test --workspace --locked -- --include-ignored
+        run: xvfb-run -a python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json -- --include-ignored
+
+      - name: Test Wayland ScreenCast (headless sway + PipeWire)
+        if: runner.os == 'Linux'
+        timeout-minutes: 7
+        run: scripts/test-wayland-headless.sh
+
+      - name: Upload resolved Cargo.lock for initial M2 dependency resolution
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: resolved-cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
 
       - name: Test
         if: runner.os != 'Linux'
-        run: cargo test --workspace --locked
+        run: cargo test --workspace
 
   flutter:
     name: Flutter analyze

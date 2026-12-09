@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Run the ScreenCast/PipeWire ignored test under headless sway and xdg-desktop-portal-wlr.
+set -euo pipefail
+
+exec dbus-run-session -- bash -euo pipefail -s <<'SESSION'
+set -euo pipefail
+
+export XDG_RUNTIME_DIR="$(mktemp -d "/tmp/foss-rdp-runtime-${UID}.XXXXXX")"
+chmod 700 "$XDG_RUNTIME_DIR"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_CURRENT_DESKTOP=sway
+export WLR_BACKENDS=headless
+export WLR_LIBINPUT_NO_DEVICES=1
+export WLR_RENDERER=pixman
+
+mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal" \
+    "$XDG_CONFIG_HOME/xdg-desktop-portal-wlr"
+cat > "$XDG_CONFIG_HOME/xdg-desktop-portal/sway-portals.conf" <<'PORTALS'
+[preferred]
+default=gtk
+org.freedesktop.impl.portal.ScreenCast=wlr
+PORTALS
+cat > "$XDG_CONFIG_HOME/xdg-desktop-portal-wlr/config" <<'PORTAL_WLR'
+[screencast]
+chooser_type=none
+max_fps=30
+PORTAL_WLR
+
+SWAY_CONFIG="$XDG_RUNTIME_DIR/sway.conf"
+cat > "$SWAY_CONFIG" <<'SWAY'
+output * mode 1280x720
+SWAY
+
+PIPEWIRE_PID=
+WIREPLUMBER_PID=
+SWAY_PID=
+cleanup() {
+    for pid in "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+        if [[ -n "$pid" ]]; then
+            kill "$pid" 2>/dev/null || true
+        fi
+    done
+    for pid in "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+        if [[ -n "$pid" ]]; then
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
+    rm -rf "$XDG_RUNTIME_DIR" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+pipewire >"$XDG_RUNTIME_DIR/pipewire.log" 2>&1 &
+PIPEWIRE_PID=$!
+pipewire_ready() {
+    python3 - "$XDG_RUNTIME_DIR/pipewire-0" <<'PY'
+import socket
+import sys
+
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.settimeout(0.2)
+try:
+    sock.connect(sys.argv[1])
+except OSError:
+    sys.exit(1)
+finally:
+    sock.close()
+PY
+}
+PIPEWIRE_READY=false
+for _ in $(seq 1 100); do
+    if pipewire_ready; then
+        PIPEWIRE_READY=true
+        break
+    fi
+    if ! kill -0 "$PIPEWIRE_PID" 2>/dev/null; then
+        cat "$XDG_RUNTIME_DIR/pipewire.log"
+        echo "PipeWire exited before creating its socket" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+if [[ "$PIPEWIRE_READY" != true ]]; then
+    cat "$XDG_RUNTIME_DIR/pipewire.log"
+    echo "PipeWire did not accept a client connection" >&2
+    exit 1
+fi
+wireplumber >"$XDG_RUNTIME_DIR/wireplumber.log" 2>&1 &
+WIREPLUMBER_PID=$!
+sway --config "$SWAY_CONFIG" >"$XDG_RUNTIME_DIR/sway.log" 2>&1 &
+SWAY_PID=$!
+
+WAYLAND_SOCKET=
+for _ in $(seq 1 100); do
+    WAYLAND_SOCKET=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -print -quit)
+    if [[ -n "$WAYLAND_SOCKET" ]]; then
+        break
+    fi
+    if ! kill -0 "$SWAY_PID" 2>/dev/null; then
+        cat "$XDG_RUNTIME_DIR/sway.log"
+        exit 1
+    fi
+    sleep 0.1
+done
+if [[ -z "$WAYLAND_SOCKET" ]]; then
+    cat "$XDG_RUNTIME_DIR/sway.log"
+    echo "sway did not create a Wayland socket" >&2
+    exit 1
+fi
+export WAYLAND_DISPLAY="${WAYLAND_SOCKET##*/}"
+dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR
+
+TEST_LOG="$XDG_RUNTIME_DIR/wayland-test.log"
+set +e
+timeout --signal=TERM --kill-after=5s 360s env \
+    CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+    FOSS_RDP_RUN_WAYLAND_TESTS=1 cargo test -j3 -p foss-rdp-core \
+        portal_screencast_returns_a_valid_frame -- --ignored --nocapture \
+        >"$TEST_LOG" 2>&1
+TEST_STATUS=$?
+set -e
+if [[ "$TEST_STATUS" -ne 0 ]]; then
+    echo "::error::Headless cargo test exited with status $TEST_STATUS"
+    cat "$TEST_LOG"
+    TEST_LOG_TAIL=$(tail -c 3000 "$TEST_LOG" | base64 -w0)
+    echo "::error title=wayland-log-tail-base64::$TEST_LOG_TAIL"
+    if [[ -s "$TEST_LOG" ]]; then
+        echo "::group::Wayland test output (last 80 lines)"
+        tail -n 80 "$TEST_LOG"
+        while IFS= read -r line; do
+            line=${line//'%'/'%25'}
+            line=${line//$'\r'/'%0D'}
+            line=${line//$'\n'/'%0A'}
+            echo "::error title=wayland-test::$line"
+        done < <(tail -n 80 "$TEST_LOG")
+        echo "::endgroup::"
+    fi
+    for log in "$XDG_RUNTIME_DIR/sway.log" "$XDG_RUNTIME_DIR/pipewire.log" \
+        "$XDG_RUNTIME_DIR/wireplumber.log"; do
+        if [[ -s "$log" ]]; then
+            echo "::group::${log##*/} (last 40 lines)"
+            tail -n 40 "$log"
+            while IFS= read -r line; do
+                line=${line//'%'/'%25'}
+                line=${line//$'\r'/'%0D'}
+                line=${line//$'\n'/'%0A'}
+                echo "::error title=${log##*/}::$line"
+            done < <(tail -n 40 "$log")
+            echo "::endgroup::"
+        fi
+    done
+    exit 1
+fi
+SESSION

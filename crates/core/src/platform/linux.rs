@@ -7,15 +7,12 @@
 //!   Xlibre is API-compatible with X11 and uses this exact code path.
 //!   Damage-driven capture (skip frames when nothing changed) is the next
 //!   optimization after M1 (see ARCHITECTURE.md §3.2).
-//! * **Wayland** (planned, M2): capture via the xdg-desktop-portal
-//!   `ScreenCast` interface over PipeWire; input via the portal's
-//!   `RemoteDesktop` interface — cross-compositor, with native consent
-//!   dialogs. Direct wlroots protocols are a later low-latency
-//!   optimization.
+//! * **Wayland** (M2): capture through ashpd's xdg-desktop-portal
+//!   ScreenCast API and PipeWire; input through the RemoteDesktop portal.
+//!   Portal consent and session lifetime remain under compositor control.
 //!
-//! Runtime backend selection: `create_capture(None)` prefers X11 whenever a
-//! `DISPLAY` is available; explicit `Some("wayland")` currently reports
-//! `NotImplemented` until M2.
+//! Runtime backend selection follows the active session: WAYLAND_DISPLAY
+//! selects Wayland, otherwise X11. An explicit backend always overrides it.
 
 use std::collections::HashMap;
 
@@ -32,16 +29,26 @@ use foss_rdp_protocol::InputEvent;
 /// Available Linux capture backends, best first.
 pub const BACKENDS: &[&str] = &["wayland", "x11"];
 
+/// Session backend selection. A supplied value always wins over environment
+/// detection, allowing callers and tests to force a specific display stack.
+fn selected_backend(backend: Option<&str>) -> &str {
+    backend.unwrap_or_else(|| {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            "wayland"
+        } else {
+            "x11"
+        }
+    })
+}
+
 /// Create a Linux capture backend for the given display/screen index.
 pub fn create_capture(
     backend: Option<&str>,
     display: u32,
 ) -> Result<Box<dyn Capture>, CaptureError> {
-    match backend.unwrap_or("x11") {
+    match selected_backend(backend) {
         "x11" => Ok(Box::new(X11Capture::open(Some(display as usize))?)),
-        "wayland" => Err(CaptureError::NotImplemented(
-            "wayland capture (planned for M2)",
-        )),
+        "wayland" => super::wayland::open_capture(),
         other => Err(CaptureError::Failed(format!(
             "unknown linux capture backend: {other}"
         ))),
@@ -50,9 +57,9 @@ pub fn create_capture(
 
 /// Create a Linux input injector backend.
 pub fn create_input_injector(backend: Option<&str>) -> Result<Box<dyn InputInjector>, InputError> {
-    match backend.unwrap_or("x11") {
+    match selected_backend(backend) {
         "x11" => Ok(Box::new(X11Input::open()?)),
-        "wayland" => Err(InputError::NotImplemented("wayland input (planned for M2)")),
+        "wayland" => super::wayland::open_input(),
         other => Err(InputError::Failed(format!(
             "unknown linux input backend: {other}"
         ))),
@@ -484,18 +491,16 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn unknown_backend_is_rejected() {
-        assert!(matches!(
-            create_capture(Some("wayland"), 0),
-            Err(CaptureError::NotImplemented(_))
-        ));
+    fn explicit_backend_overrides_session_detection() {
+        assert_eq!(selected_backend(Some("x11")), "x11");
+        assert_eq!(selected_backend(Some("wayland")), "wayland");
         assert!(matches!(
             create_capture(Some("bogus"), 0),
             Err(CaptureError::Failed(_))
         ));
         assert!(matches!(
-            create_input_injector(Some("wayland")),
-            Err(InputError::NotImplemented(_))
+            create_input_injector(Some("bogus")),
+            Err(InputError::Failed(_))
         ));
     }
 
