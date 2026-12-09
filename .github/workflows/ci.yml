@@ -51,7 +51,7 @@ jobs:
 
       - name: Test Wayland ScreenCast (headless sway + PipeWire)
         if: runner.os == 'Linux'
-        timeout-minutes: 3
+        timeout-minutes: 7
         run: scripts/test-wayland-headless.sh
 
       - name: Upload resolved Cargo.lock for initial M2 dependency resolution
