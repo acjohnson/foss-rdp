@@ -753,8 +753,10 @@ mod tests {
             Ok(ControlApproval::Approved)
         })
         .is_err());
-        let mut input = open_with_approval(context(), |_| Ok(ControlApproval::Approved))
-            .expect("open local-approved virtual input");
+        // The headless harness supplies a fake zenity executable in its
+        // private PATH. This exercises the production approval subprocess and
+        // argument construction without bypassing it in production code.
+        let mut input = open(context()).expect("open local-approved virtual input");
         // Allow the compositor and event viewer to receive seat capabilities.
         std::thread::sleep(Duration::from_millis(200));
         for event in [
@@ -822,18 +824,18 @@ mod tests {
         // before any virtual devices are opened. This compositor is isolated
         // and is discarded by the test harness afterward.
         let changed = open_with_approval(context(), |_| {
-            sway_command("output * mode 1024x768");
+            sway_command("output * pos 100 0");
             Ok(ControlApproval::Approved)
         });
         assert!(changed.is_err(), "a changed output cannot reuse approval");
-        sway_command("output * mode 1280x720");
+        sway_command("output * pos 0 0");
         std::thread::sleep(Duration::from_millis(150));
 
         // Also stop an already-approved injector as soon as an output changes,
         // even if the client has stopped sending input events.
         let mut watched = open_with_approval(context(), |_| Ok(ControlApproval::Approved))
             .expect("reopen virtual input");
-        sway_command("output * mode 1024x768");
+        sway_command("output * pos 100 0");
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             if watched.poll().is_err() {
@@ -843,7 +845,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         drop(watched);
-        sway_command("output * mode 1280x720");
+        sway_command("output * pos 0 0");
     }
 
     fn sway_command(command: &str) {

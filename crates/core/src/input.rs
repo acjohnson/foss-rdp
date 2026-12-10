@@ -13,8 +13,8 @@ use thiserror::Error;
 use crate::capture::WaylandMonitor;
 
 /// Identity and cancellation information for one live streaming connection.
-/// A future direct input backend must not use this as authentication: the
-/// server currently accepts unauthenticated, unencrypted connections.
+/// Direct input must not use the peer address as authentication: the server
+/// currently accepts unauthenticated, unencrypted connections.
 #[derive(Clone)]
 pub struct InputConnection {
     pub peer: SocketAddr,

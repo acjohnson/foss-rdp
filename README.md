@@ -47,6 +47,11 @@ cargo build --workspace
 cargo test --workspace
 ```
 
+On Linux, building the Wayland support also requires the PipeWire and
+libxkbcommon development packages (on Debian: `libpipewire-0.3-dev`,
+`libspa-0.2-dev`, and `libxkbcommon-dev`). Running the released Linux binaries
+requires the corresponding runtime libraries.
+
 The X11 integration tests (capture, MIT-SHM, XTEST) are `#[ignore]`d by
 default and need a display — run them headlessly with:
 
@@ -65,10 +70,11 @@ FOSS_RDP_RUN_WAYLAND_TESTS=1 cargo test -p foss-rdp-core \
 ```
 
 A separate ignored `remote_desktop_portal_injects_pointer` test is available
-for portal backends that implement RemoteDesktop. xdg-desktop-portal-wlr
-implements ScreenCast but not RemoteDesktop, so input verification needs a
-RemoteDesktop-capable backend and pre-authorized permission. Tests do not
-auto-accept user consent.
+for portal backends that implement RemoteDesktop and have pre-authorized
+permission. `scripts/test-wayland-headless.sh` also tests the wlroots virtual
+keyboard and pointer against an isolated Sway session and a `wev` window. Its
+test-only dialog substitute is confined to that isolated test process; real
+server connections always require local approval.
 
 For real-world frame rates build with optimizations (the M1 numbers —
 30 fps at 1280×720 — are from `--release`):
@@ -125,13 +131,22 @@ remote-control authorization prompt.
 A compatible RemoteDesktop portal frontend must support the running Wayland
 compositor and grant pointer and keyboard access. Choosing `x11` for input in
 an Xwayland session does not provide control of the whole Wayland desktop.
-When automatic input selection detects that RemoteDesktop is absent, the
-server also checks whether the compositor advertises the virtual-input
-protocols and whether its single logical output matches the captured monitor.
-This is a read-only diagnostic: there is currently no wlroots virtual-input
-fallback or local approval dialog, and seeing the protocols does not mean
-control is enabled or authorized. Explicit `--input-backend wayland` keeps
-using the portal without this probe.
+
+With automatic input selection, if the RemoteDesktop interface is **definitely
+absent**, the server can use the experimental wlroots virtual-input protocols.
+It requires a single seat, a single output matching the captured monitor, a
+usable single-layout XKB keymap, and a separate local control approval for each
+streaming connection. The local approval dialog uses `zenity`; if it cannot be
+shown or is denied, the stream remains view-only. Screen-sharing approval is
+not control approval. If the output, seat or keymap changes, input is disabled
+until the stream is restarted. Initial keyboard support covers the base and
+Shift levels of the compositor keymap; other layout features may not work yet.
+
+The portal remains preferred. A portal denial, timeout, or other transient
+failure **never** triggers the wlroots fallback. Explicit
+`--input-backend wayland` uses only the portal; leave input on `auto` to allow
+this fallback. Neither an advertised protocol nor an approval authenticates or
+encrypts the remote connection: use a trusted network or secure tunnel.
 
 The Linux server archive includes a read-only diagnostic. Run it as your
 normal desktop user from a terminal **inside the graphical Wayland session**:

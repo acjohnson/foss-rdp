@@ -13,17 +13,13 @@ pub mod linux;
 pub mod macos;
 #[cfg(target_os = "linux")]
 mod wayland;
-// The approval helper is an isolated foundation only. It must not be wired
-// to direct input until connection cancellation and capture matching exist.
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
 mod wayland_consent;
 #[cfg(target_os = "linux")]
 mod wayland_input_probe;
 #[cfg(target_os = "windows")]
 pub mod windows;
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
 mod wlroots_input;
 #[cfg(target_os = "linux")]
 mod wlroots_keymap;
@@ -39,8 +35,8 @@ use crate::capture::{Capture, CaptureError};
 use crate::input::InputConnection;
 use crate::input::{InputError, InputInjector};
 
-/// Create an input backend for a live stream. Connection metadata is used
-/// only for read-only wlroots diagnostics until direct input is implemented.
+/// Create an input backend for a live stream, using connection metadata for
+/// per-connection Wayland approval and capture/output matching.
 #[cfg(target_os = "linux")]
 pub fn create_input_injector_for_connection(
     backend: Option<&str>,

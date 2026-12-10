@@ -73,24 +73,54 @@ pub fn create_input_injector(backend: Option<&str>) -> Result<Box<dyn InputInjec
     }
 }
 
-/// As above, but include the active ScreenCast monitor in diagnostics.
+/// Create input for a live stream. Automatic Wayland selection prefers the
+/// RemoteDesktop portal and can use locally approved wlroots input only when
+/// that exact portal interface is definitely absent.
 pub fn create_input_injector_for_connection(
     backend: Option<&str>,
     connection: InputConnection,
 ) -> Result<Box<dyn InputInjector>, InputError> {
     if backend.is_none() && selected_backend(backend) == "wayland" {
-        report_missing_portal_capabilities(super::wayland::open_input(), || {
-            super::wayland_input_probe::probe_monitor(connection.monitor.as_ref())
-        })
+        let monitor = connection.monitor.clone();
+        select_connection_input(
+            super::wayland::open_input(),
+            || super::wayland_input_probe::probe_monitor(monitor.as_ref()),
+            || super::wlroots_input::open(connection),
+        )
     } else {
         create_input_injector(backend)
     }
 }
 
-// Probe only for a definite missing RemoteDesktop interface. In particular,
-// portal denial, timeout, and failures in any later phase must never trigger a
-// fallback or a prompt. Detection is read-only until the consent and virtual
-// input implementation are ready.
+fn select_connection_input(
+    portal: Result<Box<dyn InputInjector>, InputError>,
+    probe: impl FnOnce() -> Result<super::wayland_input_probe::ProbeResult, String>,
+    fallback: impl FnOnce() -> Result<Box<dyn InputInjector>, InputError>,
+) -> Result<Box<dyn InputInjector>, InputError> {
+    use super::wayland_input_probe::ProbeResult;
+    match portal {
+        Err(InputError::RemoteDesktopUnavailable(message)) => match probe() {
+            Ok(ProbeResult::Candidate) => {
+                tracing::info!("RemoteDesktop portal unavailable; checking locally approved wlroots input");
+                fallback()
+            }
+            Ok(ProbeResult::MissingProtocols) => Err(InputError::RemoteDesktopUnavailable(format!(
+                "{message}; required wlroots virtual-input protocols are not available"
+            ))),
+            Ok(ProbeResult::AmbiguousLayout) => Err(InputError::RemoteDesktopUnavailable(format!(
+                "{message}; wlroots input requires one seat and one output matching the captured monitor"
+            ))),
+            Err(error) => Err(InputError::RemoteDesktopUnavailable(format!(
+                "{message}; could not inspect Wayland input capabilities: {error}"
+            ))),
+        },
+        other => other,
+    }
+}
+
+// The context-free factory cannot identify a live peer or captured output,
+// so it can only report capabilities. Portal denial and transient failures do
+// not trigger even this read-only probe.
 fn report_missing_portal_capabilities(
     portal: Result<Box<dyn InputInjector>, InputError>,
     probe: impl FnOnce() -> Result<super::wayland_input_probe::ProbeResult, String>,
@@ -99,9 +129,17 @@ fn report_missing_portal_capabilities(
     match portal {
         Err(InputError::RemoteDesktopUnavailable(message)) => {
             let detail = match probe() {
-                Ok(ProbeResult::Candidate) => "wlroots virtual input protocols detected, but direct input and local approval are not implemented yet".to_owned(),
-                Ok(ProbeResult::MissingProtocols) => "required wlroots virtual input protocols were not advertised".to_owned(),
-                Ok(ProbeResult::AmbiguousLayout) => "wlroots input requires one seat and one output matching the captured monitor".to_owned(),
+                Ok(ProbeResult::Candidate) => {
+                    "wlroots virtual input requires a live stream and per-connection local approval"
+                        .to_owned()
+                }
+                Ok(ProbeResult::MissingProtocols) => {
+                    "required wlroots virtual input protocols were not advertised".to_owned()
+                }
+                Ok(ProbeResult::AmbiguousLayout) => {
+                    "wlroots input requires one seat and one output matching the captured monitor"
+                        .to_owned()
+                }
                 Err(error) => format!("could not inspect Wayland input capabilities: {error}"),
             };
             Err(InputError::RemoteDesktopUnavailable(format!(
@@ -561,7 +599,7 @@ mod tests {
         assert!(matches!(
             candidate,
             Err(InputError::RemoteDesktopUnavailable(message))
-                if message.contains("detected") && message.contains("not implemented")
+                if message.contains("live stream") && message.contains("approval")
         ));
         for error in [
             InputError::PermissionDenied("denied".into()),
@@ -572,6 +610,56 @@ mod tests {
             });
             assert!(result.is_err());
         }
+    }
+
+    #[test]
+    fn connection_fallback_requires_definite_portal_absence_and_a_matching_candidate() {
+        use super::super::wayland_input_probe::ProbeResult;
+        struct Portal;
+        impl InputInjector for Portal {
+            fn backend_name(&self) -> &'static str {
+                "test-portal"
+            }
+            fn inject(&mut self, _: &InputEvent) -> Result<(), InputError> {
+                Ok(())
+            }
+        }
+        let portal = select_connection_input(
+            Ok(Box::new(Portal)),
+            || panic!("a working portal must not be probed"),
+            || panic!("a working portal must remain preferred"),
+        )
+        .unwrap();
+        assert_eq!(portal.backend_name(), "test-portal");
+        for error in [
+            InputError::PermissionDenied("denied".into()),
+            InputError::Failed("timeout".into()),
+        ] {
+            assert!(select_connection_input(
+                Err(error),
+                || panic!("denial or failure cannot trigger probing"),
+                || panic!("denial or failure cannot trigger fallback"),
+            )
+            .is_err());
+        }
+        for result in [
+            Ok(ProbeResult::MissingProtocols),
+            Ok(ProbeResult::AmbiguousLayout),
+            Err("probe failed".to_string()),
+        ] {
+            assert!(select_connection_input(
+                Err(InputError::RemoteDesktopUnavailable("missing".into())),
+                || result,
+                || panic!("an unsuitable probe cannot trigger fallback"),
+            )
+            .is_err());
+        }
+        let fallback = select_connection_input(
+            Err(InputError::RemoteDesktopUnavailable("missing".into())),
+            || Ok(ProbeResult::Candidate),
+            || Err(InputError::PermissionDenied("local consent denied".into())),
+        );
+        assert!(matches!(fallback, Err(InputError::PermissionDenied(_))));
     }
 
     /// Requires an X display (run under `xvfb-run` in CI).

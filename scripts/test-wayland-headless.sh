@@ -164,7 +164,18 @@ if [[ "$TEST_STATUS" -eq 0 ]]; then
         echo "wev did not become ready" >>"$TEST_LOG"
         TEST_STATUS=1
     else
+        # Substitute only the dialog program inside this isolated test process;
+        # production always launches the real zenity on the server's PATH.
+        mkdir -p "$XDG_RUNTIME_DIR/test-bin"
+        cat > "$XDG_RUNTIME_DIR/test-bin/zenity" <<'ZENITY'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$FOSS_RDP_TEST_ZENITY_ARGS"
+exit 0
+ZENITY
+        chmod +x "$XDG_RUNTIME_DIR/test-bin/zenity"
         timeout --signal=TERM --kill-after=5s 90s env \
+            PATH="$XDG_RUNTIME_DIR/test-bin:$PATH" \
+            FOSS_RDP_TEST_ZENITY_ARGS="$XDG_RUNTIME_DIR/zenity-args" \
             CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
             FOSS_RDP_RUN_WLROOTS_INPUT_TESTS=1 cargo test -j3 -p foss-rdp-core \
             wlroots_injects_events_in_headless_sway -- --ignored --nocapture \
@@ -172,6 +183,12 @@ if [[ "$TEST_STATUS" -eq 0 ]]; then
         TEST_STATUS=$?
     fi
     if [[ "$TEST_STATUS" -eq 0 ]]; then
+        if ! grep -Fxq -- '--default-cancel' "$XDG_RUNTIME_DIR/zenity-args" ||
+           ! grep -Fq '127.0.0.1:1234' "$XDG_RUNTIME_DIR/zenity-args" ||
+           ! grep -Fq 'not authenticated or encrypted' "$XDG_RUNTIME_DIR/zenity-args"; then
+            echo 'Production approval prompt did not contain the expected safeguards' >>"$TEST_LOG"
+            TEST_STATUS=1
+        fi
         for expected in \
             'wl_pointer\] motion:' \
             'button: 272 \(left\), state: 1 \(pressed\)' \
@@ -208,6 +225,12 @@ fi
 set -e
 if [[ "$TEST_STATUS" -ne 0 ]]; then
     echo "::error::Headless cargo test exited with status $TEST_STATUS"
+    # Keep the failing Rust assertion visible even if verbose wev output
+    # pushes it out of the final log tail.
+    while IFS= read -r line; do
+        line=${line//'%'/'%25'}
+        echo "::error title=wayland-test-failure::$line"
+    done < <(grep -n -E -A 5 'panicked|FAILED|rejected command|Missing wev|Expected two' "$TEST_LOG" | head -80)
     cat "$TEST_LOG"
     TEST_LOG_TAIL=$(tail -c 3000 "$TEST_LOG" | base64 -w0)
     echo "::error title=wayland-log-tail-base64::$TEST_LOG_TAIL"
