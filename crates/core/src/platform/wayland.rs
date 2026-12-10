@@ -746,6 +746,10 @@ mod tests {
             "portal must report monitor position"
         );
         eprintln!("Wayland ScreenCast test: monitor {monitor:?}");
+        assert_eq!(
+            super::super::wayland_input_probe::probe_monitor(Some(&monitor)).unwrap(),
+            super::super::wayland_input_probe::ProbeResult::Candidate
+        );
         eprintln!("Wayland ScreenCast test: capturing first PipeWire frame");
         let frame = capture.capture().expect("capture PipeWire frame");
         frame.sanity_check().expect("frame geometry");

@@ -32,9 +32,18 @@ use crate::capture::{Capture, CaptureError};
 use crate::input::InputConnection;
 use crate::input::{InputError, InputInjector};
 
-/// Create an input backend for a live stream. Connection context is reserved
-/// for the direct Wayland backend; existing platform selection is unchanged.
-#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+/// Create an input backend for a live stream. Connection metadata is used
+/// only for read-only wlroots diagnostics until direct input is implemented.
+#[cfg(target_os = "linux")]
+pub fn create_input_injector_for_connection(
+    backend: Option<&str>,
+    connection: InputConnection,
+) -> Result<Box<dyn InputInjector>, InputError> {
+    linux::create_input_injector_for_connection(backend, connection)
+}
+
+/// Create an input backend for a live stream on non-Linux desktop platforms.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn create_input_injector_for_connection(
     backend: Option<&str>,
     _connection: InputConnection,

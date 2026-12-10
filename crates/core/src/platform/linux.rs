@@ -23,7 +23,7 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat};
-use crate::input::{InputError, InputInjector};
+use crate::input::{InputConnection, InputError, InputInjector};
 use foss_rdp_protocol::InputEvent;
 
 /// Available Linux capture backends, best first.
@@ -73,6 +73,20 @@ pub fn create_input_injector(backend: Option<&str>) -> Result<Box<dyn InputInjec
     }
 }
 
+/// As above, but include the active ScreenCast monitor in diagnostics.
+pub fn create_input_injector_for_connection(
+    backend: Option<&str>,
+    connection: InputConnection,
+) -> Result<Box<dyn InputInjector>, InputError> {
+    if backend.is_none() && selected_backend(backend) == "wayland" {
+        report_missing_portal_capabilities(super::wayland::open_input(), || {
+            super::wayland_input_probe::probe_monitor(connection.monitor.as_ref())
+        })
+    } else {
+        create_input_injector(backend)
+    }
+}
+
 // Probe only for a definite missing RemoteDesktop interface. In particular,
 // portal denial, timeout, and failures in any later phase must never trigger a
 // fallback or a prompt. Detection is read-only until the consent and virtual
@@ -87,7 +101,7 @@ fn report_missing_portal_capabilities(
             let detail = match probe() {
                 Ok(ProbeResult::Candidate) => "wlroots virtual input protocols detected, but direct input and local approval are not implemented yet".to_owned(),
                 Ok(ProbeResult::MissingProtocols) => "required wlroots virtual input protocols were not advertised".to_owned(),
-                Ok(ProbeResult::AmbiguousLayout) => "wlroots input probe requires exactly one seat and one output".to_owned(),
+                Ok(ProbeResult::AmbiguousLayout) => "wlroots input requires one seat and one output matching the captured monitor".to_owned(),
                 Err(error) => format!("could not inspect Wayland input capabilities: {error}"),
             };
             Err(InputError::RemoteDesktopUnavailable(format!(

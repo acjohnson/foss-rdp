@@ -10,13 +10,22 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use wayland_client::protocol::wl_callback::{self, WlCallback};
+use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_protocols::xdg::xdg_output::zv1::client::{
+    zxdg_output_manager_v1::ZxdgOutputManagerV1,
+    zxdg_output_v1::{self, ZxdgOutputV1},
+};
+
+use crate::capture::WaylandMonitor;
 use wayland_client::{Connection, Dispatch, QueueHandle};
 
 #[derive(Default)]
 struct Registry {
     globals: HashMap<u32, (String, u32)>,
     ready: bool,
+    logical_position: Option<(i32, i32)>,
+    logical_size: Option<(i32, i32)>,
 }
 
 impl Dispatch<WlCallback, ()> for Registry {
@@ -59,6 +68,66 @@ impl Dispatch<WlRegistry, ()> for Registry {
     }
 }
 
+impl Dispatch<WlOutput, ()> for Registry {
+    fn event(
+        _: &mut Self,
+        _: &WlOutput,
+        _: wayland_client::protocol::wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZxdgOutputManagerV1, ()> for Registry {
+    fn event(
+        _: &mut Self,
+        _: &ZxdgOutputManagerV1,
+        _: wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZxdgOutputV1, ()> for Registry {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zxdg_output_v1::Event::LogicalPosition { x, y } => {
+                state.logical_position = Some((x, y))
+            }
+            zxdg_output_v1::Event::LogicalSize { width, height } => {
+                state.logical_size = Some((width, height))
+            }
+            _ => {}
+        }
+    }
+}
+
+fn same_logical_monitor(
+    monitor: &WaylandMonitor,
+    position: Option<(i32, i32)>,
+    size: Option<(i32, i32)>,
+) -> bool {
+    match (monitor.position, monitor.size, position, size) {
+        (Some(expected_position), Some((w, h)), Some(actual_position), Some(actual_size))
+            if w > 0 && h > 0 =>
+        {
+            expected_position == actual_position && (w, h) == actual_size
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ProbeResult {
     /// Both virtual-input managers and an unambiguous seat/output were
@@ -93,7 +162,7 @@ impl Registry {
     }
 }
 
-pub(super) fn probe() -> Result<ProbeResult, String> {
+fn connect() -> Result<UnixStream, String> {
     // connect_to_env takes ownership of WAYLAND_SOCKET, which is process-wide
     // and may already be in use by other components. Never consume that fd.
     if std::env::var_os("WAYLAND_SOCKET").is_some() {
@@ -111,22 +180,86 @@ pub(super) fn probe() -> Result<ProbeResult, String> {
         }
         runtime.join(path)
     };
-    let stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
-    probe_stream(stream, Duration::from_secs(3))
+    UnixStream::connect(path).map_err(|e| e.to_string())
+}
+
+pub(super) fn probe() -> Result<ProbeResult, String> {
+    probe_stream(connect()?, Duration::from_secs(3))
+}
+
+pub(super) fn probe_monitor(monitor: Option<&WaylandMonitor>) -> Result<ProbeResult, String> {
+    let result = inspect_stream(connect()?, monitor, Duration::from_secs(3))?;
+    if monitor.is_none() && result == ProbeResult::Candidate {
+        Ok(ProbeResult::AmbiguousLayout)
+    } else {
+        Ok(result)
+    }
 }
 
 fn probe_stream(stream: UnixStream, timeout: Duration) -> Result<ProbeResult, String> {
+    inspect_stream(stream, None, timeout)
+}
+
+fn inspect_stream(
+    stream: UnixStream,
+    monitor: Option<&WaylandMonitor>,
+    timeout: Duration,
+) -> Result<ProbeResult, String> {
     let connection = Connection::from_socket(stream).map_err(|e| e.to_string())?;
     let mut queue = connection.new_event_queue();
-    let _registry = connection.display().get_registry(&queue.handle(), ());
-    let _sync = connection.display().sync(&queue.handle(), ());
-    connection.flush().map_err(|e| e.to_string())?;
+    let registry = connection.display().get_registry(&queue.handle(), ());
     let mut state = Registry::default();
     let deadline = Instant::now() + timeout;
+    synchronize(&connection, &mut queue, &mut state, deadline)?;
+    if state.result() != ProbeResult::Candidate {
+        return Ok(state.result());
+    }
+    let Some(monitor) = monitor else {
+        return Ok(ProbeResult::Candidate);
+    };
+    let output = state
+        .globals
+        .iter()
+        .find(|(_, (name, _))| name == "wl_output");
+    let manager = state
+        .globals
+        .iter()
+        .find(|(_, (name, _))| name == "zxdg_output_manager_v1");
+    let (Some((&output_id, (_, output_version))), Some((&manager_id, (_, manager_version)))) =
+        (output, manager)
+    else {
+        return Ok(ProbeResult::AmbiguousLayout);
+    };
+    let output =
+        registry.bind::<WlOutput, _, _>(output_id, (*output_version).min(3), &queue.handle(), ());
+    let manager = registry.bind::<ZxdgOutputManagerV1, _, _>(
+        manager_id,
+        (*manager_version).min(3),
+        &queue.handle(),
+        (),
+    );
+    let _logical = manager.get_xdg_output(&output, &queue.handle(), ());
+    synchronize(&connection, &mut queue, &mut state, deadline)?;
+    if state.result() == ProbeResult::Candidate
+        && same_logical_monitor(monitor, state.logical_position, state.logical_size)
+    {
+        Ok(ProbeResult::Candidate)
+    } else {
+        Ok(ProbeResult::AmbiguousLayout)
+    }
+}
+
+fn synchronize(
+    connection: &Connection,
+    queue: &mut wayland_client::EventQueue<Registry>,
+    state: &mut Registry,
+    deadline: Instant,
+) -> Result<(), String> {
+    state.ready = false;
+    let _sync = connection.display().sync(&queue.handle(), ());
+    connection.flush().map_err(|e| e.to_string())?;
     while !state.ready {
-        queue
-            .dispatch_pending(&mut state)
-            .map_err(|e| e.to_string())?;
+        queue.dispatch_pending(state).map_err(|e| e.to_string())?;
         if state.ready {
             break;
         }
@@ -157,7 +290,7 @@ fn probe_stream(stream: UnixStream, timeout: Duration) -> Result<ProbeResult, St
         }
         guard.read().map_err(|e| e.to_string())?;
     }
-    Ok(state.result())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -171,7 +304,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, (name, version))| (i as u32, (name.to_string(), *version)))
                 .collect(),
-            ready: false,
+            ..Default::default()
         }
     }
 
@@ -186,6 +319,44 @@ mod tests {
             probe().expect("probe Wayland registry"),
             ProbeResult::Candidate
         );
+    }
+
+    #[test]
+    fn monitor_matching_requires_complete_positive_logical_geometry() {
+        let monitor = WaylandMonitor {
+            position: Some((0, 0)),
+            size: Some((1280, 720)),
+            mapping_id: None,
+        };
+        assert!(same_logical_monitor(
+            &monitor,
+            Some((0, 0)),
+            Some((1280, 720))
+        ));
+        assert!(!same_logical_monitor(
+            &monitor,
+            Some((1, 0)),
+            Some((1280, 720))
+        ));
+        assert!(!same_logical_monitor(
+            &monitor,
+            Some((0, 0)),
+            Some((720, 1280))
+        ));
+        assert!(!same_logical_monitor(&monitor, None, Some((1280, 720))));
+        let mut unknown = monitor.clone();
+        unknown.size = None;
+        assert!(!same_logical_monitor(
+            &unknown,
+            Some((0, 0)),
+            Some((1280, 720))
+        ));
+        unknown.size = Some((0, 720));
+        assert!(!same_logical_monitor(
+            &unknown,
+            Some((0, 0)),
+            Some((0, 720))
+        ));
     }
 
     #[test]
