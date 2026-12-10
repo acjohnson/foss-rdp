@@ -13,6 +13,12 @@ on:
 permissions:
   contents: read
 
+# A newer PR revision supersedes its old checks, especially scarce Apple jobs.
+# Main/manual runs use unique groups so release builds are not cancelled.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   rust:
     name: Rust (${{ matrix.os }})

@@ -13,8 +13,8 @@ There is a real Wine-like project: [Darling](https://github.com/darlinghq/darlin
 Its upstream README describes a Mach-O loader, Darwin interface emulation, and
 framework reimplementations; GUI support is still in active development. This
 is a legitimate **experimental smoke-test candidate**, not evidence that our
-Flutter/Metal app or Xcode build tools work there. No Darling test has been run
-for foss-rdp yet. ARM instruction emulation and Darwin framework compatibility
+Flutter/Metal app or Xcode build tools work there. The Linux-only runtime and actual project dylib ABI probes now pass; see the
+verified experiment below. ARM instruction emulation and Darwin framework compatibility
 are separate requirements; satisfying one does not satisfy the other.
 
 [OSXCross](https://github.com/tpoechtrager/osxcross) provides a Linux-hosted macOS
@@ -90,5 +90,71 @@ not validation of the project dylib. Results are reported by layer, with failure
 kept visible rather than converted to a skip/pass.
 
 The sandbox cannot download the upstream release asset due to outbound host
-restrictions; actual execution is performed on GitHub Actions. SDK-free Rust
-cross-linking against Darling and subsequent GUI viability remain to be proven.
+restrictions; actual execution is performed on GitHub Actions. SDK-free Rust cross-linking and a minimal actual-dylib ABI probe now pass.
+Flutter GUI viability and the remaining Apple release paths are unproven.
+
+
+### Verified result: actual project dylib on Linux
+
+[Experiment run 48658536401](https://github.com/acjohnson/foss-rdp/actions/runs/48658536401)
+passed both jobs at commit `f415f11`:
+
+| Gate | Result |
+| --- | --- |
+| SDK-free C Mach-O compile and execution under Darling | **Passed**, 25-second job |
+| Actual `foss-rdp-ffi` release cross-build for `x86_64-apple-darwin` | **Passed** |
+| Confirm resulting dylib is x86_64 Mach-O | **Passed** |
+| Load actual dylib and call `frdp_version` | **Passed** |
+| Null-host error allocation/free through `frdp_ping` / `frdp_string_free` | **Passed** |
+| Network/stream/decode behavior through this Darwin dylib | Not tested yet |
+| Flutter app build, launch, rendering, keyboard/pointer | Not tested yet |
+| ARM64 Apple artifacts and runtime | Not tested yet |
+| iOS build/package/runtime | Not tested yet |
+
+The project cross-build plus ABI job took **1 minute 24 seconds** in this run;
+that is not a guarantee or a timing estimate for full Flutter builds.
+
+The working combination is LLVM 18 clang/lld, Darling's runtime sysroot, Rust's
+Apple target libraries, and the open-source Darwin C headers bundled in pinned
+`ziglang==0.14.1`. The Zig Linux wheel is hash-pinned in
+`scripts/apple/requirements.txt`; no SDK mirror or Xcode download is used.
+Headers remain under their upstream licenses; they are not vendored into this
+MIT repository. LLVM libc++ headers supply the C++ declarations for OpenH264.
+
+The first project attempt failed on missing Darwin C declarations. Zig's headers
+resolved that; the last linker failure required an explicit Mach-O platform
+version rather than pretending a full Apple SDK exists. Build targets remain
+Darwin throughout. Missing symbols are not stubbed, unresolved-symbol errors
+are not suppressed, and the probe uses the **actual** library, not a stand-in.
+
+The shared client library no longer brings the CLI viewer's minifb windowing
+sources into FFI-only builds. `foss-rdp-client` retains a default `viewer` feature
+for normal CLI builds; FFI uses the session library without that feature. This
+avoids an unnecessary Cocoa/Metal native-source dependency in the Rust FFI path;
+it does not remove Flutter's own GUI dependencies.
+
+Reproduce the project stage after installing the runtime above:
+
+```sh
+sudo apt-get install -y libc++-18-dev libc++abi-18-dev llvm-18
+rustup target add x86_64-apple-darwin
+python3 -m venv /tmp/zig-headers
+/tmp/zig-headers/bin/pip install --require-hashes -r scripts/apple/requirements.txt
+ZIG_PYTHON=/tmp/zig-headers/bin/python bash scripts/apple/cross-build-ffi.sh "$PWD/experiment-results"
+```
+
+### Next promotion gates
+
+1. Extend the real-dylib probe to connect to a Linux test server and decode frames,
+   validating threads, sockets, timers, and codec execution under Darling.
+2. Establish a reproducible Linux-hosted Flutter macOS app build, then exercise
+   the actual GUI under Darling. A dylib pass does **not** provide an app bundle.
+3. Investigate ARM64 and iOS separately; current x86_64 Darwin success proves
+   neither. Preserve architecture names and mark compatibility-layer results.
+4. Only remove corresponding Mac jobs after replacement artifacts and checks
+   exist, or explicitly move unsupported Apple outputs outside the fast release
+   gate. Do not silently publish old Apple assets as builds of a new commit.
+
+Screenshots remain on hold. PR checks now cancel superseded revisions to avoid
+stacking obsolete Apple jobs; main/manual publication runs are not cancelled by
+that concurrency rule. The current eight-asset release gate remains unchanged.

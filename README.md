@@ -306,4 +306,13 @@ icon; native Wayland CLI app-ID matching remains follow-up work. These additions
 are available only in builds containing the icon changes, not older edge bundles.
 
 See [icon design and platform limits](assets/icons/README.md). Actual Flutter
-screenshots are still pending capture; the artwork above is not a UI screenshot.
+screenshots are on hold; the artwork above is not a UI screenshot.
+
+## Apple-on-Linux build experiment
+
+We are investigating a Linux-only replacement for scarce hosted Mac runners.
+Darling now runs an SDK-free Mach-O probe **and the actual cross-built Rust FFI
+dylib's minimal ABI checks** in Linux CI. Flutter GUI/Metal, ARM64, and iOS remain
+unverified by this approach, so the production Apple release gate has not yet
+been removed. See [results, reproduction, and remaining gates](docs/apple-builds.md).
+Flutter screenshots are on hold while this experiment is prioritized.
