@@ -12,12 +12,12 @@ if [ -z "$system_library" ]; then
   echo 'Darling libSystem.B.dylib not found' >&2
   exit 1
 fi
-library_dir="$(dirname "$system_library")"
+sysroot="${system_library%/usr/lib/libSystem.B.dylib}"
 file "$system_library"
 clang-18 -target x86_64-apple-macos10.15 -ffreestanding -fno-stack-protector \
   -Wall -Wextra -Werror -c "$source_file" -o "$output/darling-probe.o"
 /usr/lib/llvm-18/bin/ld64.lld -arch x86_64 -platform_version macos 10.15 10.15 \
-  -o "$output/darling-probe" "$output/darling-probe.o" "$system_library"
+  -syslibroot "$sysroot" -o "$output/darling-probe" "$output/darling-probe.o" "$system_library"
 file "$output/darling-probe" | tee "$output/file.txt"
 grep -q 'Mach-O 64-bit x86_64 executable' "$output/file.txt"
 # Prefix initialization and each probe have independent, bounded timeouts.
