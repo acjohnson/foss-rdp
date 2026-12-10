@@ -733,6 +733,16 @@ mod tests {
             return;
         }
         let _physical_keyboard = test_keyboard();
+        // A mismatched capture must not even offer local control approval.
+        let mut wrong_monitor = context();
+        wrong_monitor.monitor.as_mut().unwrap().size = Some((999, 720));
+        let mut prompted = false;
+        assert!(open_with_approval(wrong_monitor, |_| {
+            prompted = true;
+            Ok(ControlApproval::Approved)
+        })
+        .is_err());
+        assert!(!prompted);
         // Refusal and a disconnect racing with approval are both fail-closed.
         assert!(matches!(
             open_with_approval(context(), |_| Ok(ControlApproval::Denied)),
@@ -807,5 +817,45 @@ mod tests {
         std::thread::sleep(Duration::from_millis(250));
         // The shell harness asserts that wev actually observed the events,
         // including release of the held key and button during Drop.
+
+        // An output change during approval must invalidate the candidate
+        // before any virtual devices are opened. This compositor is isolated
+        // and is discarded by the test harness afterward.
+        let changed = open_with_approval(context(), |_| {
+            sway_command("output * mode 1024x768");
+            Ok(ControlApproval::Approved)
+        });
+        assert!(changed.is_err(), "a changed output cannot reuse approval");
+        sway_command("output * mode 1280x720");
+        std::thread::sleep(Duration::from_millis(150));
+
+        // Also stop an already-approved injector as soon as an output changes,
+        // even if the client has stopped sending input events.
+        let mut watched = open_with_approval(context(), |_| Ok(ControlApproval::Approved))
+            .expect("reopen virtual input");
+        sway_command("output * mode 1024x768");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if watched.poll().is_err() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "output change was not detected");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(watched);
+        sway_command("output * mode 1280x720");
+    }
+
+    fn sway_command(command: &str) {
+        let output = std::process::Command::new("swaymsg")
+            .args(["-r", command])
+            .output()
+            .expect("run swaymsg");
+        assert!(output.status.success(), "swaymsg failed: {output:?}");
+        let reply = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            reply.contains("\"success\":true") || reply.contains("\"success\": true"),
+            "swaymsg rejected command: {reply}"
+        );
     }
 }

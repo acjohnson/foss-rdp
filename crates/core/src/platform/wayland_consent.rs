@@ -19,6 +19,28 @@ pub enum ControlApproval {
     TimedOut,
 }
 
+// The listener has no authentication; avoid allowing many connections to
+// flood the local user with simultaneous dialogs. Other connections fail
+// view-only while one question is pending.
+static PROMPT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+struct PromptGuard;
+
+impl PromptGuard {
+    fn acquire() -> Result<Self, String> {
+        PROMPT_ACTIVE
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| "another local control approval is already pending".to_string())
+    }
+}
+
+impl Drop for PromptGuard {
+    fn drop(&mut self) {
+        PROMPT_ACTIVE.store(false, Ordering::Release);
+    }
+}
+
 /// Ask the local desktop user to approve control for one remote connection.
 ///
 /// The dialog is launched without a shell. `peer` is informational only: the
@@ -31,6 +53,10 @@ pub fn request_control(
     cancelled: &AtomicBool,
     timeout: Duration,
 ) -> Result<ControlApproval, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(ControlApproval::Cancelled);
+    }
+    let _prompt = PromptGuard::acquire()?;
     if cancelled.load(Ordering::Acquire) {
         return Ok(ControlApproval::Cancelled);
     }
@@ -124,6 +150,14 @@ mod tests {
         })
         .spawn()
         .unwrap()
+    }
+
+    #[test]
+    fn only_one_control_prompt_can_be_active_at_a_time() {
+        let first = PromptGuard::acquire().expect("first prompt");
+        assert!(PromptGuard::acquire().is_err());
+        drop(first);
+        assert!(PromptGuard::acquire().is_ok());
     }
 
     #[test]
