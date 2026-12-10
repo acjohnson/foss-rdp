@@ -22,4 +22,5 @@ mapfile -t packages < "$work/packages.txt"
 test "${#packages[@]}" -gt 0
 sudo apt-get update
 sudo apt-get install -y clang-18 lld-18 file "${packages[@]}"
-darling --version || true
+# Query dpkg rather than starting a guest process during package installation.
+dpkg-query -W darling-core darling-cli

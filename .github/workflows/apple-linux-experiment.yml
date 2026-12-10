@@ -198,6 +198,16 @@ jobs:
             exit 1
           }
           sudo apt-get install -y llvm-18 xvfb dbus-x11 libgl1-mesa-dri mesa-vulkan-drivers
+      - name: Restore hash-verified Swift LFS objects missing from pinned package
+        timeout-minutes: 5
+        run: |
+          sudo apt-get install -y git-lfs
+          set -o pipefail
+          python3 scripts/apple/repair-swift-lfs.py "$RUNNER_TEMP/darling-swift" 2>&1 | tee experiment-results/swift-repair.log || {
+            scripts/ci-failure-tail.sh experiment-results/swift-repair.log
+            exit 1
+          }
+
       - name: Load official matching FlutterMacOS framework under Darling
         timeout-minutes: 7
         run: |

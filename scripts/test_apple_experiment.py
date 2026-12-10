@@ -73,5 +73,20 @@ class ArchiveAuditTests(unittest.TestCase):
                 static_audit.audit(self.archive()[:size], 2)
 
 
+spec = importlib.util.spec_from_file_location(
+    'swift_repair', Path(__file__).parent / 'apple/repair-swift-lfs.py')
+swift_repair = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(swift_repair)
+
+
+class SwiftPointerTests(unittest.TestCase):
+    def test_pointer_parsing_does_not_accept_arbitrary_content(self):
+        digest = 'a' * 64
+        value = f'version https://git-lfs.github.com/spec/v1\noid sha256:{digest}\nsize 42\n'.encode()
+        self.assertEqual(swift_repair.pointer(value), (digest, 42))
+        self.assertIsNone(swift_repair.pointer(b'not a pointer'))
+        self.assertIsNone(swift_repair.pointer(value + b'extra'))
+
+
 if __name__ == '__main__':
     unittest.main()
