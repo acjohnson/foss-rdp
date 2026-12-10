@@ -22,7 +22,7 @@ exec clang++-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -isystem "
 EOF
 cat > "$output/darwin-link" <<EOF
 #!/bin/sh
-"$output/darwin-cc" "\$@" > "$output/linker.log" 2>&1
+"$output/darwin-cc" -Wl,-platform_version,macos,10.15,10.15 "\$@" > "$output/linker.log" 2>&1
 result=\$?
 cat "$output/linker.log"
 exit \$result
