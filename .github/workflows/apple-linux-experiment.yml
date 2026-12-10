@@ -100,6 +100,9 @@ jobs:
           set -o pipefail
           bash scripts/apple/cross-build-ffi.sh "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/cross-build.log || {
             scripts/ci-failure-tail.sh experiment-results/cross-build.log
+            if test -f experiment-results/linker.log; then
+              scripts/ci-failure-tail.sh experiment-results/linker.log
+            fi
             exit 1
           }
 

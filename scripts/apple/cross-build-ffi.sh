@@ -20,11 +20,20 @@ cat > "$output/darwin-cxx" <<EOF
 #!/bin/sh
 exec clang++-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -isystem "$headers" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld -stdlib=libc++ -isystem /usr/lib/llvm-18/include/c++/v1 "\$@"
 EOF
-chmod +x "$output/darwin-cc" "$output/darwin-cxx"
+cat > "$output/darwin-link" <<EOF
+#!/bin/sh
+"$output/darwin-cc" "\$@" > "$output/linker.log" 2>&1
+result=\$?
+cat "$output/linker.log"
+exit \$result
+EOF
+chmod +x "$output/darwin-cc" "$output/darwin-cxx" "$output/darwin-link"
 export CC_x86_64_apple_darwin="$output/darwin-cc"
 export CXX_x86_64_apple_darwin="$output/darwin-cxx"
 export AR_x86_64_apple_darwin=/usr/lib/llvm-18/bin/llvm-ar
-export CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER="$output/darwin-cc"
+export CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER="$output/darwin-link"
+export SDKROOT="$sysroot"
+export CARGO_TERM_COLOR=never
 export MACOSX_DEPLOYMENT_TARGET=10.15
 # Cargo.lock remains authoritative, even for experiments.
 timeout --kill-after=15 600 cargo build --locked --release -p foss-rdp-ffi --target x86_64-apple-darwin
