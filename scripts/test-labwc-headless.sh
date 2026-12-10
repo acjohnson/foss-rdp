@@ -14,6 +14,18 @@ mkdir -p "$XDG_CONFIG_HOME/labwc" "$XDG_RUNTIME_DIR/test-bin"
 LABWC_PID=
 WEV_PID=
 cleanup() {
+    local status=$?
+    if [[ "$status" -ne 0 ]]; then
+        for log in "$XDG_RUNTIME_DIR/test.log" "$XDG_RUNTIME_DIR/wev.log" "$XDG_RUNTIME_DIR/labwc.log"; do
+            if [[ -s "$log" ]]; then
+                while IFS= read -r line; do
+                    line=${line//'%'/'%25'}
+                    line=${line//$'\r'/'%0D'}
+                    echo "::error title=labwc-${log##*/}::$line"
+                done < <(tail -n 30 "$log")
+            fi
+        done
+    fi
     for pid in "$WEV_PID" "$LABWC_PID"; do
         if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
     done
@@ -42,7 +54,7 @@ stdbuf -oL -eL wev >"$XDG_RUNTIME_DIR/wev.log" 2>&1 &
 WEV_PID=$!
 READY=false
 for _ in $(seq 1 100); do
-    if grep -q 'wl_surface' "$XDG_RUNTIME_DIR/wev.log"; then READY=true; break; fi
+    if grep -q 'xdg_surface.*configure' "$XDG_RUNTIME_DIR/wev.log"; then READY=true; break; fi
     if ! kill -0 "$WEV_PID" 2>/dev/null; then break; fi
     sleep 0.1
 done
