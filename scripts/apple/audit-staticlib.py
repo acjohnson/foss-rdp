@@ -21,6 +21,8 @@ def audit(data, expected_platform):
             raise ValueError('truncated/invalid archive header')
         length = int(header[48:58].strip())
         offset += 60
+        if length < 0 or offset + length + length % 2 > len(data):
+            raise ValueError('invalid archive member length or missing padding')
         member = data[offset:offset + length]
         if len(member) != length:
             raise ValueError('truncated archive member')

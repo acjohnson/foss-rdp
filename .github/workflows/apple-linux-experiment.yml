@@ -187,27 +187,17 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Install pinned Darling GUI components and software graphics
+      - name: Install pinned newer upstream Darling GUI build and software graphics
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p experiment-results
           set -o pipefail
-          bash scripts/apple/install-darling.sh "$RUNNER_TEMP/darling-install" gui 2>&1 | tee experiment-results/install.log || {
+          bash scripts/apple/install-darling.sh "$RUNNER_TEMP/darling-install" gui nightly 2>&1 | tee experiment-results/install.log || {
             scripts/ci-failure-tail.sh experiment-results/install.log
             exit 1
           }
           sudo apt-get install -y llvm-18 xvfb dbus-x11 libgl1-mesa-dri mesa-vulkan-drivers
-      - name: Restore hash-verified Swift LFS objects missing from pinned package
-        timeout-minutes: 5
-        run: |
-          sudo apt-get install -y git-lfs
-          set -o pipefail
-          python3 scripts/apple/repair-swift-lfs.py "$RUNNER_TEMP/darling-swift" 2>&1 | tee experiment-results/swift-repair.log || {
-            scripts/ci-failure-tail.sh experiment-results/swift-repair.log
-            exit 1
-          }
-
       - name: Load official matching FlutterMacOS framework under Darling
         timeout-minutes: 7
         run: |

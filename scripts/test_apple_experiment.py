@@ -67,6 +67,12 @@ class ArchiveAuditTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 static_audit.audit(data, 2)
 
+    def test_rejects_negative_member_length(self):
+        data = bytearray(self.archive())
+        data[56:66] = b'-60'.ljust(10)
+        with self.assertRaises(ValueError):
+            static_audit.audit(bytes(data), 2)
+
     def test_rejects_truncated_archive(self):
         for size in (1, 9, 60, len(self.archive()) - 1):
             with self.assertRaises(ValueError):

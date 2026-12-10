@@ -10,12 +10,26 @@ case "$mode" in
 esac
 mkdir -p "$work"
 work="$(cd "$work" && pwd)"
-gh release download v0.1.20260608 --repo darlinghq/darling \
-  --pattern debs_20260608.zip --dir "$work" --clobber
-printf '%s  %s\n' 27469ef3932da2e91dd7fb34b70e3628a3e54b7af9fb5480051f44af35eca1fd \
-  "$work/debs_20260608.zip" | sha256sum --check
+build="${3:-release}"
+case "$build" in
+  release)
+    gh release download v0.1.20260608 --repo darlinghq/darling \
+      --pattern debs_20260608.zip --dir "$work" --clobber
+    archive="$work/debs_20260608.zip"
+    digest=27469ef3932da2e91dd7fb34b70e3628a3e54b7af9fb5480051f44af35eca1fd
+    ;;
+  nightly)
+    # Coherent upstream build, pinned to commit 3604bedb0c0263a9bff3bb1caccf4c0dda487f05.
+    # Research input only: Actions artifacts expire; never silently fall back.
+    archive="$work/darling-debs-16444247757.zip"
+    gh api repos/darlinghq/darling/actions/artifacts/16444247757/zip > "$archive"
+    digest=714fa28653bbbea921b7e8e5e52b31d29576db0857e052400c624300e1060f21
+    ;;
+  *) echo 'build must be release or nightly' >&2; exit 2 ;;
+esac
+printf '%s  %s\n' "$digest" "$archive" | sha256sum --check
 mkdir -p "$work/debs"
-unzip -q -o "$work/debs_20260608.zip" -d "$work/debs"
+unzip -q -o "$archive" -d "$work/debs"
 # Install the requested CLI/GUI closure, never conflicting devenv metapackages.
 # GUI includes upstream stub components: loader success is not API correctness.
 python3 "$(dirname "$0")/select-darling-packages.py" "$work/debs" "${roots[@]}" > "$work/packages.txt"
