@@ -2,6 +2,10 @@
 /target/
 **/*.rs.bk
 
+# Python tooling and local benchmark output
+__pycache__/
+/baseline-results/
+
 # Flutter / Dart
 .dart_tool/
 .flutter-plugins

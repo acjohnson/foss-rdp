@@ -226,7 +226,7 @@ inside `core`'s backend modules and behind OS target gates.
 | **M1** ✅ | X11 capture+input, software H.264, CLI client renders frames — 30 fps at 1280×720 verified end to end (MIT-SHM, release build) |
 | **M2** ✅ | Wayland portal/PipeWire capture+input, Windows DXGI capture + SendInput |
 | **M3**    | Flutter client on all five platforms: connection UI, streaming viewer, pointer/keyboard input |
-| **M4**    | Stability pass on LAN: latency tuning, damage-based capture, audio |
+| **M4** 🚧 | Stability pass on LAN: latency tuning, damage-based capture, audio — [plan and baseline](M4.md) |
 | **M5**    | Clipboard sync, multi-monitor                                      |
 | **M6**    | Mobile hardening: touch gestures, background modes, mature Android/iOS clients |
 | **M7**    | File transfer, printing                                            |
