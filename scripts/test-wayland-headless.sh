@@ -34,13 +34,14 @@ SWAY
 PIPEWIRE_PID=
 WIREPLUMBER_PID=
 SWAY_PID=
+WEV_PID=
 cleanup() {
-    for pid in "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+    for pid in "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
         if [[ -n "$pid" ]]; then
             kill "$pid" 2>/dev/null || true
         fi
     done
-    for pid in "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+    for pid in "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
         if [[ -n "$pid" ]]; then
             wait "$pid" 2>/dev/null || true
         fi
@@ -141,6 +142,57 @@ if [[ "$TEST_STATUS" -eq 0 ]]; then
         probe_detects_headless_wlroots -- --ignored --nocapture \
         >>"$TEST_LOG" 2>&1
     TEST_STATUS=$?
+fi
+if [[ "$TEST_STATUS" -eq 0 ]]; then
+    # wev receives real input events on a focused Wayland surface. The Rust
+    # fixture creates an isolated synthetic seat keyboard for headless Sway;
+    # only the test approval callback bypasses an interactive dialog.
+    export SWAYSOCK="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'sway-ipc.*.sock' -print -quit)"
+    WEV_LOG="$XDG_RUNTIME_DIR/wev.log"
+    stdbuf -oL -eL wev >"$WEV_LOG" 2>&1 &
+    WEV_PID=$!
+    WEV_READY=false
+    for _ in $(seq 1 100); do
+        if swaymsg -t get_tree -r 2>/dev/null | grep -Eq '"app_id"\s*:\s*"wev"'; then
+            WEV_READY=true
+            break
+        fi
+        if ! kill -0 "$WEV_PID" 2>/dev/null; then break; fi
+        sleep 0.1
+    done
+    if [[ "$WEV_READY" != true ]]; then
+        echo "wev did not become ready" >>"$TEST_LOG"
+        TEST_STATUS=1
+    else
+        timeout --signal=TERM --kill-after=5s 90s env \
+            CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+            FOSS_RDP_RUN_WLROOTS_INPUT_TESTS=1 cargo test -j3 -p foss-rdp-core \
+            wlroots_injects_events_in_headless_sway -- --ignored --nocapture \
+            >>"$TEST_LOG" 2>&1
+        TEST_STATUS=$?
+    fi
+    if [[ "$TEST_STATUS" -eq 0 ]]; then
+        for expected in \
+            'wl_pointer\] motion:' \
+            'button: 272 \(left\), state: 1 \(pressed\)' \
+            'button: 272 \(left\), state: 0 \(released\)' \
+            'button: 273 \(right\), state: 1 \(pressed\)' \
+            'button: 273 \(right\), state: 0 \(released\)' \
+            'axis: 0 \(vertical\)' \
+            'key: 38; state: 1 \(pressed\)' \
+            'key: 38; state: 0 \(released\)' \
+            'key: 56; state: 1 \(pressed\)' \
+            'key: 56; state: 0 \(released\)'; do
+            if ! grep -Eq "$expected" "$WEV_LOG"; then
+                echo "Missing wev event: $expected" >>"$TEST_LOG"
+                TEST_STATUS=1
+            fi
+        done
+    fi
+    if [[ "$TEST_STATUS" -ne 0 ]]; then
+        echo 'wev output:' >>"$TEST_LOG"
+        cat "$WEV_LOG" >>"$TEST_LOG"
+    fi
 fi
 set -e
 if [[ "$TEST_STATUS" -ne 0 ]]; then

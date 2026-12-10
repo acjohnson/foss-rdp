@@ -182,7 +182,7 @@ impl CompiledKeymap {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::ffi::CStr;
 
@@ -205,7 +205,7 @@ mod tests {
         fn xkb_keymap_get_as_string(keymap: *mut c_void, format: u32) -> *mut c_char;
     }
 
-    fn us_keymap() -> Vec<u8> {
+    pub(crate) fn us_keymap() -> Vec<u8> {
         // SAFETY: these calls own the returned references and free them below.
         unsafe {
             let context = Context(xkb_context_new(0));

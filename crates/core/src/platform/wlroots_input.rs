@@ -355,6 +355,15 @@ fn keymap_file(bytes: &[u8]) -> Result<File, InputError> {
 }
 
 pub(super) fn open(context: InputConnection) -> Result<Box<dyn InputInjector>, InputError> {
+    open_with_approval(context, |context| {
+        request_control(context.peer, &context.cancelled, CONSENT_TIMEOUT).map_err(failed)
+    })
+}
+
+fn open_with_approval(
+    context: InputConnection,
+    approve: impl FnOnce(&InputConnection) -> Result<ControlApproval, InputError>,
+) -> Result<Box<dyn InputInjector>, InputError> {
     let monitor = context
         .monitor
         .clone()
@@ -388,7 +397,7 @@ pub(super) fn open(context: InputConnection) -> Result<Box<dyn InputInjector>, I
     let keymap = CompiledKeymap::compile(&keymap_bytes).map_err(failed)?;
     state.monitoring = true;
 
-    match request_control(context.peer, &context.cancelled, CONSENT_TIMEOUT).map_err(failed)? {
+    match approve(&context)? {
         ControlApproval::Approved => {}
         ControlApproval::Denied => {
             return Err(InputError::PermissionDenied(
@@ -625,5 +634,130 @@ impl Drop for WlrootsInput {
         self.keyboard.destroy();
         self.pointer.destroy();
         let _ = self.connection.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    fn context() -> InputConnection {
+        InputConnection {
+            peer: "127.0.0.1:1234".parse().unwrap(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            monitor: Some(WaylandMonitor {
+                position: Some((0, 0)),
+                size: Some((1280, 720)),
+                mapping_id: None,
+            }),
+        }
+    }
+
+    // A headless compositor has no physical keyboard. Advertise a virtual
+    // keyboard with an ordinary US keymap so the injector can obtain the
+    // seat's keymap exactly as it would on a physical desktop. This is used
+    // solely by the isolated CI test, not by production input selection.
+    struct TestKeyboard {
+        connection: Connection,
+        keyboard: ZwpVirtualKeyboardV1,
+        _queue: EventQueue<State>,
+        _file: File,
+    }
+
+    impl Drop for TestKeyboard {
+        fn drop(&mut self) {
+            self.keyboard.destroy();
+            let _ = self.connection.flush();
+        }
+    }
+
+    fn test_keyboard() -> TestKeyboard {
+        let context = context();
+        let connection = Connection::from_socket(connect().unwrap()).unwrap();
+        let mut queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        let mut state = State::default();
+        sync(&connection, &mut queue, &mut state, &context).unwrap();
+        let (seat_id, seat_version) = state.global("wl_seat", 1).unwrap();
+        let (manager_id, _) = state.global("zwp_virtual_keyboard_manager_v1", 1).unwrap();
+        let seat = registry.bind::<WlSeat, _, _>(seat_id, seat_version.min(7), &qh, ());
+        let manager = registry.bind::<ZwpVirtualKeyboardManagerV1, _, _>(manager_id, 1, &qh, ());
+        let keyboard = manager.create_virtual_keyboard(&seat, &qh, ());
+        let bytes = super::super::wlroots_keymap::tests::us_keymap();
+        let file = keymap_file(&bytes).unwrap();
+        keyboard.keymap(1, file.as_fd(), bytes.len() as u32);
+        sync(&connection, &mut queue, &mut state, &context).unwrap();
+        TestKeyboard {
+            connection,
+            keyboard,
+            _queue: queue,
+            _file: file,
+        }
+    }
+
+    #[test]
+    #[ignore = "requires isolated headless sway and a focused Wayland event viewer"]
+    fn wlroots_injects_events_in_headless_sway() {
+        if std::env::var_os("FOSS_RDP_RUN_WLROOTS_INPUT_TESTS").is_none() {
+            eprintln!("skipping: isolated wlroots input test is not enabled");
+            return;
+        }
+        let _physical_keyboard = test_keyboard();
+        // Refusal and a disconnect racing with approval are both fail-closed.
+        assert!(matches!(
+            open_with_approval(context(), |_| Ok(ControlApproval::Denied)),
+            Err(InputError::PermissionDenied(_))
+        ));
+        assert!(open_with_approval(context(), |context| {
+            context.cancelled.store(true, Ordering::Release);
+            Ok(ControlApproval::Approved)
+        })
+        .is_err());
+        let mut input = open_with_approval(context(), |_| Ok(ControlApproval::Approved))
+            .expect("open local-approved virtual input");
+        // Allow the compositor and event viewer to receive seat capabilities.
+        std::thread::sleep(Duration::from_millis(200));
+        for event in [
+            InputEvent::PointerMove { x: 0.25, y: 0.25 },
+            InputEvent::PointerMove { x: 0.75, y: 0.75 },
+            InputEvent::PointerButton {
+                button: 1,
+                pressed: true,
+            },
+            InputEvent::PointerButton {
+                button: 1,
+                pressed: false,
+            },
+            InputEvent::Wheel { dx: 0.0, dy: 30.0 },
+            InputEvent::Key {
+                keysym: 0x61,
+                pressed: true,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0x61,
+                pressed: false,
+                modifiers: 0,
+            },
+            // Leave one key and button pressed: Drop must release them.
+            InputEvent::Key {
+                keysym: 0x62,
+                pressed: true,
+                modifiers: 0,
+            },
+            InputEvent::PointerButton {
+                button: 3,
+                pressed: true,
+            },
+        ] {
+            input.inject(&event).expect("inject test event");
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        drop(input);
+        std::thread::sleep(Duration::from_millis(250));
+        // The shell harness asserts that wev actually observed the events,
+        // including release of the held key and button during Drop.
     }
 }
