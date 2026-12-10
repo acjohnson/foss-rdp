@@ -49,6 +49,16 @@ impl Frame {
     }
 }
 
+/// Identity information provided by a Wayland ScreenCast monitor stream.
+/// Every field is optional in the portal specification. Consumers must fail
+/// closed when the available metadata does not uniquely identify an output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaylandMonitor {
+    pub position: Option<(i32, i32)>,
+    pub size: Option<(i32, i32)>,
+    pub mapping_id: Option<String>,
+}
+
 /// A source of desktop frames.
 ///
 /// Implementations exist per display stack — see [`crate::platform`].
@@ -62,6 +72,13 @@ pub trait Capture: Send {
     /// Current frame dimensions (may change on resize; backends should
     /// re-report dimensions through the next [`Frame`]).
     fn dimensions(&self) -> (u32, u32);
+
+    /// Portal monitor metadata, if capture has confirmed a single monitor.
+    /// Other capture sources return `None` and cannot authorize Wayland direct
+    /// input against an assumed output.
+    fn wayland_monitor(&self) -> Option<WaylandMonitor> {
+        None
+    }
 
     /// Capture the next frame.
     ///
