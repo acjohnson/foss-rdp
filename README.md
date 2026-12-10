@@ -133,6 +133,22 @@ fallback or local approval dialog, and seeing the protocols does not mean
 control is enabled or authorized. Explicit `--input-backend wayland` keeps
 using the portal without this probe.
 
+The Linux server archive includes a read-only diagnostic. Run it as your
+normal desktop user from a terminal **inside the graphical Wayland session**:
+
+```sh
+python3 ./diagnose-wayland.py | tee wayland-diagnostic.txt
+```
+
+When running from a source checkout, use `python3 scripts/diagnose-wayland.py`
+instead. Python 3 is required; the optional `wayland-info` utility (normally
+in the `wayland-utils` package) provides protocol details. The report contains
+only session-type and availability summaries, not screen contents, monitor
+names, addresses, or full environment values. It is not uploaded anywhere;
+review `wayland-diagnostic.txt` before sharing it. A successful probe does not
+exercise input or grant control, and a missing or failed tool is reported as
+unknown rather than as an unsupported compositor.
+
 Existing `FOSS_RDP_ADDR`, `FOSS_RDP_FPS`, `FOSS_RDP_BITRATE`,
 `FOSS_RDP_NAME`, and `RUST_LOG` environment variables remain supported. CLI
 arguments override them; `--host` and `--port` each override their respective

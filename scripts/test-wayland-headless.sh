@@ -109,6 +109,16 @@ fi
 export WAYLAND_DISPLAY="${WAYLAND_SOCKET##*/}"
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR
 
+# Exercise the same read-only diagnostic included in Linux release archives.
+# The test expects these globals on the isolated headless Sway compositor; it
+# does not infer that their presence authorizes or proves working input.
+DIAGNOSTIC=$(python3 scripts/diagnose-wayland.py)
+printf '%s\n' "$DIAGNOSTIC"
+grep -Eq '^Seats: 1 advertised;' <<<"$DIAGNOSTIC"
+grep -Eq '^Outputs: 1 advertised;' <<<"$DIAGNOSTIC"
+grep -Eq '^Virtual keyboard: [1-9][0-9]* advertised; max version [1-9][0-9]*$' <<<"$DIAGNOSTIC"
+grep -Eq '^Virtual pointer: [1-9][0-9]* advertised; max version ([2-9]|[1-9][0-9]+)$' <<<"$DIAGNOSTIC"
+
 TEST_LOG="$XDG_RUNTIME_DIR/wayland-test.log"
 set +e
 timeout --signal=TERM --kill-after=5s 180s env \

@@ -36,7 +36,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb xwayland libpipewire-0.3-dev libspa-0.2-dev \
             sway xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
-            pipewire wireplumber dbus-x11
+            pipewire wireplumber dbus-x11 wayland-utils
 
       - name: Format
         if: runner.os == 'Linux'
@@ -90,6 +90,7 @@ jobs:
             tar czf "foss-rdp-${version}-macos-arm64.tar.gz" -C pkg .
           else
             cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
+            cp scripts/diagnose-wayland.py pkg/
             echo "ASSET_NAME=foss-rdp-${version}-linux-x86_64" >> "$GITHUB_ENV"
             tar czf "foss-rdp-${version}-linux-x86_64.tar.gz" -C pkg .
           fi
