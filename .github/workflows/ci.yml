@@ -134,6 +134,9 @@ jobs:
             exit "$code"
           fi
 
+      - name: Test
+        run: flutter test
+
   # Mobile build runners: verify the Android/iOS packaging path on every PR.
   flutter-android:
     name: Flutter (android)

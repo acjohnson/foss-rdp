@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'native_client.dart';
+import 'pointer_buttons.dart';
 
 void main() => runApp(const FossRdpApp());
 
@@ -300,9 +301,9 @@ class _ViewerPageState extends State<ViewerPage> {
     final pressed = event.buttons & mask;
     final newlyPressed = pressed & ~_heldButtons;
     _heldButtons = pressed;
-    if ((newlyPressed & kPrimaryButton) != 0) _session.pointerButton(1, true);
-    if ((newlyPressed & kSecondaryButton) != 0) _session.pointerButton(2, true);
-    if ((newlyPressed & kTertiaryButton) != 0) _session.pointerButton(3, true);
+    for (final button in pointerButtonsForMask(newlyPressed)) {
+      _session.pointerButton(button, true);
+    }
   }
 
   void _onPointerUp(PointerUpEvent event) {
@@ -312,9 +313,9 @@ class _ViewerPageState extends State<ViewerPage> {
     final stillHeld = event.buttons & _heldButtons;
     final released = _heldButtons & ~stillHeld;
     _heldButtons = stillHeld;
-    if ((released & kPrimaryButton) != 0) _session.pointerButton(1, false);
-    if ((released & kSecondaryButton) != 0) _session.pointerButton(2, false);
-    if ((released & kTertiaryButton) != 0) _session.pointerButton(3, false);
+    for (final button in pointerButtonsForMask(released)) {
+      _session.pointerButton(button, false);
+    }
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
