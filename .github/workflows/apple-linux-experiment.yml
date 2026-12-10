@@ -89,8 +89,12 @@ jobs:
           set -o pipefail
           bash scripts/apple/install-darling.sh "$RUNNER_TEMP/darling-install" 2>&1 | tee experiment-results/install.log
           sudo apt-get install -y libc++-18-dev libc++abi-18-dev llvm-18
+          python3 -m venv "$RUNNER_TEMP/zig-headers"
+          "$RUNNER_TEMP/zig-headers/bin/pip" install --require-hashes -r scripts/apple/requirements.txt
 
       - name: Cross-build actual project library and load it under Darling
+        env:
+          ZIG_PYTHON: ${{ runner.temp }}/zig-headers/bin/python
         timeout-minutes: 13
         run: |
           set -o pipefail

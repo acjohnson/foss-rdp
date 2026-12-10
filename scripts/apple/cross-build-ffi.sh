@@ -8,14 +8,17 @@ output="$(cd "$output" && pwd)"
 system_library="$(find /usr/libexec/darling /usr/local/libexec/darling -name libSystem.B.dylib -print -quit 2>/dev/null || true)"
 test -n "$system_library"
 sysroot="${system_library%/usr/lib/libSystem.B.dylib}"
+# Zig distributes open-source Darwin C headers; no proprietary SDK archive.
+headers="$("${ZIG_PYTHON:?set ZIG_PYTHON to the pinned ziglang venv Python}" -c 'import pathlib,ziglang; print(pathlib.Path(ziglang.__file__).parent / "lib/libc/include/any-macos-any")')"
+test -f "$headers/stdlib.h"
 # Keep the real target triple throughout C/C++ and final Rust linking.
 cat > "$output/darwin-cc" <<EOF
 #!/bin/sh
-exec clang-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld "\$@"
+exec clang-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -isystem "$headers" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld "\$@"
 EOF
 cat > "$output/darwin-cxx" <<EOF
 #!/bin/sh
-exec clang++-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld -stdlib=libc++ -isystem /usr/lib/llvm-18/include/c++/v1 "\$@"
+exec clang++-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -isystem "$headers" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld -stdlib=libc++ -isystem /usr/lib/llvm-18/include/c++/v1 "\$@"
 EOF
 chmod +x "$output/darwin-cc" "$output/darwin-cxx"
 export CC_x86_64_apple_darwin="$output/darwin-cc"
