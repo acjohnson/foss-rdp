@@ -7,6 +7,34 @@ and smoke-tests the macOS Flutter bundle. Linux, Windows, and Android still wait
 for that job before a synchronized eight-asset edge release. Consolidation reduced
 runner demand but has not eliminated GitHub's ARM capacity timeouts.
 
+## Latest Metal compatibility probe
+
+Run [48673046400](https://github.com/acjohnson/foss-rdp/actions/runs/48673046400)
+(`c160741`) tested an isolated addition of the missing
+`MTLCommandBufferEncoderInfoErrorKey` NSString constant. The guest checked its
+UTF8String value and that the original `MTLCreateSystemDefaultDevice` export
+remains reachable. The actual engine then advanced to a new unresolved symbol:
+`_OBJC_CLASS_$_MPSImageBilinearScale` in MetalPerformanceShaders. This is still a
+**failed engine load**, not an app build, launch, render, or input result.
+Runtime, real project streaming, and both ARM static-object jobs still passed.
+
+The constant extension is confined to the disposable GUI experiment. A Mach-O
+re-export preserves the original Metal backend; no GPU entry point is replaced.
+The original and experimental hashes, exports, dependencies, and runtime log
+are retained as evidence. LLVM's install-name tool rejected upstream's
+`LC_SEGMENT_SPLIT_INFO`; the experiment now uses a bounded, equal-length
+LC_ID_DYLIB-only rewrite that preserves other bytes. Three new local tests
+cover thin/fat inputs and malformed-input rejection (32 total tests pass).
+These modified unsigned binaries must never be used as release artifacts.
+
+The new blocker is substantive: Flutter Impeller's `BlitPassMTL::ResizeTexture`
+constructs `MPSImageBilinearScale` and encodes a texture resize. Darling's current
+MPS headers explicitly state that image kernels are not implemented. Merely
+exporting an empty class would not demonstrate working graphics. Next work
+must implement and pixel-test the required operation, or investigate a genuine
+supported rendering path; do not substitute a successful no-op. Screenshots
+remain on hold and production Apple/eight-asset release gates are unchanged.
+
 ## Can Linux replace the Apple runner?
 
 There is a real Wine-like project: [Darling](https://github.com/darlinghq/darling).
