@@ -256,6 +256,17 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         WindowOptions::default(),
     )
     .map_err(|e| format!("failed to open window: {e}"))?;
+    // X11 uses _NET_WM_ICON; Wayland resolves icons via installed desktop IDs.
+    #[cfg(target_os = "linux")]
+    if matches!(
+        window.window_handle().map(|handle| handle.as_raw()),
+        Ok(RawWindowHandle::Xlib(_)) | Ok(RawWindowHandle::Xcb(_))
+    ) {
+        let pixels: &[u64] = include!("../../../assets/icons/client-argb.rs");
+        if let Ok(icon) = minifb::Icon::try_from(pixels) {
+            window.set_icon(icon);
+        }
+    }
     let target_fps = config.max_fps.map_or(info.fps, |limit| info.fps.min(limit));
     window.set_target_fps(target_fps.max(1) as usize);
     // minifb's Wayland backend reports scroll in Wayland surface coordinates;

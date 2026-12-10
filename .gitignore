@@ -22,3 +22,6 @@ build/
 *.swp
 .DS_Store
 Thumbs.db
+
+# Local development tool environment
+.venv/
