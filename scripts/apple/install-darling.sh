@@ -5,7 +5,7 @@ work="${1:?usage: install-darling.sh WORK_DIRECTORY}"
 mode="${2:-cli}"
 case "$mode" in
   cli) roots=(darling-cli) ;;
-  gui) roots=(darling-cli darling-gui) ;;
+  gui) roots=(darling-cli darling-gui darling-gui-stubs) ;;
   *) echo 'mode must be cli or gui' >&2; exit 2 ;;
 esac
 mkdir -p "$work"
@@ -16,7 +16,8 @@ printf '%s  %s\n' 27469ef3932da2e91dd7fb34b70e3628a3e54b7af9fb5480051f44af35eca1
   "$work/debs_20260608.zip" | sha256sum --check
 mkdir -p "$work/debs"
 unzip -q -o "$work/debs_20260608.zip" -d "$work/debs"
-# Install only the CLI dependency closure, not conflicting GUI/devenv metapackages.
+# Install the requested CLI/GUI closure, never conflicting devenv metapackages.
+# GUI includes upstream stub components: loader success is not API correctness.
 python3 "$(dirname "$0")/select-darling-packages.py" "$work/debs" "${roots[@]}" > "$work/packages.txt"
 mapfile -t packages < "$work/packages.txt"
 test "${#packages[@]}" -gt 0
