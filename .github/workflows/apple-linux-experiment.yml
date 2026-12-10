@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Test experiment helpers
         run: python3 -m unittest discover -s scripts -p 'test_apple_experiment.py'
@@ -72,6 +74,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -144,6 +148,8 @@ jobs:
         target: [aarch64-apple-darwin, aarch64-apple-ios]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -180,35 +186,37 @@ jobs:
   flutter-engine:
     name: Actual Flutter macOS engine loader boundary (not GUI validation)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      - name: Install pinned newer upstream Darling GUI build and software graphics
+      - name: Test newer upstream Darling in a compatible disposable Linux container
+        timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p experiment-results
           set -o pipefail
-          bash scripts/apple/install-darling.sh "$RUNNER_TEMP/darling-install" gui nightly 2>&1 | tee experiment-results/install.log || {
-            scripts/ci-failure-tail.sh experiment-results/install.log
-            exit 1
-          }
-          sudo apt-get install -y llvm-18 xvfb dbus-x11 libgl1-mesa-dri mesa-vulkan-drivers
-      - name: Load official matching FlutterMacOS framework under Darling
-        timeout-minutes: 7
-        run: |
-          set -o pipefail
-          dbus-run-session -- xvfb-run -a bash scripts/apple/probe-flutter-engine.sh "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/flutter-probe.log || {
-            scripts/ci-failure-tail.sh experiment-results/flutter-probe.log
+          docker pull ubuntu:26.04
+          docker image inspect ubuntu:26.04 --format '{{json .RepoDigests}}' > experiment-results/container-image.txt
+          # Darling needs nested namespace/mount access. The privileged container
+          # is restricted to this disposable hosted runner, with read-only token.
+          docker run --rm --privileged \
+            -v "$GITHUB_WORKSPACE:/workspace" -v "$FLUTTER_ROOT:/flutter" \
+            -e GH_TOKEN -e FLUTTER_ROOT=/flutter -w /workspace ubuntu:26.04 \
+            bash scripts/apple/probe-flutter-container.sh 2>&1 | tee experiment-results/flutter-container.log || {
+            scripts/ci-failure-tail.sh experiment-results/flutter-container.log
             if test -f experiment-results/engine-load.log; then
               scripts/ci-failure-tail.sh experiment-results/engine-load.log
             fi
             exit 1
           }
+
       - name: Upload Flutter boundary evidence (no screenshots)
         if: always()
         uses: actions/upload-artifact@v4

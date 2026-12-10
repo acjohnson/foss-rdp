@@ -36,6 +36,8 @@ python3 "$(dirname "$0")/select-darling-packages.py" "$work/debs" "${roots[@]}" 
 mapfile -t packages < "$work/packages.txt"
 test "${#packages[@]}" -gt 0
 sudo apt-get update
-sudo apt-get install -y clang-18 lld-18 file "${packages[@]}"
+tools=(clang-18 lld-18 file)
+if [ "${DARLING_INSTALL_TOOLS:-1}" = 0 ]; then tools=(file); fi
+sudo apt-get install -y "${tools[@]}" "${packages[@]}"
 # Query dpkg rather than starting a guest process during package installation.
 dpkg-query -W darling-core darling-cli
