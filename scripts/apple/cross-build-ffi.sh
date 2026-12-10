@@ -14,15 +14,15 @@ test -f "$headers/stdlib.h"
 # Keep the real target triple throughout C/C++ and final Rust linking.
 cat > "$output/darwin-cc" <<EOF
 #!/bin/sh
-exec clang-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -isystem "$headers" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld "\$@"
+exec clang-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -isystem "$headers" "\$@"
 EOF
 cat > "$output/darwin-cxx" <<EOF
 #!/bin/sh
-exec clang++-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -isystem "$headers" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld -stdlib=libc++ -isystem /usr/lib/llvm-18/include/c++/v1 "\$@"
+exec clang++-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -isystem "$headers" -stdlib=libc++ -isystem /usr/lib/llvm-18/include/c++/v1 "\$@"
 EOF
 cat > "$output/darwin-link" <<EOF
 #!/bin/sh
-"$output/darwin-cc" -Wl,-platform_version,macos,10.15,10.15 "\$@" > "$output/linker.log" 2>&1
+"$output/darwin-cc" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld -Wl,-platform_version,macos,10.15,10.15 "\$@" > "$output/linker.log" 2>&1
 result=\$?
 cat "$output/linker.log"
 exit \$result
