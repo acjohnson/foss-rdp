@@ -23,6 +23,9 @@ mod wayland_input_probe;
 #[cfg(target_os = "windows")]
 pub mod windows;
 #[cfg(target_os = "linux")]
+#[allow(dead_code)]
+mod wlroots_keymap;
+#[cfg(target_os = "linux")]
 mod wlroots_protocols;
 
 // Android and iOS are client-only platforms: they contribute render and
