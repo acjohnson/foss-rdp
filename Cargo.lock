@@ -316,6 +316,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "wayland-client",
  "windows",
  "x11rb",
 ]

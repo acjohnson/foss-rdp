@@ -492,7 +492,12 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
         use ashpd::desktop::screencast::{
             CursorMode, Screencast, SelectSourcesOptions, SourceType,
         };
-        let portal = RemoteDesktop::new().await.map_err(input_failed)?;
+        // Only a definite absence of this interface is eligible for a
+        // future alternative backend. Denials and all later portal failures
+        // must remain errors, not authorization to bypass the portal.
+        let portal = RemoteDesktop::new()
+            .await
+            .map_err(remote_desktop_init_failed)?;
         let screencast = Screencast::new().await.map_err(input_failed)?;
         let session = portal
             .create_session(Default::default())
@@ -649,6 +654,17 @@ fn failed(error: impl std::fmt::Display) -> CaptureError {
     }
 }
 
+fn remote_desktop_init_failed(error: ashpd::Error) -> InputError {
+    match &error {
+        ashpd::Error::PortalNotFound(interface)
+            if interface.as_str() == "org.freedesktop.portal.RemoteDesktop" =>
+        {
+            InputError::RemoteDesktopUnavailable(error.to_string())
+        }
+        _ => input_failed(error),
+    }
+}
+
 fn input_failed(error: impl std::fmt::Display) -> InputError {
     let message = error.to_string();
     let lower = message.to_lowercase();
@@ -662,6 +678,33 @@ fn input_failed(error: impl std::fmt::Display) -> InputError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_missing_remote_desktop_interface_is_eligible_for_detection() {
+        let missing = ashpd::Error::PortalNotFound(
+            "org.freedesktop.portal.RemoteDesktop".try_into().unwrap(),
+        );
+        assert!(matches!(
+            remote_desktop_init_failed(missing),
+            InputError::RemoteDesktopUnavailable(_)
+        ));
+        let other =
+            ashpd::Error::PortalNotFound("org.freedesktop.portal.ScreenCast".try_into().unwrap());
+        assert!(matches!(
+            remote_desktop_init_failed(other),
+            InputError::Failed(_)
+        ));
+        assert!(matches!(
+            remote_desktop_init_failed(ashpd::Error::NoResponse),
+            InputError::Failed(_)
+        ));
+        assert!(matches!(
+            remote_desktop_init_failed(ashpd::Error::Response(
+                ashpd::desktop::ResponseError::Cancelled
+            )),
+            InputError::PermissionDenied(_)
+        ));
+    }
 
     /// End-to-end headless ScreenCast/PipeWire check. The wlroots portal can
     /// select its configured output without a chooser; other backends may

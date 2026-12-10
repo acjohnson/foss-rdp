@@ -59,10 +59,42 @@ pub fn create_capture(
 pub fn create_input_injector(backend: Option<&str>) -> Result<Box<dyn InputInjector>, InputError> {
     match selected_backend(backend) {
         "x11" => Ok(Box::new(X11Input::open()?)),
-        "wayland" => super::wayland::open_input(),
+        "wayland" => {
+            let result = super::wayland::open_input();
+            if backend.is_none() {
+                report_missing_portal_capabilities(result, super::wayland_input_probe::probe)
+            } else {
+                result
+            }
+        }
         other => Err(InputError::Failed(format!(
             "unknown linux input backend: {other}"
         ))),
+    }
+}
+
+// Probe only for a definite missing RemoteDesktop interface. In particular,
+// portal denial, timeout, and failures in any later phase must never trigger a
+// fallback or a prompt. Detection is read-only until the consent and virtual
+// input implementation are ready.
+fn report_missing_portal_capabilities(
+    portal: Result<Box<dyn InputInjector>, InputError>,
+    probe: impl FnOnce() -> Result<super::wayland_input_probe::ProbeResult, String>,
+) -> Result<Box<dyn InputInjector>, InputError> {
+    use super::wayland_input_probe::ProbeResult;
+    match portal {
+        Err(InputError::RemoteDesktopUnavailable(message)) => {
+            let detail = match probe() {
+                Ok(ProbeResult::Candidate) => "wlroots virtual input protocols detected, but direct input and local approval are not implemented yet".to_owned(),
+                Ok(ProbeResult::MissingProtocols) => "required wlroots virtual input protocols were not advertised".to_owned(),
+                Ok(ProbeResult::AmbiguousLayout) => "wlroots input probe requires exactly one seat and one output".to_owned(),
+                Err(error) => format!("could not inspect Wayland input capabilities: {error}"),
+            };
+            Err(InputError::RemoteDesktopUnavailable(format!(
+                "{message}; {detail}"
+            )))
+        }
+        other => other,
     }
 }
 
@@ -502,6 +534,30 @@ mod tests {
             create_input_injector(Some("bogus")),
             Err(InputError::Failed(_))
         ));
+    }
+
+    #[test]
+    fn only_missing_portal_is_probed_and_probe_never_grants_input() {
+        use super::super::wayland_input_probe::ProbeResult;
+
+        let candidate = report_missing_portal_capabilities(
+            Err(InputError::RemoteDesktopUnavailable("missing".into())),
+            || Ok(ProbeResult::Candidate),
+        );
+        assert!(matches!(
+            candidate,
+            Err(InputError::RemoteDesktopUnavailable(message))
+                if message.contains("detected") && message.contains("not implemented")
+        ));
+        for error in [
+            InputError::PermissionDenied("denied".into()),
+            InputError::Failed("timeout".into()),
+        ] {
+            let result = report_missing_portal_capabilities(Err(error), || {
+                panic!("portal denial or failure must not cause a probe")
+            });
+            assert!(result.is_err());
+        }
     }
 
     /// Requires an X display (run under `xvfb-run` in CI).

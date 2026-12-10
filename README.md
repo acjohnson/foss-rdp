@@ -123,7 +123,12 @@ picker is not necessarily a remote-control authorization prompt.
 A compatible RemoteDesktop portal frontend must support the running Wayland
 compositor and grant pointer and keyboard access. Choosing `x11` for input in
 an Xwayland session does not provide control of the whole Wayland desktop.
-There is currently no wlroots virtual-input fallback.
+When automatic input selection detects that RemoteDesktop is absent, the
+server also checks whether the compositor advertises the virtual-input
+protocols and reports what it finds. This is a read-only diagnostic: there is
+currently no wlroots virtual-input fallback or local approval dialog, and
+seeing the protocols does not mean control is enabled or authorized. Explicit
+`--input-backend wayland` keeps using the portal without this probe.
 
 Existing `FOSS_RDP_ADDR`, `FOSS_RDP_FPS`, `FOSS_RDP_BITRATE`,
 `FOSS_RDP_NAME`, and `RUST_LOG` environment variables remain supported. CLI

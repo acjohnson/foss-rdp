@@ -13,6 +13,8 @@ pub mod linux;
 pub mod macos;
 #[cfg(target_os = "linux")]
 mod wayland;
+#[cfg(target_os = "linux")]
+mod wayland_input_probe;
 #[cfg(target_os = "windows")]
 pub mod windows;
 

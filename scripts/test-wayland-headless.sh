@@ -124,6 +124,14 @@ if [[ "$TEST_STATUS" -eq 0 ]]; then
         >>"$TEST_LOG" 2>&1
     TEST_STATUS=$?
 fi
+if [[ "$TEST_STATUS" -eq 0 ]]; then
+    timeout --signal=TERM --kill-after=5s 60s env \
+        CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+        FOSS_RDP_RUN_WAYLAND_INPUT_PROBE_TESTS=1 cargo test -j3 -p foss-rdp-core \
+        probe_detects_headless_wlroots -- --ignored --nocapture \
+        >>"$TEST_LOG" 2>&1
+    TEST_STATUS=$?
+fi
 set -e
 if [[ "$TEST_STATUS" -ne 0 ]]; then
     echo "::error::Headless cargo test exited with status $TEST_STATUS"

@@ -39,4 +39,8 @@ pub enum InputError {
     /// Consent was denied (e.g. Wayland RemoteDesktop portal dialog).
     #[error("permission denied: {0}")]
     PermissionDenied(String),
+    /// The RemoteDesktop portal frontend is absent. This is distinct from
+    /// denied consent, a timeout, or a temporary D-Bus failure.
+    #[error("RemoteDesktop portal unavailable: {0}")]
+    RemoteDesktopUnavailable(String),
 }
