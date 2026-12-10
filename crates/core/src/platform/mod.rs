@@ -24,6 +24,8 @@ mod wayland_input_probe;
 pub mod windows;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
+mod wlroots_input;
+#[cfg(target_os = "linux")]
 mod wlroots_keymap;
 #[cfg(target_os = "linux")]
 mod wlroots_protocols;

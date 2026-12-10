@@ -42,6 +42,12 @@ pub trait InputInjector: Send {
     fn backend_name(&self) -> &'static str;
 
     fn inject(&mut self, event: &InputEvent) -> Result<(), InputError>;
+
+    /// Observe backend lifecycle changes while no input events are arriving.
+    /// A failure disables input for the current stream.
+    fn poll(&mut self) -> Result<(), InputError> {
+        Ok(())
+    }
 }
 
 /// Input injection failures.

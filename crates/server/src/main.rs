@@ -400,7 +400,12 @@ fn start_input_worker_with(
                         break;
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Err(err) = injector.poll() {
+                        warn!("input backend stopped; disabling input for this stream: {err}");
+                        break;
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }

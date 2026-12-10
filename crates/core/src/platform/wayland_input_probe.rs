@@ -113,7 +113,7 @@ impl Dispatch<ZxdgOutputV1, ()> for Registry {
     }
 }
 
-fn same_logical_monitor(
+pub(super) fn same_logical_monitor(
     monitor: &WaylandMonitor,
     position: Option<(i32, i32)>,
     size: Option<(i32, i32)>,
@@ -162,7 +162,7 @@ impl Registry {
     }
 }
 
-fn connect() -> Result<UnixStream, String> {
+pub(super) fn connect() -> Result<UnixStream, String> {
     // connect_to_env takes ownership of WAYLAND_SOCKET, which is process-wide
     // and may already be in use by other components. Never consume that fd.
     if std::env::var_os("WAYLAND_SOCKET").is_some() {
