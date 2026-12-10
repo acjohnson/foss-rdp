@@ -7,7 +7,7 @@ render, transport) happens in the Rust core (`crates/`), reached through
 
 ## First run
 
-This directory contains the hand-written app skeleton (Dart only). Generate
+This directory contains the hand-written client sources (Dart). Generate
 the per-platform shells once with the Flutter SDK:
 
 ```sh
@@ -56,3 +56,16 @@ specified in `crates/ffi/include/foss_rdp.h`.
 | `lib/main.dart`      | App entry, connection UI                   |
 | `pubspec.yaml`       | Dependencies (`ffi` for the Rust bridge)   |
 | `analysis_options.yaml` | Lint configuration (used by CI)         |
+
+## Application icons
+
+After generating platform shells, run `python3 ../scripts/apply-app-icons.py linux`
+from this directory (substitute windows, macos, android, or ios). CI does this
+before compilation. Linux uses the stable GTK application ID
+`io.github.acjohnson.foss_rdp_client`; the installed desktop filename and icon
+name match it. Release Linux bundles include `install-linux-launcher.py` and
+icons; see the root README for per-user installation. Artwork alone inside a
+binary does not register a Wayland taskbar identity.
+
+M4 is in progress; audio and damage-based capture are pending. The viewer uses
+RGBA buffers from Rust, not a zero-copy Flutter native texture implementation.

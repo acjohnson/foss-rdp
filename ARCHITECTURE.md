@@ -185,11 +185,9 @@ crates/core  (decode + render backends, input capture)
 
 - The Flutter app owns widgets, settings, pairing UI, and platform
   channels; every performance-critical byte goes through the Rust core.
-- **Rendering:** decoded frames reach Flutter through a native texture
-  (Flutter's texture registry / `Texture` widget) so pixels never bounce
-  through a Dart copy. The render backend in `crates/core` produces that
-  texture on each platform (wgpu or platform-native: Direct3D, Metal,
-  OpenGL ES).
+- **Rendering (current):** the FFI bridge returns decoded RGBA buffers to
+  Flutter. A zero-copy native-texture pipeline remains a future optimization;
+  it is not the current implementation.
 - **Mobile:** the same crates compile for Android (NDK) and iOS (Xcode);
   `crates/ffi` exposes the C ABI that Kotlin/Swift glue calls through
   `dart:ffi`.

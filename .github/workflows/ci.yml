@@ -119,7 +119,8 @@ jobs:
             echo "ASSET_NAME=foss-rdp-${version}-windows-x86_64" >> "$GITHUB_ENV"
           else
             cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
-            cp scripts/diagnose-wayland.py scripts/wayland-input-test.html pkg/
+            cp scripts/diagnose-wayland.py scripts/wayland-input-test.html scripts/install-linux-launcher.py pkg/
+            cp -R assets/icons pkg/icons
             echo "ASSET_NAME=foss-rdp-${version}-linux-x86_64" >> "$GITHUB_ENV"
             tar czf "foss-rdp-${version}-linux-x86_64.tar.gz" -C pkg .
           fi
@@ -209,6 +210,9 @@ jobs:
       - name: Generate Android shell
         working-directory: flutter
         run: flutter create --platforms=android .
+
+      - name: Apply android application icons
+        run: python3 scripts/apply-app-icons.py android
 
       - name: Use the installed NDK in the generated Android project
         shell: bash
@@ -301,6 +305,10 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: flutter
         run: flutter create --platforms=ios .
+
+      - name: Apply ios application icons
+        if: runner.os == 'macOS'
+        run: python3 scripts/apply-app-icons.py ios
 
       - name: Vendor native library
         if: runner.os == 'macOS'
@@ -421,6 +429,10 @@ jobs:
         working-directory: flutter
         run: flutter create --platforms=linux .
 
+      - name: Apply linux application icons
+        if: runner.os == 'Linux'
+        run: python3 scripts/apply-app-icons.py linux
+
       - name: Build Linux bundle
         if: runner.os == 'Linux'
         working-directory: flutter
@@ -446,6 +458,8 @@ jobs:
       - name: Package Linux bundle
         if: runner.os == 'Linux'
         run: |
+          cp scripts/install-linux-launcher.py flutter/build/linux/x64/release/bundle/
+          cp -R assets/icons flutter/build/linux/x64/release/bundle/icons
           tar czf foss-rdp-flutter-linux-x86_64.tar.gz -C flutter/build/linux/x64/release bundle
           tar tzf foss-rdp-flutter-linux-x86_64.tar.gz | grep -Fx 'bundle/lib/libfoss_rdp_ffi.so'
 
@@ -461,6 +475,10 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: flutter
         run: flutter create --platforms=windows .
+
+      - name: Apply windows application icons
+        if: runner.os == 'Windows'
+        run: python3 scripts/apply-app-icons.py windows
 
       - name: Build Windows bundle
         if: runner.os == 'Windows'
@@ -510,6 +528,10 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: flutter
         run: flutter create --platforms=macos .
+
+      - name: Apply macos application icons
+        if: runner.os == 'macOS'
+        run: python3 scripts/apply-app-icons.py macos
 
       - name: Build macOS bundle
         if: runner.os == 'macOS'

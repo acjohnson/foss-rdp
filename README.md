@@ -7,12 +7,21 @@ on LANs (Wi-Fi and wired Ethernet). A single server runs on **Windows** or
 **Linux**; lightweight clients connect from **Windows, Linux, macOS, Android,
 and iOS** — with a design that keeps the door open for more platforms later.
 
-**Status: Milestones 1–2.** The X11/Xlibre streaming pipeline is verified
-end to end at **30 fps, 1280×720** (release build). Linux now selects Wayland
-when `WAYLAND_DISPLAY` is set, using xdg-desktop-portal ScreenCast/RemoteDesktop
-and PipeWire; Windows has DXGI Desktop Duplication capture and `SendInput`.
-The Wayland integration test requires a running portal session and is ignored
-by default. Flutter UIs remain the next milestone.
+**Status: M4 underway — LAN stability and performance.** Flutter streaming
+clients are built for Linux, Windows, macOS, Android, and iOS. Right-click,
+scrolling, arrows, and Shift are user-verified in both Linux clients on
+Budgie 10.10 / Wayland / labwc. Other platform builds do not imply equivalent
+hands-on verification. The [M4 plan](M4.md) tracks repeatable baselines,
+latency/damage capture, and audio (not implemented yet).
+
+Wayland capture uses portals/PipeWire. Input prefers the RemoteDesktop portal;
+when that interface is definitely absent, eligible wlroots compositors can use
+virtual input after explicit local per-connection approval. Denial never triggers
+a permission bypass. X11/Xlibre and Windows use native capture/input backends.
+
+**Security:** connections are currently unauthenticated and unencrypted. Use only
+on trusted networks. The screen picker may begin sharing immediately after a
+selection; it is separate from remote-control approval.
 
 ## Goals
 
@@ -35,8 +44,8 @@ by default. Flutter UIs remain the next milestone.
 | Server    | Windows   | DXGI Desktop Duplication + SendInput | **implemented (M2)** |
 | Server    | Linux     | X11, Xlibre              | **working (M1)**  |
 | Server    | Linux     | Wayland (portals + PipeWire) | **implemented (M2)** |
-| Client    | Windows, Linux, macOS | —             | CLI working (M1), Flutter planned (M3) |
-| Client    | Android, iOS          | —             | planned (M3)      |
+| Client    | Windows, Linux, macOS | —             | CLI and Flutter implemented; CI builds |
+| Client    | Android, iOS          | —             | Flutter implemented; CI builds |
 
 ## Building
 
@@ -269,3 +278,32 @@ builds feed the release.
 ## License
 
 [MIT](LICENSE)
+
+## Desktop icons and Linux launchers
+
+![Client icon](assets/icons/foss-rdp-client-128.png)
+![Server icon](assets/icons/foss-rdp-server-128.png)
+
+Flutter builds carry custom platform launcher resources. On Linux, extract the
+whole bundle to a permanent location and register its launcher **as your normal
+user**, not with sudo:
+
+```sh
+cd /path/to/extracted/bundle
+python3 install-linux-launcher.py ./foss_rdp_client
+```
+
+This installs the desktop entry and icons under `$XDG_DATA_HOME` (normally
+`~/.local/share`). Launch “foss-rdp Client” from the application menu; re-pin an
+old shortcut if it still has a cached generic icon. Moving the bundle requires
+re-running the installer. Remove the `io.github.acjohnson.foss_rdp_client.desktop`
+entry and matching hicolor icons to unregister it.
+
+For the Rust server archive, `python3 install-linux-launcher.py
+./foss-rdp-server --role server` creates a terminal launcher. The running terminal
+normally retains its own taskbar icon. The CLI viewer has an embedded X11 window
+icon; native Wayland CLI app-ID matching remains follow-up work. These additions
+are available only in builds containing the icon changes, not older edge bundles.
+
+See [icon design and platform limits](assets/icons/README.md). Actual Flutter
+screenshots are still pending capture; the artwork above is not a UI screenshot.
