@@ -236,12 +236,19 @@ jobs:
           path: foss-rdp-flutter-android.apk
           if-no-files-found: error
 
-  flutter-ios:
-    name: Flutter (ios)
-    runs-on: macos-latest
-    # rustc's aarch64-apple-ios default floor is iOS 10.0, which the runner's
-    # Xcode 26 clang rejects as an invalid deployment version at link time.
+  # Build and smoke-test desktop bundles on PRs, too: Flutter itself does not
+  # validate that the Rust bridge is packaged and loadable. The macOS matrix
+  # entry also builds iOS and tests the native Rust workspace on the same host.
+  flutter-desktop:
+    name: Desktop and Apple builds (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # Xcode rejects Rust's older default deployment targets for both platforms.
     env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
     steps:
       - uses: actions/checkout@v4
@@ -252,15 +259,18 @@ jobs:
           cache: true
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          key: ios
+          key: flutter-desktop
+
+      # One macOS runner performs the workspace, iOS and desktop builds.
+      - name: Install iOS Rust target
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-ios
 
       - name: Build Rust static library
+        if: runner.os == 'macOS'
         shell: bash
         run: |
           code=0
@@ -271,10 +281,12 @@ jobs:
           fi
 
       - name: Generate iOS shell
+        if: runner.os == 'macOS'
         working-directory: flutter
         run: flutter create --platforms=ios .
 
       - name: Vendor native library
+        if: runner.os == 'macOS'
         shell: bash
         run: |
           # set +e: every command's output must reach the diagnostics file even
@@ -311,6 +323,7 @@ jobs:
           fi
 
       - name: Build iOS app
+        if: runner.os == 'macOS'
         working-directory: flutter
         shell: bash
         run: |
@@ -322,41 +335,18 @@ jobs:
           fi
 
       - name: Package iOS app
+        if: runner.os == 'macOS'
         run: |
           cd flutter/build/ios/iphoneos
           zip -qry "$GITHUB_WORKSPACE/foss-rdp-flutter-ios-unsigned.zip" Runner.app
 
       - name: Upload iOS app
+        if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: foss-rdp-flutter-ios
           path: foss-rdp-flutter-ios-unsigned.zip
           if-no-files-found: error
-
-  # Build and smoke-test desktop bundles on PRs, too: Flutter itself does not
-  # validate that the Rust bridge is packaged and loadable.
-  flutter-desktop:
-    name: Flutter (desktop ${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: flutter-desktop
 
       # Keep the full macOS Rust workspace coverage and release binaries, but
       # use this already-required macOS runner instead of queueing another one.
@@ -548,7 +538,7 @@ jobs:
   publish:
     name: Publish edge release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rust, flutter, flutter-android, flutter-ios, flutter-desktop]
+    needs: [rust, flutter, flutter-android, flutter-desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
