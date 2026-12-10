@@ -507,6 +507,24 @@ impl WlrootsInput {
     }
 }
 
+// A client can report a different logical keysym on key-up if modifiers
+// changed while the physical key was held. Release by the original evdev
+// code in that case, rather than leaving the remote key stuck.
+fn take_held_key(
+    held: &mut BTreeMap<u32, u32>,
+    keymap: &CompiledKeymap,
+    keysym: u32,
+) -> Option<u32> {
+    if let Some(code) = held.remove(&keysym) {
+        return Some(code);
+    }
+    let code = keymap.keycode(keysym)?;
+    let original = held
+        .iter()
+        .find_map(|(&symbol, &held_code)| (held_code == code).then_some(symbol))?;
+    held.remove(&original)
+}
+
 impl InputInjector for WlrootsInput {
     fn backend_name(&self) -> &'static str {
         "wayland-wlroots-virtual-input"
@@ -580,7 +598,7 @@ impl InputInjector for WlrootsInput {
                     self.locked ^= self.keymap.lock_mask(keysym);
                     Some(code)
                 } else {
-                    self.held_keys.remove(&keysym)
+                    take_held_key(&mut self.held_keys, &self.keymap, keysym)
                 };
                 self.keyboard.modifiers(
                     self.keymap.depressed_modifiers(modifiers),
@@ -698,6 +716,16 @@ mod tests {
     }
 
     #[test]
+    fn release_matches_original_physical_key_after_modifiers_change() {
+        let keymap =
+            CompiledKeymap::compile(&super::super::wlroots_keymap::tests::us_keymap()).unwrap();
+        let mut held = BTreeMap::from([(0x41, 30)]); // Shift+A was pressed
+        assert_eq!(take_held_key(&mut held, &keymap, 0x61), Some(30)); // release is now a
+        assert!(held.is_empty());
+        assert_eq!(take_held_key(&mut held, &keymap, 0x61), None);
+    }
+
+    #[test]
     #[ignore = "requires isolated headless sway and a focused Wayland event viewer"]
     fn wlroots_injects_events_in_headless_sway() {
         if std::env::var_os("FOSS_RDP_RUN_WLROOTS_INPUT_TESTS").is_none() {
@@ -734,6 +762,26 @@ mod tests {
             InputEvent::Key {
                 keysym: 0x61,
                 pressed: true,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0x61,
+                pressed: false,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xffe1,
+                pressed: true,
+                modifiers: crate::input::modifiers::SHIFT,
+            },
+            InputEvent::Key {
+                keysym: 0x41,
+                pressed: true,
+                modifiers: crate::input::modifiers::SHIFT,
+            },
+            InputEvent::Key {
+                keysym: 0xffe1,
+                pressed: false,
                 modifiers: 0,
             },
             InputEvent::Key {

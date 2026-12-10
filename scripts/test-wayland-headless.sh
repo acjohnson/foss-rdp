@@ -181,10 +181,21 @@ if [[ "$TEST_STATUS" -eq 0 ]]; then
             'axis: 0 \(vertical\)' \
             'key: 38; state: 1 \(pressed\)' \
             'key: 38; state: 0 \(released\)' \
+            'key: 50; state: 1 \(pressed\)' \
+            'key: 50; state: 0 \(released\)' \
             'key: 56; state: 1 \(pressed\)' \
             'key: 56; state: 0 \(released\)'; do
             if ! grep -Eq "$expected" "$WEV_LOG"; then
                 echo "Missing wev event: $expected" >>"$TEST_LOG"
+                TEST_STATUS=1
+            fi
+        done
+        # One unshifted A and one Shift+A, including release after Shift is
+        # lifted: both physical key presses and both releases must arrive.
+        for state in '1 \(pressed\)' '0 \(released\)'; do
+            count=$(grep -Ec "key: 38; state: $state" "$WEV_LOG")
+            if [[ "$count" -lt 2 ]]; then
+                echo "Expected two A events for state $state; saw $count" >>"$TEST_LOG"
                 TEST_STATUS=1
             fi
         done
