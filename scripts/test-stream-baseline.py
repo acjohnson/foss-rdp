@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Run under xvfb-run: real X11 capture/encode/TCP baseline, no remote input."""
+
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import subprocess
+import threading
+import time
+
+spec = importlib.util.spec_from_file_location("measure_stream", Path(__file__).with_name("measure-stream.py"))
+benchmark = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(benchmark)
+
+
+def run(server_binary, output, duration, connections):
+    output.mkdir(parents=True, exist_ok=True)
+    environment = os.environ.copy()
+    environment["NO_COLOR"] = "1"
+    with (output / "server.log").open("w", encoding="utf-8") as log:
+        server = subprocess.Popen([
+            str(server_binary.resolve()), "--host", "127.0.0.1", "--port", "0",
+            "--capture-backend", "x11", "--no-input", "--fps", "30",
+        ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=environment)
+        ready = queue.Queue()
+        def read_log():
+            for line in server.stdout:
+                log.write(line)
+                log.flush()
+                match = re.search(r"listening on 127\.0\.0\.1:(\d+)", line)
+                if match:
+                    ready.put(int(match.group(1)))
+        reader = threading.Thread(target=read_log, daemon=True)
+        reader.start()
+        stop_animation = threading.Event()
+        animator = None
+        animation_errors = queue.Queue()
+        try:
+            port = ready.get(timeout=15)
+            results = []
+            for _ in range(connections):
+                results.append(benchmark.measure_connection("127.0.0.1", port, 0, duration, 0.5, 15))
+            def animate():
+                colors = ["#112233", "#774422", "#226644", "#663366"]
+                index = 0
+                try:
+                    while not stop_animation.is_set():
+                        subprocess.run(["xsetroot", "-solid", colors[index % len(colors)]], check=True, timeout=5)
+                        index += 1
+                        stop_animation.wait(0.2)
+                except Exception as error:
+                    animation_errors.put(error)
+            animator = threading.Thread(target=animate, daemon=True)
+            animator.start()
+            changing = benchmark.measure_connection("127.0.0.1", port, 0, duration, 0.5, 15)
+            stop_animation.set()
+            animator.join(7)
+            if not animation_errors.empty():
+                raise RuntimeError("changing-desktop workload failed") from animation_errors.get()
+            for result in results + [changing]:
+                if result["video_frames"] < 2 or result["ping_samples"] < 1:
+                    raise RuntimeError("baseline did not receive video and ping replies")
+            report = {
+                "schema_version": 1,
+                "environment": "GitHub Linux runner / Xvfb / loopback / receiver without decoding",
+                "static_desktop_connections": results,
+                "changing_desktop": changing,
+                "notes": [
+                    "Consecutive connections exercise graceful stream stop and fresh connection startup.",
+                    "No hardware-independent FPS or RTT gate: shared runners are noisy.",
+                    "This does not measure rendering, input-to-photon latency, physical LAN, CPU, or audio.",
+                ],
+            }
+            (output / "baseline.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps(report, indent=2))
+        finally:
+            stop_animation.set()
+            if animator is not None:
+                animator.join(7)
+            server.terminate()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=5)
+            reader.join(5)
+            server.stdout.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--server", type=Path, default=Path("target/release/foss-rdp-server"))
+    parser.add_argument("--output", type=Path, default=Path("baseline-results"))
+    parser.add_argument("--duration", type=benchmark.positive_float, default=5)
+    parser.add_argument("--connections", type=benchmark.positive_int, default=3)
+    args = parser.parse_args()
+    run(args.server, args.output, args.duration, args.connections)

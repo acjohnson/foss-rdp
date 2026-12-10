@@ -41,7 +41,7 @@ jobs:
           (
             set -e
             sudo apt-get update
-            sudo apt-get install -y xvfb xwayland libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev \
+            sudo apt-get install -y xvfb x11-xserver-utils xwayland libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev \
               sway labwc xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
               pipewire wireplumber dbus-x11 wayland-utils wev
           ) 2>&1 | tee /tmp/linux-apt.log || {
@@ -66,6 +66,23 @@ jobs:
       - name: Test (Linux — X11/XTEST/SHM tests under Xvfb)
         if: runner.os == 'Linux'
         run: xvfb-run -a python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json -- --include-ignored
+
+      - name: Build release server for M4 baseline
+        if: runner.os == 'Linux'
+        run: python3 scripts/cargo-diagnostics.py cargo build --release -p foss-rdp-server --message-format=json
+
+      - name: M4 stream baseline (X11 capture, encode, TCP, reconnect)
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/test-stream-baseline.py
+
+      - name: Upload M4 stream baseline
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: m4-stream-baseline
+          path: baseline-results/
+          if-no-files-found: warn
 
       - name: Test Wayland ScreenCast (headless sway + PipeWire)
         if: runner.os == 'Linux'
@@ -558,7 +575,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f edge "$GITHUB_SHA"
           git push origin refs/tags/edge --force
-          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' | sort)
+          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' | sort)
           short_sha="${GITHUB_SHA:0:7}"
           notes="Automated build of \`${short_sha}\` merged to main (run ${GITHUB_RUN_ID})."
           notes+=$'\n\n'
