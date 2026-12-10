@@ -311,8 +311,12 @@ screenshots are on hold; the artwork above is not a UI screenshot.
 ## Apple-on-Linux build experiment
 
 We are investigating a Linux-only replacement for scarce hosted Mac runners.
-Darling now runs an SDK-free Mach-O probe **and the actual cross-built Rust FFI
-dylib's minimal ABI checks** in Linux CI. Flutter GUI/Metal, ARM64, and iOS remain
-unverified by this approach, so the production Apple release gate has not yet
-been removed. See [results, reproduction, and remaining gates](docs/apple-builds.md).
+Darling now runs the actual cross-built x86_64 Rust FFI dylib through ping,
+streaming, H.264 decoding, pixel validation, and reconnect checks in Linux CI.
+ARM64 macOS and iOS-device static-library object builds also pass. However,
+**the actual Flutter macOS engine currently fails to load** due to a missing
+Darling Metal symbol (`_MTLCommandBufferEncoderInfoErrorKey`) even with a newer
+coherent runtime. Flutter GUI, complete ARM64
+apps, and iOS packaging/runtime are not established, so production Mac jobs
+remain. See [evidence, reproduction, and remaining gates](docs/apple-builds.md).
 Flutter screenshots are on hold while this experiment is prioritized.
