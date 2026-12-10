@@ -22,6 +22,8 @@ mod wayland_consent;
 mod wayland_input_probe;
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(target_os = "linux")]
+mod wlroots_protocols;
 
 // Android and iOS are client-only platforms: they contribute render and
 // input-*capture* backends (added together with the mobile clients), never
