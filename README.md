@@ -107,6 +107,24 @@ screen and ignores the display index; it may ask for local consent. X11 uses
 the index as a screen number, while Windows uses a DXGI output index. Capture
 and input backends can be selected independently.
 
+#### Wayland control troubleshooting
+
+Screen sharing and remote control use separate portal interfaces. A working
+video stream does **not** imply that the RemoteDesktop portal is available:
+`xdg-desktop-portal-wlr`, for example, provides ScreenCast but not
+RemoteDesktop. If the server logs `input backend unavailable` and reports a
+missing RemoteDesktop frontend, input is unavailable even though video can
+continue. The server tries input initialization on the first input event and,
+if it fails, disables input for that connection; after fixing the portal or
+permissions, disconnect and reconnect to retry. The current clients do not
+show this failure in their UI, so check the server logs. The screen-sharing
+picker is not necessarily a remote-control authorization prompt.
+
+A compatible RemoteDesktop portal frontend must support the running Wayland
+compositor and grant pointer and keyboard access. Choosing `x11` for input in
+an Xwayland session does not provide control of the whole Wayland desktop.
+There is currently no wlroots virtual-input fallback.
+
 Existing `FOSS_RDP_ADDR`, `FOSS_RDP_FPS`, `FOSS_RDP_BITRATE`,
 `FOSS_RDP_NAME`, and `RUST_LOG` environment variables remain supported. CLI
 arguments override them; `--host` and `--port` each override their respective

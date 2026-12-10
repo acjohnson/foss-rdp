@@ -298,16 +298,21 @@ fn start_input_worker_with(
 ) -> InputJob {
     let (sender, mut receiver) = mpsc::channel::<InputEvent>(64);
     let handle = tokio::task::spawn_blocking(move || {
-        let mut injector = None;
+        // Initialize only after the first input, and at most once per client
+        // connection. A missing portal or rejected consent is not fixed by
+        // trying again for every mouse movement; doing so floods logs and may
+        // repeatedly prompt the local user. A new connection can retry.
+        let mut injector: Option<Box<dyn InputInjector>> = None;
+        let mut attempted = false;
         while let Some(event) = receiver.blocking_recv() {
-            if injector.is_none() {
-                injector = match create() {
-                    Ok(inj) => Some(inj),
-                    Err(err) => {
-                        warn!("input backend unavailable: {err}");
-                        None
-                    }
-                };
+            if !attempted {
+                attempted = true;
+                match create() {
+                    Ok(inj) => injector = Some(inj),
+                    Err(err) => warn!(
+                        "input backend unavailable: {err}; remote input is disabled for this connection, but video can continue. Fix the input backend or permissions and reconnect to retry"
+                    ),
+                }
             }
             if let Some(inj) = injector.as_mut() {
                 if let Err(err) = inj.inject(&event) {
@@ -472,6 +477,41 @@ mod tests {
         drop(worker.sender);
         worker.handle.await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn input_creation_failure_is_attempted_once_per_connection() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        for expected_attempts in 1..=2 {
+            let worker_attempts = Arc::clone(&attempts);
+            let worker = start_input_worker_with(move || {
+                worker_attempts.fetch_add(1, Ordering::SeqCst);
+                Err(InputError::Failed("portal unavailable".into()))
+            });
+            for _ in 0..100 {
+                worker
+                    .sender
+                    .send(InputEvent::PointerMove { x: 0.5, y: 0.5 })
+                    .await
+                    .unwrap();
+            }
+            drop(worker.sender);
+            worker.handle.await.unwrap();
+            assert_eq!(attempts.load(Ordering::SeqCst), expected_attempts);
+        }
+    }
+
+    #[tokio::test]
+    async fn input_creation_is_lazy_without_events() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let worker_attempts = Arc::clone(&attempts);
+        let worker = start_input_worker_with(move || {
+            worker_attempts.fetch_add(1, Ordering::SeqCst);
+            Err(InputError::Failed("unexpected creation".into()))
+        });
+        drop(worker.sender);
+        worker.handle.await.unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 0);
     }
 
     // Run under Xvfb and, separately, headless sway/portal in CI. Unlike a
