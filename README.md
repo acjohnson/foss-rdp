@@ -111,7 +111,10 @@ trusted network, or bind to loopback and use a secure tunnel.
 macOS server backends are not implemented. Wayland's portal chooses the
 screen and ignores the display index; it may ask for local consent. X11 uses
 the index as a screen number, while Windows uses a DXGI output index. Capture
-and input backends can be selected independently.
+and input backends can be selected independently. Some portal configurations
+show only a crosshair or screen chooser, without an explanatory sharing dialog:
+selecting an output may start sharing immediately. The separate local control
+approval is not a screen-sharing warning.
 
 #### Wayland control troubleshooting
 

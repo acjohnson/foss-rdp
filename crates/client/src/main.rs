@@ -262,10 +262,11 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     // its X11 and other desktop backends report wheel ticks with the opposite
     // sign. Use the actual window handle, not WAYLAND_DISPLAY, because minifb
     // can fall back to X11 even in a Wayland session.
-    let wayland_scroll = matches!(
-        window.window_handle().map(|h| h.as_raw()),
-        Ok(RawWindowHandle::Wayland(_))
-    );
+    let scroll_backend = match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Wayland(_)) => ScrollBackend::Wayland,
+        Ok(RawWindowHandle::Win32(_)) => ScrollBackend::Windows,
+        _ => ScrollBackend::Ticks,
+    };
 
     let mut buf = vec![0u32; w * h];
     let mut latest: Option<Frame> = None;
@@ -315,7 +316,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             }
 
             if let Some((x, y)) = window.get_scroll_wheel() {
-                let (dx, dy) = normalize_scroll(x, y, wayland_scroll);
+                let (dx, dy) = normalize_scroll(x, y, scroll_backend);
                 if dx != 0.0 || dy != 0.0 {
                     input_tx.blocking_send(InputEvent::Wheel { dx, dy }).ok();
                 }
@@ -360,11 +361,19 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
 // Positive values mean scrolling right/down; one conventional wheel step is
 // approximately 10 Wayland surface units. This is an approximation for
 // minifb's non-Wayland backends, which report wheel ticks rather than pixels.
-fn normalize_scroll(x: f32, y: f32, wayland: bool) -> (f32, f32) {
-    if wayland {
-        (x, y)
-    } else {
-        (-x * 10.0, -y * 10.0)
+#[derive(Clone, Copy)]
+enum ScrollBackend {
+    Wayland,
+    Windows,
+    Ticks,
+}
+
+fn normalize_scroll(x: f32, y: f32, backend: ScrollBackend) -> (f32, f32) {
+    match backend {
+        ScrollBackend::Wayland => (x, y),
+        // minifb scales Windows' 120-unit wheel detent by 0.1, to 12.
+        ScrollBackend::Windows => (-x * (10.0 / 12.0), -y * (10.0 / 12.0)),
+        ScrollBackend::Ticks => (-x * 10.0, -y * 10.0),
     }
 }
 
@@ -406,8 +415,16 @@ mod tests {
 
     #[test]
     fn scroll_is_normalized_for_wayland_and_tick_backends() {
-        assert_eq!(normalize_scroll(2.0, -15.0, true), (2.0, -15.0));
-        assert_eq!(normalize_scroll(-1.0, 1.0, false), (10.0, -10.0));
+        assert_eq!(
+            normalize_scroll(2.0, -15.0, ScrollBackend::Wayland),
+            (2.0, -15.0)
+        );
+        assert_eq!(
+            normalize_scroll(-1.0, 1.0, ScrollBackend::Ticks),
+            (10.0, -10.0)
+        );
+        let (_, dy) = normalize_scroll(0.0, 12.0, ScrollBackend::Windows);
+        assert!((dy + 10.0).abs() < 0.001);
     }
 
     #[test]
