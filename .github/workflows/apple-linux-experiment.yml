@@ -106,10 +106,117 @@ jobs:
             exit 1
           }
 
+      - name: Build real Linux server and control library
+        run: |
+          sudo apt-get install -y xvfb x11-xserver-utils libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev
+          cargo build --locked --release -p foss-rdp-server -p foss-rdp-ffi
+          cc -Wall -Wextra -Werror -I crates/ffi/include scripts/apple/stream-probe.c -ldl -o experiment-results/stream-probe-native
+
+      - name: Native Linux streaming control
+        timeout-minutes: 4
+        run: xvfb-run -a -s '-screen 0 640x480x24 -noreset' python3 scripts/apple/test-darwin-stream.py --native --output experiment-results/native-control
+
+      - name: Real network, H.264 decode, and reconnect through Darwin dylib
+        timeout-minutes: 4
+        run: |
+          set -o pipefail
+          xvfb-run -a -s '-screen 0 640x480x24 -noreset' python3 scripts/apple/test-darwin-stream.py 2>&1 | tee experiment-results/stream.log || {
+            scripts/ci-failure-tail.sh experiment-results/stream.log
+            scripts/ci-failure-tail.sh experiment-results/stream-runtime.log
+            exit 1
+          }
+
       - name: Upload project cross-build evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: apple-linux-project-dylib
           path: experiment-results/
+          if-no-files-found: error
+
+  arm-objects:
+    name: ARM64 static objects (${{ matrix.target }}, not app validation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, aarch64-apple-ios]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: darling-arm-${{ matrix.target }}
+      - name: Install cross-compile tools and open Darwin headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 libc++-18-dev
+          python3 -m venv "$RUNNER_TEMP/zig-headers"
+          "$RUNNER_TEMP/zig-headers/bin/pip" install --require-hashes -r scripts/apple/requirements.txt
+      - name: Build actual ARM64 static library and audit object platform
+        env:
+          ZIG_PYTHON: ${{ runner.temp }}/zig-headers/bin/python
+          APPLE_TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p experiment-results
+          set -o pipefail
+          bash scripts/apple/cross-build-arm.sh "$APPLE_TARGET" "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/arm-build.log || {
+            scripts/ci-failure-tail.sh experiment-results/arm-build.log
+            exit 1
+          }
+      - name: Upload ARM64 evidence (not a release archive)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-linux-${{ matrix.target }}-objects
+          path: |
+            experiment-results/*.json
+            experiment-results/*.log
+          if-no-files-found: error
+
+  flutter-engine:
+    name: Actual Flutter macOS engine loader boundary (not GUI validation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Install pinned Darling GUI components and software graphics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p experiment-results
+          set -o pipefail
+          bash scripts/apple/install-darling.sh "$RUNNER_TEMP/darling-install" gui 2>&1 | tee experiment-results/install.log || {
+            scripts/ci-failure-tail.sh experiment-results/install.log
+            exit 1
+          }
+          sudo apt-get install -y llvm-18 xvfb dbus-x11 libgl1-mesa-dri mesa-vulkan-drivers
+      - name: Load official matching FlutterMacOS framework under Darling
+        timeout-minutes: 7
+        run: |
+          set -o pipefail
+          dbus-run-session -- xvfb-run -a bash scripts/apple/probe-flutter-engine.sh "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/flutter-probe.log || {
+            scripts/ci-failure-tail.sh experiment-results/flutter-probe.log
+            if test -f experiment-results/engine-load.log; then
+              scripts/ci-failure-tail.sh experiment-results/engine-load.log
+            fi
+            exit 1
+          }
+      - name: Upload Flutter boundary evidence (no screenshots)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-linux-flutter-engine-boundary
+          path: |
+            experiment-results/*.json
+            experiment-results/*.txt
+            experiment-results/*.log
+            experiment-results/*.sha256
           if-no-files-found: error

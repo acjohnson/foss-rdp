@@ -2,6 +2,12 @@
 # Experimental runtime only. Run on a disposable Ubuntu 24.04 x86_64 runner.
 set -euo pipefail
 work="${1:?usage: install-darling.sh WORK_DIRECTORY}"
+mode="${2:-cli}"
+case "$mode" in
+  cli) roots=(darling-cli) ;;
+  gui) roots=(darling-cli darling-gui) ;;
+  *) echo 'mode must be cli or gui' >&2; exit 2 ;;
+esac
 mkdir -p "$work"
 work="$(cd "$work" && pwd)"
 gh release download v0.1.20260608 --repo darlinghq/darling \
@@ -11,7 +17,7 @@ printf '%s  %s\n' 27469ef3932da2e91dd7fb34b70e3628a3e54b7af9fb5480051f44af35eca1
 mkdir -p "$work/debs"
 unzip -q -o "$work/debs_20260608.zip" -d "$work/debs"
 # Install only the CLI dependency closure, not conflicting GUI/devenv metapackages.
-python3 "$(dirname "$0")/select-darling-packages.py" "$work/debs" > "$work/packages.txt"
+python3 "$(dirname "$0")/select-darling-packages.py" "$work/debs" "${roots[@]}" > "$work/packages.txt"
 mapfile -t packages < "$work/packages.txt"
 test "${#packages[@]}" -gt 0
 sudo apt-get update

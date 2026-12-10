@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 
-def select(directory):
+def select(directory, roots=('darling-cli',)):
     packages = {}
     for path in sorted(Path(directory).rglob('*.deb')):
         name = subprocess.check_output(['dpkg-deb', '-f', str(path), 'Package'], text=True).strip()
@@ -14,10 +14,10 @@ def select(directory):
             raise RuntimeError(f'duplicate package {name}')
         deps = subprocess.check_output(['dpkg-deb', '-f', str(path), 'Depends'], text=True)
         packages[name] = (path.resolve(), deps)
-    if 'darling-cli' not in packages:
-        raise RuntimeError('archive contains no darling-cli package')
+    if not roots or any(root not in packages for root in roots):
+        raise RuntimeError('archive is missing a requested root package')
     selected = set()
-    pending = ['darling-cli']
+    pending = list(roots)
     while pending:
         name = pending.pop()
         if name in selected:
@@ -32,4 +32,4 @@ def select(directory):
 
 
 if __name__ == '__main__':
-    print('\n'.join(select(sys.argv[1])))
+    print('\n'.join(select(sys.argv[1], tuple(sys.argv[2:]) or ('darling-cli',))))

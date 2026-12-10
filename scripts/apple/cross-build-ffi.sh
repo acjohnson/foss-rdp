@@ -41,3 +41,8 @@ library="$(pwd)/target/x86_64-apple-darwin/release/libfoss_rdp_ffi.dylib"
 file "$library" | tee "$output/dylib-file.txt"
 grep -q 'Mach-O 64-bit x86_64 dynamically linked shared library' "$output/dylib-file.txt"
 bash scripts/apple/probe-darling.sh "$output" "$library"
+
+# Compile the stream harness against the public header using the same Darwin C
+# target. It dynamically loads the real project dylib, rather than linking ELF.
+"$output/darwin-cc" -Wall -Wextra -Werror -I crates/ffi/include -c scripts/apple/stream-probe.c -o "$output/stream-probe.o"
+"$output/darwin-link" "$output/stream-probe.o" -o "$output/stream-probe"

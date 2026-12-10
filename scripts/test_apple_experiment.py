@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+import struct
 import unittest
 from unittest.mock import patch
 
@@ -40,6 +41,36 @@ class PackageSelectionTests(unittest.TestCase):
             with patch.object(packages.subprocess, 'check_output', return_value='darling-cli'):
                 with self.assertRaises(RuntimeError):
                     packages.select(directory)
+
+
+spec = importlib.util.spec_from_file_location(
+    'static_audit', Path(__file__).parent / 'apple/audit-staticlib.py')
+static_audit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(static_audit)
+
+
+class ArchiveAuditTests(unittest.TestCase):
+    def archive(self, platform=2, cpu=0x100000c):
+        obj = struct.pack('<8I', 0xfeedfacf, cpu, 0, 1, 1, 24, 0, 0)
+        obj += struct.pack('<6I', 0x32, 24, platform, 0, 0, 0)
+        header = b'example.o/      ' + b'0           ' + b'0     ' + b'0     ' + b'100644  '
+        header += str(len(obj)).encode().ljust(10) + b'`\n'
+        return b'!<arch>\n' + header + obj
+
+    def test_accepts_arm64_ios_objects(self):
+        result = static_audit.audit(self.archive(), 2)
+        self.assertEqual(result['arm64_macho_objects'], 1)
+        self.assertEqual(result['platforms'], [2])
+
+    def test_rejects_wrong_architecture_or_platform(self):
+        for data in (self.archive(cpu=0x1000007), self.archive(platform=1), b'!<arch>\n'):
+            with self.assertRaises(ValueError):
+                static_audit.audit(data, 2)
+
+    def test_rejects_truncated_archive(self):
+        for size in (1, 9, 60, len(self.archive()) - 1):
+            with self.assertRaises(ValueError):
+                static_audit.audit(self.archive()[:size], 2)
 
 
 if __name__ == '__main__':
