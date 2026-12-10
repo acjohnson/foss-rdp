@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use foss_rdp_core::capture::Capture;
+use foss_rdp_core::capture::{Capture, WaylandMonitor};
 use foss_rdp_core::codec::{OpenH264Encoder, VideoEncoder};
-use foss_rdp_core::input::{InputError, InputInjector};
+use foss_rdp_core::input::{InputConnection, InputError, InputInjector};
 use foss_rdp_core::platform;
 use foss_rdp_protocol::{ClientMessage, InputEvent, ServerMessage, PROTOCOL_VERSION};
 use foss_rdp_transport::{FramedConnection, TransportError};
@@ -71,6 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Handle one client connection: handshake, then the session loop.
 async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<(), TransportError> {
+    let peer = stream.peer_addr()?;
     let (mut reader, mut writer) = FramedConnection::from_stream(stream).split();
 
     // All outgoing messages funnel through one channel so the session loop
@@ -186,7 +187,11 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
                     let worker = input.get_or_insert_with(|| {
                         start_input_worker(
                             config.input_backend.clone(),
-                            Arc::clone(&stream.input_cancel),
+                            InputConnection {
+                                peer,
+                                cancelled: Arc::clone(&stream.input_cancel),
+                                monitor: stream.monitor.clone(),
+                            },
                         )
                     });
                     // The first event only starts initialization. Do not queue
@@ -233,6 +238,7 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
 struct StreamJob {
     stop: Arc<AtomicBool>,
     input_cancel: Arc<AtomicBool>,
+    monitor: Option<WaylandMonitor>,
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -294,7 +300,7 @@ async fn start_stream(
         match setup() {
             Ok((capture, encoder)) => {
                 // If the session disappeared during setup, drop capture here.
-                if ready_tx.send(Ok(())).is_ok() {
+                if ready_tx.send(Ok(capture.wayland_monitor())).is_ok() {
                     stream_loop(capture, encoder, fps, stop_task, tx);
                 }
             }
@@ -304,9 +310,10 @@ async fn start_stream(
         }
     });
     match ready_rx.await {
-        Ok(Ok(())) => Ok(StreamJob {
+        Ok(Ok(monitor)) => Ok(StreamJob {
             stop,
             input_cancel,
+            monitor,
             handle,
         }),
         Ok(Err(err)) => {
@@ -337,9 +344,9 @@ impl Drop for InputJob {
     }
 }
 
-fn start_input_worker(backend: Option<String>, cancel: Arc<AtomicBool>) -> InputJob {
-    start_input_worker_with(cancel, move |_| {
-        platform::create_input_injector(backend.as_deref())
+fn start_input_worker(backend: Option<String>, connection: InputConnection) -> InputJob {
+    start_input_worker_with(Arc::clone(&connection.cancelled), move |_| {
+        platform::create_input_injector_for_connection(backend.as_deref(), connection)
     })
 }
 

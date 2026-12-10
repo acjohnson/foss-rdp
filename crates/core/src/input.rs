@@ -3,8 +3,24 @@
 //! Turns [`InputEvent`]s received from a client into real pointer/keyboard
 //! activity on the server's session.
 
+use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
 use foss_rdp_protocol::InputEvent;
 use thiserror::Error;
+
+use crate::capture::WaylandMonitor;
+
+/// Identity and cancellation information for one live streaming connection.
+/// A future direct input backend must not use this as authentication: the
+/// server currently accepts unauthenticated, unencrypted connections.
+#[derive(Clone)]
+pub struct InputConnection {
+    pub peer: SocketAddr,
+    pub cancelled: Arc<AtomicBool>,
+    pub monitor: Option<WaylandMonitor>,
+}
 
 /// Modifier bitfield used by [`InputEvent::Key`].
 pub mod modifiers {

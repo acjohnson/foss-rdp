@@ -28,7 +28,19 @@ pub mod windows;
 // server capture/injector backends.
 
 use crate::capture::{Capture, CaptureError};
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+use crate::input::InputConnection;
 use crate::input::{InputError, InputInjector};
+
+/// Create an input backend for a live stream. Connection context is reserved
+/// for the direct Wayland backend; existing platform selection is unchanged.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+pub fn create_input_injector_for_connection(
+    backend: Option<&str>,
+    _connection: InputConnection,
+) -> Result<Box<dyn InputInjector>, InputError> {
+    create_input_injector(backend)
+}
 
 /// Names of the capture backends available on this platform, best first.
 #[cfg(target_os = "linux")]
