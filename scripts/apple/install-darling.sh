@@ -15,5 +15,5 @@ python3 "$(dirname "$0")/select-darling-packages.py" "$work/debs" > "$work/packa
 mapfile -t packages < "$work/packages.txt"
 test "${#packages[@]}" -gt 0
 sudo apt-get update
-sudo apt-get install -y clang lld file "${packages[@]}"
+sudo apt-get install -y clang-18 lld-18 file "${packages[@]}"
 darling --version || true
