@@ -683,6 +683,17 @@ mod tests {
         _file: File,
     }
 
+    impl TestKeyboard {
+        fn activate(&self) {
+            // Sway can select a different seat keyboard after a virtual device
+            // is destroyed. Reactivate this test fixture before reopening.
+            self.keyboard.key(1, 30, 1);
+            self.keyboard.key(2, 30, 0);
+            self.connection.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+
     impl Drop for TestKeyboard {
         fn drop(&mut self) {
             self.keyboard.destroy();
@@ -732,7 +743,7 @@ mod tests {
             eprintln!("skipping: isolated wlroots input test is not enabled");
             return;
         }
-        let _physical_keyboard = test_keyboard();
+        let physical_keyboard = test_keyboard();
         // A mismatched capture must not even offer local control approval.
         let mut wrong_monitor = context();
         wrong_monitor.monitor.as_mut().unwrap().size = Some((999, 720));
@@ -833,6 +844,7 @@ mod tests {
 
         // Also stop an already-approved injector as soon as an output changes,
         // even if the client has stopped sending input events.
+        physical_keyboard.activate();
         let mut watched = open_with_approval(context(), |_| Ok(ControlApproval::Approved))
             .expect("reopen virtual input");
         sway_command("output * pos 100 0");

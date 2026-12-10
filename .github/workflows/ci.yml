@@ -90,7 +90,7 @@ jobs:
             tar czf "foss-rdp-${version}-macos-arm64.tar.gz" -C pkg .
           else
             cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
-            cp scripts/diagnose-wayland.py pkg/
+            cp scripts/diagnose-wayland.py scripts/wayland-input-test.html pkg/
             echo "ASSET_NAME=foss-rdp-${version}-linux-x86_64" >> "$GITHUB_ENV"
             tar czf "foss-rdp-${version}-linux-x86_64.tar.gz" -C pkg .
           fi

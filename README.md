@@ -164,6 +164,15 @@ review `wayland-diagnostic.txt` before sharing it. A successful probe does not
 exercise input or grant control, and a missing or failed tool is reported as
 unknown rather than as an unsupported compositor.
 
+The Linux server archive also includes `wayland-input-test.html`, a local test
+page. On the server, open it in a browser (for example,
+`xdg-open ./wayland-input-test.html`), then connect remotely and interact with
+its test box. It shows movement, button, wheel and keyboard events; use Reset
+between clients and Generate report to copy results. It sends nothing over the
+network, but displays the keys you type: use only test text and review the
+report before sharing it. Screen-sharing and control prompts must still be
+approved separately. For a source checkout, the file is in `scripts/`.
+
 Existing `FOSS_RDP_ADDR`, `FOSS_RDP_FPS`, `FOSS_RDP_BITRATE`,
 `FOSS_RDP_NAME`, and `RUST_LOG` environment variables remain supported. CLI
 arguments override them; `--host` and `--port` each override their respective
