@@ -114,21 +114,24 @@ video stream does **not** imply that the RemoteDesktop portal is available:
 `xdg-desktop-portal-wlr`, for example, provides ScreenCast but not
 RemoteDesktop. If the server logs `input backend unavailable` and reports a
 missing RemoteDesktop frontend, input is unavailable even though video can
-continue. The server tries input initialization on the first input event and,
-if it fails, disables input for that connection; after fixing the portal or
-permissions, disconnect and reconnect to retry. The current clients do not
-show this failure in their UI, so check the server logs. The screen-sharing
-picker is not necessarily a remote-control authorization prompt.
+continue. Input initialization begins with the first input event, which is
+not replayed after initialization; events received while approval is pending
+are also discarded. If initialization fails, input remains disabled for that
+stream; after fixing the portal or permissions, stop and restart the stream
+or reconnect to retry. The current clients do not show this failure in their
+UI, so check the server logs. The screen-sharing picker is not necessarily a
+remote-control authorization prompt.
 
 A compatible RemoteDesktop portal frontend must support the running Wayland
 compositor and grant pointer and keyboard access. Choosing `x11` for input in
 an Xwayland session does not provide control of the whole Wayland desktop.
 When automatic input selection detects that RemoteDesktop is absent, the
 server also checks whether the compositor advertises the virtual-input
-protocols and reports what it finds. This is a read-only diagnostic: there is
-currently no wlroots virtual-input fallback or local approval dialog, and
-seeing the protocols does not mean control is enabled or authorized. Explicit
-`--input-backend wayland` keeps using the portal without this probe.
+protocols and whether its single logical output matches the captured monitor.
+This is a read-only diagnostic: there is currently no wlroots virtual-input
+fallback or local approval dialog, and seeing the protocols does not mean
+control is enabled or authorized. Explicit `--input-backend wayland` keeps
+using the portal without this probe.
 
 Existing `FOSS_RDP_ADDR`, `FOSS_RDP_FPS`, `FOSS_RDP_BITRATE`,
 `FOSS_RDP_NAME`, and `RUST_LOG` environment variables remain supported. CLI

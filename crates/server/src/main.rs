@@ -270,7 +270,7 @@ async fn start_stream(
     // Capture setup, use, and drop must all run outside async tasks: the
     // Wayland backend owns a Tokio runtime and blocks on portal operations.
     let handle = tokio::task::spawn_blocking(move || {
-        let _cancel_input_on_exit = CancelOnDrop(input_cancel_task);
+        let _cancel_input_on_exit = CancelOnDrop(Arc::clone(&input_cancel_task));
         let setup = || -> Result<_, String> {
             let capture = platform::create_capture(capture_backend.as_deref(), display_index)
                 .map_err(|e| e.to_string())?;
@@ -301,7 +301,7 @@ async fn start_stream(
             Ok((capture, encoder)) => {
                 // If the session disappeared during setup, drop capture here.
                 if ready_tx.send(Ok(capture.wayland_monitor())).is_ok() {
-                    stream_loop(capture, encoder, fps, stop_task, tx);
+                    stream_loop(capture, encoder, fps, stop_task, input_cancel_task, tx);
                 }
             }
             Err(err) => {
@@ -433,8 +433,12 @@ fn stream_loop(
     mut encoder: OpenH264Encoder,
     fps: u32,
     stop: Arc<AtomicBool>,
+    input_cancel: Arc<AtomicBool>,
     tx: mpsc::Sender<ServerMessage>,
 ) {
+    // This guard drops before the capture argument, whose portal shutdown can
+    // block; input must be cancelled as soon as streaming stops.
+    let _cancel_input_on_exit = CancelOnDrop(input_cancel);
     let period = Duration::from_nanos(1_000_000_000 / u64::from(fps));
     let mut next = Instant::now();
     let mut n: u64 = 0;
@@ -611,6 +615,34 @@ mod tests {
         assert!(cancelled.load(Ordering::Acquire));
         // The sole call is Drop; no input was injected after cancellation.
         wait_until(|| calls.load(Ordering::SeqCst) == 1).await;
+    }
+
+    #[tokio::test]
+    async fn stream_termination_cancels_pending_input_initialization() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let worker_calls = calls.clone();
+        let started = Arc::new(AtomicBool::new(false));
+        let worker_started = started.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker = start_input_worker_with(cancelled.clone(), move |cancel| {
+            worker_started.store(true, Ordering::Release);
+            while !cancel.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(Box::new(RuntimeInput {
+                runtime: tokio::runtime::Runtime::new().unwrap(),
+                calls: worker_calls,
+            }))
+        });
+        worker
+            .sender
+            .try_send(InputEvent::PointerMove { x: 0.5, y: 0.5 })
+            .unwrap();
+        wait_until(|| started.load(Ordering::Acquire)).await;
+        drop(CancelOnDrop(cancelled));
+        wait_until(|| calls.load(Ordering::SeqCst) == 1).await;
+        assert!(!worker.ready.load(Ordering::Acquire));
+        drop(worker);
     }
 
     #[tokio::test]
