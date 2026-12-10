@@ -1,10 +1,7 @@
 import 'package:flutter/services.dart';
 
-/// Convert Flutter logical keys to the X11 keysyms used by the wire protocol.
-/// Use Flutter's named constants rather than assuming its numeric key IDs are
-/// X11 values or USB HID usages; they are neither.
-int? keysymForLogicalKey(LogicalKeyboardKey key) {
-  const special = <LogicalKeyboardKey, int>{
+// Flutter key IDs are not X11 values or USB HID usages; use named keys.
+final _specialKeys = <LogicalKeyboardKey, int>{
     LogicalKeyboardKey.enter: 0xff0d,
     LogicalKeyboardKey.tab: 0xff09,
     LogicalKeyboardKey.backspace: 0xff08,
@@ -59,8 +56,11 @@ int? keysymForLogicalKey(LogicalKeyboardKey key) {
     LogicalKeyboardKey.numpadSubtract: 0xffad,
     LogicalKeyboardKey.numpadAdd: 0xffab,
     LogicalKeyboardKey.numpadEnter: 0xff8d,
-  };
-  final mapped = special[key];
+};
+
+/// Convert a Flutter logical key to the X11 keysym used by the wire protocol.
+int? keysymForLogicalKey(LogicalKeyboardKey key) {
+  final mapped = _specialKeys[key];
   if (mapped != null) return mapped;
   final label = key.keyLabel;
   if (label.length == 1 && label.codeUnitAt(0) >= 0x20 && label.codeUnitAt(0) < 0x7f) {

@@ -748,7 +748,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires isolated headless sway and a focused Wayland event viewer"]
+    #[ignore = "requires an isolated headless wlroots compositor and focused Wayland event viewer"]
     fn wlroots_injects_events_in_headless_sway() {
         if std::env::var_os("FOSS_RDP_RUN_WLROOTS_INPUT_TESTS").is_none() {
             eprintln!("skipping: isolated wlroots input test is not enabled");
@@ -783,7 +783,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         for event in [
             InputEvent::PointerMove { x: 0.25, y: 0.25 },
-            InputEvent::PointerMove { x: 0.75, y: 0.75 },
+            InputEvent::PointerMove { x: 0.5, y: 0.5 },
             InputEvent::PointerButton {
                 button: 1,
                 pressed: true,
@@ -889,6 +889,12 @@ mod tests {
         std::thread::sleep(Duration::from_millis(250));
         // The shell harness asserts that wev actually observed the events,
         // including release of the held key and button during Drop.
+
+        // The isolated labwc harness also exercises the event sequence above;
+        // the output-change assertions below require Sway's IPC commands.
+        if std::env::var_os("FOSS_RDP_TEST_LABWC").is_some() {
+            return;
+        }
 
         // An output change during approval must invalidate the candidate
         // before any virtual devices are opened. This compositor is isolated
