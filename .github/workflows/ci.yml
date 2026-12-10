@@ -1,9 +1,14 @@
 name: CI
 
 on:
+  # PRs validate branch changes; main builds publish release assets. Avoid
+  # running both push and pull_request workflows for the same PR commit, which
+  # doubles demand for scarce macOS runners. Unopened branches can be checked
+  # with workflow_dispatch or by opening a draft PR.
   push:
-    branches: [main, "arena/**"]
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,14 +17,12 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # The runners' current Xcode rejects rust's default macOS deployment floor
-    # (10.12) at link time; harmless env on Linux/Windows.
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    # The macOS workspace build/tests run in the macOS desktop job below,
+    # sharing its existing runner and Rust toolchain.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -89,10 +92,6 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp target/release/foss-rdp-server.exe target/release/foss-rdp-client.exe README.md LICENSE pkg/
             echo "ASSET_NAME=foss-rdp-${version}-windows-x86_64" >> "$GITHUB_ENV"
-          elif [ "${{ runner.os }}" = "macOS" ]; then
-            cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
-            echo "ASSET_NAME=foss-rdp-${version}-macos-arm64" >> "$GITHUB_ENV"
-            tar czf "foss-rdp-${version}-macos-arm64.tar.gz" -C pkg .
           else
             cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
             cp scripts/diagnose-wayland.py scripts/wayland-input-test.html pkg/
@@ -350,6 +349,43 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: flutter-desktop
+
+      # Keep the full macOS Rust workspace coverage and release binaries, but
+      # use this already-required macOS runner instead of queueing another one.
+      - name: Test Cargo diagnostics wrapper (macOS)
+        if: runner.os == 'macOS'
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
+      - name: Build Rust workspace (macOS)
+        if: runner.os == 'macOS'
+        run: python3 scripts/cargo-diagnostics.py cargo build --workspace --message-format=json
+
+      - name: Test Rust workspace (macOS)
+        if: runner.os == 'macOS'
+        run: cargo test --workspace
+
+      - name: Package macOS Rust binaries
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          cargo build --release -p foss-rdp-server -p foss-rdp-client
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          mkdir -p rust-pkg
+          cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE rust-pkg/
+          archive="foss-rdp-${version}-macos-arm64.tar.gz"
+          tar czf "$archive" -C rust-pkg .
+          tar tzf "$archive" | grep -Fx './foss-rdp-server'
+          tar tzf "$archive" | grep -Fx './foss-rdp-client'
+          echo "MACOS_RUST_ASSET=foss-rdp-${version}-macos-arm64" >> "$GITHUB_ENV"
+
+      - name: Upload macOS Rust binaries
+        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ env.MACOS_RUST_ASSET }}
+          path: foss-rdp-*-macos-arm64.tar.gz
+          if-no-files-found: error
 
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
