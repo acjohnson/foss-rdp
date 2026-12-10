@@ -1,0 +1,65 @@
+name: Apple on Linux experiment
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/apple-linux-experiment.yml'
+      - 'scripts/apple/**'
+      - 'scripts/test_apple_experiment.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-linux-experiment-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  darling:
+    name: SDK-free Darling runtime probe (not Apple release validation)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test experiment helpers
+        run: python3 -m unittest discover -s scripts -p 'test_apple_experiment.py'
+
+      - name: Install pinned Darling CLI release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p experiment-results
+          set -o pipefail
+          bash scripts/apple/install-darling.sh "$RUNNER_TEMP/darling-install" 2>&1 | tee experiment-results/install.log || {
+            scripts/ci-failure-tail.sh experiment-results/install.log
+            exit 1
+          }
+
+      - name: Compile and execute Mach-O runtime probe on Linux
+        run: |
+          set -o pipefail
+          bash scripts/apple/probe-darling.sh "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/probe.log || {
+            scripts/ci-failure-tail.sh experiment-results/probe.log
+            exit 1
+          }
+
+      - name: Record scope and results
+        if: always()
+        run: |
+          {
+            echo '## Apple-on-Linux experiment'
+            echo 'This job does not build the Flutter app or validate an Apple release.'
+            echo 'The probe targets x86_64 Darwin libc and loader behavior using Darling libraries, without an Apple SDK.'
+            echo 'Inspect install.log, probe.log and runtime.log for the failing boundary or success markers.'
+            echo 'Next gates: actual Rust dylib build/ABI test, Flutter toolchain, GUI/Metal, ARM64, and iOS packaging.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload experiment evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-linux-experiment
+          path: experiment-results/
+          if-no-files-found: error

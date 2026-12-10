@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Compile a real x86_64 Mach-O executable against Darling's own libraries.
+# No Apple SDK, downloaded Xcode, Linux ELF substitution, or fake foss-rdp dylib.
+set -euo pipefail
+output="${1:?usage: probe-darling.sh OUTPUT_DIRECTORY [ACTUAL_MACOS_DYLIB]}"
+mkdir -p "$output"
+output="$(cd "$output" && pwd)"
+source_file="$(cd "$(dirname "$0")" && pwd)/darling-probe.c"
+# CLI packages have used both prefixes; discover rather than assume one.
+system_library="$(find /usr/libexec/darling /usr/local/libexec/darling -name libSystem.B.dylib -print -quit 2>/dev/null || true)"
+if [ -z "$system_library" ]; then
+  echo 'Darling libSystem.B.dylib not found' >&2
+  exit 1
+fi
+library_dir="$(dirname "$system_library")"
+file "$system_library"
+clang -target x86_64-apple-macos10.15 -ffreestanding -fno-stack-protector \
+  -Wall -Wextra -Werror -c "$source_file" -o "$output/darling-probe.o"
+ld64.lld -arch x86_64 -platform_version macos 10.15 10.15 \
+  -o "$output/darling-probe" "$output/darling-probe.o" "$system_library"
+file "$output/darling-probe" | tee "$output/file.txt"
+grep -q 'Mach-O 64-bit x86_64 executable' "$output/file.txt"
+# Prefix initialization and each probe have independent, bounded timeouts.
+timeout 90 darling shell /bin/echo DARLING_SHELL_OK | tee "$output/shell.log"
+grep -Fx DARLING_SHELL_OK "$output/shell.log"
+arguments=("/Volumes/SystemRoot$output/darling-probe")
+if [ "$#" -gt 1 ]; then
+  dylib="$(realpath "$2")"
+  arguments+=("/Volumes/SystemRoot$dylib")
+fi
+timeout 60 darling shell "${arguments[@]}" | tee "$output/runtime.log"
+grep -Fx DARLING_LIBC_OK "$output/runtime.log"
+if [ "$#" -gt 1 ]; then
+  grep -Fx FOSS_RDP_DYLIB_ABI_OK "$output/runtime.log"
+fi
+printf '%s\n' 'PASS: SDK-free x86_64 Mach-O libc probe under Darling; not Flutter/ARM/iOS validation.'

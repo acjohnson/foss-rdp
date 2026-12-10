@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Experimental runtime only. Run on a disposable Ubuntu 22.04 x86_64 runner.
+set -euo pipefail
+work="${1:?usage: install-darling.sh WORK_DIRECTORY}"
+mkdir -p "$work"
+work="$(cd "$work" && pwd)"
+gh release download v0.1.20260608 --repo darlinghq/darling \
+  --pattern debs_20260608.zip --dir "$work" --clobber
+printf '%s  %s\n' 27469ef3932da2e91dd7fb34b70e3628a3e54b7af9fb5480051f44af35eca1fd \
+  "$work/debs_20260608.zip" | sha256sum --check
+mkdir -p "$work/debs"
+unzip -q -o "$work/debs_20260608.zip" -d "$work/debs"
+# Install only the CLI dependency closure, not conflicting GUI/devenv metapackages.
+python3 "$(dirname "$0")/select-darling-packages.py" "$work/debs" > "$work/packages.txt"
+mapfile -t packages < "$work/packages.txt"
+test "${#packages[@]}" -gt 0
+sudo apt-get update
+sudo apt-get install -y clang lld file "${packages[@]}"
+darling --version || true
