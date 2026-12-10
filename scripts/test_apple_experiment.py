@@ -94,5 +94,42 @@ class SwiftPointerTests(unittest.TestCase):
         self.assertIsNone(swift_repair.pointer(value + b'extra'))
 
 
+spec = importlib.util.spec_from_file_location(
+    'macho_rename', Path(__file__).parent / 'apple/rename-macho-id.py')
+macho_rename = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(macho_rename)
+
+
+class MachOIdentityTests(unittest.TestCase):
+    def dylib(self):
+        name = b'/usr/lib/Metal\0\0'
+        command = struct.pack('<6I', 0xd, 24 + len(name), 24, 0, 0, 0) + name
+        # Include an unrelated load command which must remain unchanged.
+        command += struct.pack('<4I', 0x1e, 16, 0, 0)
+        header = struct.pack('<8I', 0xfeedfacf, 0x1000007, 3, 6, 2, len(command), 0, 0)
+        return header + command + b'PAYLOAD-Metal-UNCHANGED'
+
+    def test_thin_changes_only_id_bytes(self):
+        data = self.dylib()
+        expected = data.replace(b'/usr/lib/Metal', b'/usr/lib/MtlBk')
+        self.assertEqual(macho_rename.rename(data, '/usr/lib/Metal', '/usr/lib/MtlBk'), expected)
+
+    def test_fat_changes_each_slice_without_layout_changes(self):
+        item = self.dylib()
+        data = struct.pack('>II', 0xcafebabe, 2)
+        data += struct.pack('>5I', 0x1000007, 3, 48, len(item), 0)
+        data += struct.pack('>5I', 0x100000c, 0, 48 + len(item), len(item), 0)
+        data += item + item
+        changed = macho_rename.rename(data, '/usr/lib/Metal', '/usr/lib/MtlBk')
+        self.assertEqual(changed, data.replace(b'/usr/lib/Metal', b'/usr/lib/MtlBk'))
+
+    def test_wrong_id_length_and_truncation_fail(self):
+        for data, old, new in ((self.dylib(), '/usr/lib/Metal', 'short'),
+                               (self.dylib(), '/usr/lib/Other', '/usr/lib/MtlBk'),
+                               (self.dylib()[:40], '/usr/lib/Metal', '/usr/lib/MtlBk')):
+            with self.assertRaises(ValueError):
+                macho_rename.rename(data, old, new)
+
+
 if __name__ == '__main__':
     unittest.main()

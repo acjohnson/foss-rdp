@@ -9,7 +9,7 @@ llvm_bin="${LLVM_BIN:?LLVM_BIN required}"
 sysroot=/usr/libexec/darling
 install_name=/System/Library/Frameworks/Metal.framework/Versions/A/Metal
 metal="$sysroot$install_name"
-backend="$metal.foss-rdp-backend"
+backend="$(dirname "$metal")/MtlBk"
 if [ -e "$backend" ]; then echo 'Metal experiment already installed; use a fresh container' >&2; exit 1; fi
 test -f "$metal"
 sha256sum "$metal" > "$output/metal-original.sha256"
@@ -19,7 +19,7 @@ if grep -Eq '[[:space:]]_MTLCommandBufferEncoderInfoErrorKey$' "$output/metal-or
   exit 1
 fi
 cp --preserve=mode "$metal" "$backend"
-"$llvm_bin/llvm-install-name-tool" -id "$install_name.foss-rdp-backend" "$backend"
+python3 scripts/apple/rename-macho-id.py "$backend" "$install_name" "${install_name%/Metal}/MtlBk"
 "$llvm_bin/clang" -target x86_64-apple-macos11 -fno-objc-arc -fno-stack-protector \
   -Wall -Wextra -Werror -c scripts/apple/metal-diagnostic-key.m -o "$output/metal-key.o"
 "$llvm_bin/ld64.lld" -dylib -arch x86_64 -platform_version macos 11.0 11.0 \
