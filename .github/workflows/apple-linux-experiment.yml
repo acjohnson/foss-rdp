@@ -64,3 +64,45 @@ jobs:
           name: apple-linux-experiment
           path: experiment-results/
           if-no-files-found: error
+
+  project-dylib:
+    name: Actual foss-rdp dylib cross-build and ABI probe (experimental)
+    needs: darling
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: darling-cross-ffi
+
+      - name: Install pinned Darling and cross-compiler headers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p experiment-results
+          set -o pipefail
+          bash scripts/apple/install-darling.sh "$RUNNER_TEMP/darling-install" 2>&1 | tee experiment-results/install.log
+          sudo apt-get install -y libc++-18-dev libc++abi-18-dev llvm-18
+
+      - name: Cross-build actual project library and load it under Darling
+        timeout-minutes: 13
+        run: |
+          set -o pipefail
+          bash scripts/apple/cross-build-ffi.sh "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/cross-build.log || {
+            scripts/ci-failure-tail.sh experiment-results/cross-build.log
+            exit 1
+          }
+
+      - name: Upload project cross-build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-linux-project-dylib
+          path: experiment-results/
+          if-no-files-found: error
