@@ -195,7 +195,18 @@ ZENITY
             'button: 272 \(left\), state: 0 \(released\)' \
             'button: 273 \(right\), state: 1 \(pressed\)' \
             'button: 273 \(right\), state: 0 \(released\)' \
+            'button: 274 \(middle\), state: 1 \(pressed\)' \
+            'button: 274 \(middle\), state: 0 \(released\)' \
+            'axis_source: 2 \(continuous\)' \
             'axis: 0 \(vertical\)' \
+            'key: 113; state: 1 \(pressed\)' \
+            'key: 113; state: 0 \(released\)' \
+            'key: 111; state: 1 \(pressed\)' \
+            'key: 111; state: 0 \(released\)' \
+            'key: 114; state: 1 \(pressed\)' \
+            'key: 114; state: 0 \(released\)' \
+            'key: 116; state: 1 \(pressed\)' \
+            'key: 116; state: 0 \(released\)' \
             'key: 38; state: 1 \(pressed\)' \
             'key: 38; state: 0 \(released\)' \
             'key: 50; state: 1 \(pressed\)' \

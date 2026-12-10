@@ -299,6 +299,7 @@ dependencies = [
  "foss-rdp-protocol",
  "foss-rdp-transport",
  "minifb",
+ "raw-window-handle",
  "serde",
  "thiserror",
  "tokio",

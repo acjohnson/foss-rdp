@@ -554,14 +554,14 @@ impl InputInjector for X11Input {
                 // X11 has no native wheel: synthesize the traditional
                 // buttons — 4/5 vertical, 6/7 horizontal.
                 if dy > 0.0 {
-                    self.tap_button(4)?;
-                } else if dy < 0.0 {
                     self.tap_button(5)?;
+                } else if dy < 0.0 {
+                    self.tap_button(4)?;
                 }
                 if dx > 0.0 {
-                    self.tap_button(6)?;
-                } else if dx < 0.0 {
                     self.tap_button(7)?;
+                } else if dx < 0.0 {
+                    self.tap_button(6)?;
                 }
                 Ok(())
             }

@@ -235,6 +235,10 @@ pub(crate) mod tests {
         assert_eq!(compiled.keycode(0x41), Some(30)); // Shift+A
         assert_eq!(compiled.keycode(0xff0d), Some(28)); // Enter
         assert_eq!(compiled.keycode(0xffe1), Some(42)); // left Shift
+        assert_eq!(compiled.keycode(0xff51), Some(105)); // left arrow
+        assert_eq!(compiled.keycode(0xff52), Some(103)); // up arrow
+        assert_eq!(compiled.keycode(0xff53), Some(106)); // right arrow
+        assert_eq!(compiled.keycode(0xff54), Some(108)); // down arrow
         assert_ne!(compiled.depressed_modifiers(modifiers::SHIFT), 0);
         assert_ne!(compiled.depressed_modifiers(modifiers::CTRL), 0);
         assert_ne!(compiled.lock_mask(0xffe5), 0);

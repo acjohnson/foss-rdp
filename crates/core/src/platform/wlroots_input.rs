@@ -560,6 +560,7 @@ impl InputInjector for WlrootsInput {
                     9 => 0x115,
                     _ => return Ok(()),
                 };
+                tracing::debug!(button, evdev_code = code, pressed, "wlroots pointer button");
                 let changed = if pressed {
                     self.held_buttons.insert(code)
                 } else {
@@ -600,6 +601,9 @@ impl InputInjector for WlrootsInput {
                 } else {
                     take_held_key(&mut self.held_keys, &self.keymap, keysym)
                 };
+                if (0xff51..=0xff54).contains(&keysym) {
+                    tracing::debug!(keysym, keycode, pressed, "wlroots arrow key");
+                }
                 self.keyboard.modifiers(
                     self.keymap.depressed_modifiers(modifiers),
                     0,
@@ -613,6 +617,13 @@ impl InputInjector for WlrootsInput {
             InputEvent::Wheel { dx, dy } => {
                 if !dx.is_finite() || !dy.is_finite() {
                     return Err(failed("invalid scroll delta"));
+                }
+                tracing::debug!(dx, dy, "wlroots scroll");
+                // The wire event carries continuous deltas, not wheel-detent
+                // metadata. Advertising them as wheel events with no discrete
+                // steps can cause compositor clients to discard the scroll.
+                if dx != 0.0 || dy != 0.0 {
+                    self.pointer.axis_source(wl_pointer::AxisSource::Continuous);
                 }
                 if dx != 0.0 {
                     self.pointer.axis(
@@ -781,7 +792,55 @@ mod tests {
                 button: 1,
                 pressed: false,
             },
+            InputEvent::PointerButton {
+                button: 2,
+                pressed: true,
+            },
+            InputEvent::PointerButton {
+                button: 2,
+                pressed: false,
+            },
             InputEvent::Wheel { dx: 0.0, dy: 30.0 },
+            InputEvent::Key {
+                keysym: 0xff51,
+                pressed: true,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff51,
+                pressed: false,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff52,
+                pressed: true,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff52,
+                pressed: false,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff53,
+                pressed: true,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff53,
+                pressed: false,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff54,
+                pressed: true,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff54,
+                pressed: false,
+                modifiers: 0,
+            },
             InputEvent::Key {
                 keysym: 0x61,
                 pressed: true,

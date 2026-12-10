@@ -105,6 +105,8 @@ pub enum InputEvent {
         pressed: bool,
         modifiers: u8,
     },
+    /// Scroll in surface-coordinate units; positive means right/down. A
+    /// conventional wheel detent is approximately 10 units.
     Wheel {
         dx: f32,
         dy: f32,

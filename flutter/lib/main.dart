@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'keysym.dart';
 import 'native_client.dart';
 import 'pointer_buttons.dart';
 
@@ -325,7 +326,7 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    final keysym = _keysym(event.logicalKey);
+    final keysym = keysymForLogicalKey(event.logicalKey);
     if (keysym == null) return KeyEventResult.ignored;
     final modifiers = _modifiers();
     final pressed = event is KeyDownEvent || event is KeyRepeatEvent;
@@ -339,40 +340,6 @@ class _ViewerPageState extends State<ViewerPage> {
         (keyboard.isControlPressed ? 2 : 0) |
         (keyboard.isAltPressed ? 4 : 0) |
         (keyboard.isMetaPressed ? 8 : 0);
-  }
-
-  int? _keysym(LogicalKeyboardKey key) {
-    const special = <int, int>{
-      0x10000000d: 0xff0d, // Enter
-      0x10000000c: 0xff09, // Tab
-      0x100000008: 0xff08, // Backspace
-      0x10000001b: 0xff1b, // Escape
-      0x10000007f: 0xffff, // Delete
-      0x100000052: 0xff52, // Up
-      0x100000051: 0xff51, // Left
-      0x100000053: 0xff53, // Right
-      0x100000054: 0xff54, // Down
-      0x100000050: 0xff50, // Home
-      0x100000057: 0xff57, // End
-      0x100000055: 0xff55, // Page Up
-      0x100000056: 0xff56, // Page Down
-      0x100000020: 0x20, // Space
-      0x1000000e1: 0xffe1, // Left Shift
-      0x1000000e5: 0xffe2, // Right Shift
-      0x1000000e0: 0xffe3, // Left Control
-      0x1000000e4: 0xffe4, // Right Control
-      0x1000000e2: 0xffe9, // Left Alt
-      0x1000000e6: 0xffea, // Right Alt
-      0x1000000e3: 0xffeb, // Left Meta
-      0x1000000e7: 0xffec, // Right Meta
-    };
-    final specialKey = special[key.keyId];
-    if (specialKey != null) return specialKey;
-    final label = key.keyLabel;
-    if (label.length == 1 && label.codeUnitAt(0) < 128) {
-      return label.codeUnitAt(0);
-    }
-    return null;
   }
 
   void _disconnect() {
