@@ -3,8 +3,24 @@
 //! Turns [`InputEvent`]s received from a client into real pointer/keyboard
 //! activity on the server's session.
 
+use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
 use foss_rdp_protocol::InputEvent;
 use thiserror::Error;
+
+use crate::capture::WaylandMonitor;
+
+/// Identity and cancellation information for one live streaming connection.
+/// Direct input must not use the peer address as authentication: the server
+/// currently accepts unauthenticated, unencrypted connections.
+#[derive(Clone)]
+pub struct InputConnection {
+    pub peer: SocketAddr,
+    pub cancelled: Arc<AtomicBool>,
+    pub monitor: Option<WaylandMonitor>,
+}
 
 /// Modifier bitfield used by [`InputEvent::Key`].
 pub mod modifiers {
@@ -26,6 +42,12 @@ pub trait InputInjector: Send {
     fn backend_name(&self) -> &'static str;
 
     fn inject(&mut self, event: &InputEvent) -> Result<(), InputError>;
+
+    /// Observe backend lifecycle changes while no input events are arriving.
+    /// A failure disables input for the current stream.
+    fn poll(&mut self) -> Result<(), InputError> {
+        Ok(())
+    }
 }
 
 /// Input injection failures.
@@ -39,4 +61,8 @@ pub enum InputError {
     /// Consent was denied (e.g. Wayland RemoteDesktop portal dialog).
     #[error("permission denied: {0}")]
     PermissionDenied(String),
+    /// The RemoteDesktop portal frontend is absent. This is distinct from
+    /// denied consent, a timeout, or a temporary D-Bus failure.
+    #[error("RemoteDesktop portal unavailable: {0}")]
+    RemoteDesktopUnavailable(String),
 }

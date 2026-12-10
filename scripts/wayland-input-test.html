@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>foss-rdp input check</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101923; color: #e4edf4; }
+    body { margin: 0 auto; max-width: 1050px; padding: 24px; }
+    h1 { margin: 0 0 8px; font-size: 1.8rem; }
+    p { line-height: 1.5; }
+    .intro { color: #b8c9d5; }
+    .surface { min-height: 230px; border: 2px dashed #71b5d1; border-radius: 14px;
+      display: grid; place-items: center; background: #142a38; cursor: crosshair; text-align: center; }
+    .surface:focus { outline: 3px solid #6ee0bd; outline-offset: 4px; }
+    .status { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin: 20px 0; }
+    .card { padding: 14px; border-radius: 10px; background: #1b2b38; overflow-wrap: anywhere; }
+    .label { color: #a6c0ce; font-size: .85rem; margin-bottom: 6px; }
+    .value { font-size: 1.05rem; font-weight: 600; }
+    button { border: 0; border-radius: 8px; background: #6ee0bd; color: #10251e;
+      padding: 10px 15px; margin-right: 8px; font-weight: 700; cursor: pointer; }
+    textarea { box-sizing: border-box; width: 100%; min-height: 150px; margin-top: 12px;
+      color: #e4edf4; background: #1b2b38; border: 1px solid #547382; border-radius: 8px; padding: 12px; }
+    .small { font-size: .9rem; color: #b8c9d5; }
+  </style>
+</head>
+<body>
+  <h1>Remote input check</h1>
+  <p class="intro">Open this file on the <strong>server</strong>, then interact with it from your remote client.
+    Click inside the box to focus it. Move the pointer, try left/middle/right clicks and scrolling,
+    then type a few test keys including Shift. Try each client separately and use Reset between tests.</p>
+  <p class="small">This page runs entirely locally and sends no data anywhere. It shows the keys you test;
+    don't type passwords or private text. Review the generated report before sharing it.</p>
+  <div id="surface" class="surface" tabindex="0" role="region" aria-label="Input test area">
+    <div><strong>Click here, then test input</strong><br><span class="small">Pointer, buttons, wheel, and keyboard events appear below</span></div>
+  </div>
+  <div class="status" aria-live="polite">
+    <div class="card"><div class="label">Pointer</div><div class="value" id="pointer">No movement received</div></div>
+    <div class="card"><div class="label">Mouse buttons</div><div class="value" id="buttons">None received</div></div>
+    <div class="card"><div class="label">Scroll</div><div class="value" id="wheel">No scroll received</div></div>
+    <div class="card"><div class="label">Last keyboard event</div><div class="value" id="keyboard">No key received</div></div>
+    <div class="card"><div class="label">Keys currently held</div><div class="value" id="held">None</div></div>
+    <div class="card"><div class="label">Focus</div><div class="value" id="focus">Click the test area</div></div>
+  </div>
+  <button type="button" id="reset">Reset</button>
+  <button type="button" id="report">Generate report</button>
+  <textarea id="summary" readonly aria-label="Report to copy and share" placeholder="Generate a report, then review and copy it here."></textarea>
+  <script>
+    'use strict';
+    const surface = document.getElementById('surface');
+    const output = Object.fromEntries(['pointer', 'buttons', 'wheel', 'keyboard', 'held', 'focus', 'summary']
+      .map(name => [name, document.getElementById(name)]));
+    const names = {0: 'left', 1: 'middle', 2: 'right'};
+    let counts, held, lastKey, position, lastWheel, buttonDetails;
+
+    function reset() {
+      counts = {move: 0, wheel: 0, keyDown: 0, keyUp: 0, leftDown: 0, leftUp: 0,
+        middleDown: 0, middleUp: 0, rightDown: 0, rightUp: 0};
+      held = new Set(); lastKey = ''; position = ''; lastWheel = ''; buttonDetails = '';
+      output.pointer.textContent = 'No movement received';
+      output.buttons.textContent = 'None received';
+      output.wheel.textContent = 'No scroll received';
+      output.keyboard.textContent = 'No key received';
+      output.held.textContent = 'None';
+      output.focus.textContent = document.activeElement === surface ? 'Test area focused' : 'Click the test area';
+      output.summary.value = '';
+    }
+    function showHeld() { output.held.textContent = [...held].join(', ') || 'None'; }
+    function recordButton(event, down) {
+      const name = names[event.button];
+      if (!name) return;
+      counts[name + (down ? 'Down' : 'Up')]++;
+      buttonDetails = `${name} ${down ? 'pressed' : 'released'}; buttons mask ${event.buttons}`;
+      output.buttons.textContent = buttonDetails;
+    }
+    surface.addEventListener('focus', () => { output.focus.textContent = 'Test area focused'; });
+    surface.addEventListener('blur', () => { output.focus.textContent = 'Focus lost — click the test area'; });
+    surface.addEventListener('contextmenu', event => event.preventDefault());
+    surface.addEventListener('pointerdown', event => {
+      surface.focus(); recordButton(event, true); event.preventDefault();
+    });
+    surface.addEventListener('pointerup', event => { recordButton(event, false); event.preventDefault(); });
+    surface.addEventListener('pointermove', event => {
+      const bounds = surface.getBoundingClientRect();
+      const x = Math.round(100 * (event.clientX - bounds.left) / bounds.width);
+      const y = Math.round(100 * (event.clientY - bounds.top) / bounds.height);
+      counts.move++; position = `${x}%, ${y}% within test area`;
+      output.pointer.textContent = position;
+    });
+    surface.addEventListener('wheel', event => {
+      counts.wheel++; lastWheel = `horizontal ${Math.round(event.deltaX)}, vertical ${Math.round(event.deltaY)}`;
+      output.wheel.textContent = lastWheel; event.preventDefault();
+    }, {passive: false});
+    for (const type of ['keydown', 'keyup']) {
+      surface.addEventListener(type, event => {
+        const down = type === 'keydown';
+        if (down) { counts.keyDown++; held.add(event.code); } else { counts.keyUp++; held.delete(event.code); }
+        lastKey = `${down ? 'down' : 'up'}: ${event.key} (${event.code}); Shift=${event.shiftKey}, Ctrl=${event.ctrlKey}, Alt=${event.altKey}, Meta=${event.metaKey}`;
+        output.keyboard.textContent = lastKey; showHeld(); event.preventDefault();
+      });
+    }
+    document.getElementById('reset').addEventListener('click', reset);
+    document.getElementById('report').addEventListener('click', () => {
+      output.summary.value = [
+        'foss-rdp input check (please add which client was used)',
+        `Pointer moves: ${counts.move}; last position: ${position || 'none'}`,
+        `Left button down/up: ${counts.leftDown}/${counts.leftUp}`,
+        `Middle button down/up: ${counts.middleDown}/${counts.middleUp}`,
+        `Right button down/up: ${counts.rightDown}/${counts.rightUp}`,
+        `Wheel events: ${counts.wheel}; last: ${lastWheel || 'none'}`,
+        `Key down/up events: ${counts.keyDown}/${counts.keyUp}`,
+        `Last key event: ${lastKey || 'none'}`,
+        `Keys still held: ${[...held].join(', ') || 'none'}`,
+        `Last button event: ${buttonDetails || 'none'}`,
+      ].join('\n');
+    });
+    reset();
+  </script>
+</body>
+</html>

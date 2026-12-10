@@ -292,14 +292,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             }
 
             // Buttons.
-            for (idx, (mb, code)) in [
-                (MouseButton::Left, 1u8),
-                (MouseButton::Right, 2),
-                (MouseButton::Middle, 3),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            for (idx, (mb, code)) in POINTER_BUTTONS.into_iter().enumerate() {
                 let down = window.get_mouse_down(mb);
                 if down != prev_buttons[idx] {
                     input_tx
@@ -348,6 +341,13 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// Protocol button numbers follow X11: left = 1, middle = 2, right = 3.
+const POINTER_BUTTONS: [(MouseButton, u8); 3] = [
+    (MouseButton::Left, 1),
+    (MouseButton::Middle, 2),
+    (MouseButton::Right, 3),
+];
+
 /// Convert an RGBA frame into minifb's `0x00RRGGBB` buffer.
 fn rgba_to_buffer(rgba: &[u8], buf: &mut [u32]) {
     for (px, out) in rgba.as_chunks::<4>().0.iter().zip(buf.iter_mut()) {
@@ -376,6 +376,16 @@ fn modifiers_from(keys: &HashSet<Key>) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mouse_buttons_follow_protocol_numbering() {
+        assert_eq!(POINTER_BUTTONS[0].1, 1);
+        assert!(matches!(POINTER_BUTTONS[0].0, MouseButton::Left));
+        assert_eq!(POINTER_BUTTONS[1].1, 2);
+        assert!(matches!(POINTER_BUTTONS[1].0, MouseButton::Middle));
+        assert_eq!(POINTER_BUTTONS[2].1, 3);
+        assert!(matches!(POINTER_BUTTONS[2].0, MouseButton::Right));
+    }
 
     #[test]
     fn rgba_buffer_conversion() {

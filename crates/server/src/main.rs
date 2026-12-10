@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use foss_rdp_core::capture::Capture;
+use foss_rdp_core::capture::{Capture, WaylandMonitor};
 use foss_rdp_core::codec::{OpenH264Encoder, VideoEncoder};
-use foss_rdp_core::input::{InputError, InputInjector};
+use foss_rdp_core::input::{InputConnection, InputError, InputInjector};
 use foss_rdp_core::platform;
 use foss_rdp_protocol::{ClientMessage, InputEvent, ServerMessage, PROTOCOL_VERSION};
 use foss_rdp_transport::{FramedConnection, TransportError};
@@ -71,6 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Handle one client connection: handshake, then the session loop.
 async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<(), TransportError> {
+    let peer = stream.peer_addr()?;
     let (mut reader, mut writer) = FramedConnection::from_stream(stream).split();
 
     // All outgoing messages funnel through one channel so the session loop
@@ -131,6 +132,7 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
 
     // --- Session loop --------------------------------------------------
     let mut input: Option<InputJob> = None;
+    let mut input_disabled = false;
     let mut job: Option<StreamJob> = None;
 
     let result = loop {
@@ -156,24 +158,50 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
                     continue;
                 }
                 match start_stream(config.display.unwrap_or(display), &out_tx, &config).await {
-                    Ok(new_job) => job = Some(new_job),
+                    Ok(new_job) => {
+                        job = Some(new_job);
+                        input_disabled = false;
+                    }
                     Err(message) => {
                         out_tx.send(ServerMessage::Error { message }).await.ok();
                     }
                 }
             }
             ClientMessage::StopStream => {
+                drop(input.take());
                 stop_stream(&mut job).await;
                 if out_tx.send(ServerMessage::StreamStopped).await.is_err() {
                     break Ok(());
                 }
             }
             ClientMessage::Input { event } => {
-                if !config.no_input {
-                    let worker = input
-                        .get_or_insert_with(|| start_input_worker(config.input_backend.clone()));
-                    if worker.sender.send(event).await.is_err() {
-                        warn!("input worker stopped unexpectedly");
+                let Some(stream) = job
+                    .as_ref()
+                    .filter(|stream| !stream.input_cancel.load(Ordering::Acquire))
+                else {
+                    drop(input.take());
+                    continue;
+                };
+                if !config.no_input && !input_disabled {
+                    let starting = input.is_none();
+                    let worker = input.get_or_insert_with(|| {
+                        start_input_worker(
+                            config.input_backend.clone(),
+                            InputConnection {
+                                peer,
+                                cancelled: Arc::clone(&stream.input_cancel),
+                                monitor: stream.monitor.clone(),
+                            },
+                        )
+                    });
+                    // The first event only starts initialization. Do not queue
+                    // input while a local approval or portal request is open.
+                    if (starting || worker.ready.load(Ordering::Acquire))
+                        && worker.sender.try_send(event).is_err()
+                    {
+                        warn!("input queue unavailable; disabling input for this stream");
+                        input_disabled = true;
+                        drop(input.take());
                     }
                 }
             }
@@ -189,6 +217,7 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
                 warn!("duplicate hello ignored");
             }
             ClientMessage::Bye => {
+                drop(input.take());
                 out_tx.send(ServerMessage::Bye).await.ok();
                 break Ok(());
             }
@@ -196,13 +225,10 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
     };
 
     // --- Teardown ------------------------------------------------------
+    // Cancel before awaiting capture teardown: a permission prompt must not
+    // remain live after the connection has gone away.
+    drop(input.take());
     stop_stream(&mut job).await;
-    if let Some(input) = input {
-        drop(input.sender);
-        if let Err(err) = input.handle.await {
-            warn!("input worker failed: {err}");
-        }
-    }
     drop(out_tx);
     writer_task.await.ok();
     result
@@ -211,7 +237,18 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
 /// A running capture→encode→send pipeline.
 struct StreamJob {
     stop: Arc<AtomicBool>,
+    input_cancel: Arc<AtomicBool>,
+    monitor: Option<WaylandMonitor>,
     handle: tokio::task::JoinHandle<()>,
+}
+
+// Propagate stream termination (including panic) to any pending input prompt.
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 /// Set up capture + encoder, announce the stream, spawn the stream task.
@@ -226,11 +263,14 @@ async fn start_stream(
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_task = stop.clone();
+    let input_cancel = Arc::new(AtomicBool::new(false));
+    let input_cancel_task = Arc::clone(&input_cancel);
     let tx = out_tx.clone();
     let (ready_tx, ready_rx) = oneshot::channel();
     // Capture setup, use, and drop must all run outside async tasks: the
     // Wayland backend owns a Tokio runtime and blocks on portal operations.
     let handle = tokio::task::spawn_blocking(move || {
+        let _cancel_input_on_exit = CancelOnDrop(Arc::clone(&input_cancel_task));
         let setup = || -> Result<_, String> {
             let capture = platform::create_capture(capture_backend.as_deref(), display_index)
                 .map_err(|e| e.to_string())?;
@@ -260,8 +300,8 @@ async fn start_stream(
         match setup() {
             Ok((capture, encoder)) => {
                 // If the session disappeared during setup, drop capture here.
-                if ready_tx.send(Ok(())).is_ok() {
-                    stream_loop(capture, encoder, fps, stop_task, tx);
+                if ready_tx.send(Ok(capture.wayland_monitor())).is_ok() {
+                    stream_loop(capture, encoder, fps, stop_task, input_cancel_task, tx);
                 }
             }
             Err(err) => {
@@ -270,7 +310,12 @@ async fn start_stream(
         }
     });
     match ready_rx.await {
-        Ok(Ok(())) => Ok(StreamJob { stop, handle }),
+        Ok(Ok(monitor)) => Ok(StreamJob {
+            stop,
+            input_cancel,
+            monitor,
+            handle,
+        }),
         Ok(Err(err)) => {
             let _ = handle.await;
             Err(err)
@@ -285,44 +330,100 @@ async fn start_stream(
 /// Input backends are synchronous too; keep their entire lifecycle on a
 /// blocking worker, preserving input order without blocking Tokio's executor.
 struct InputJob {
-    sender: mpsc::Sender<InputEvent>,
-    handle: tokio::task::JoinHandle<()>,
+    sender: std::sync::mpsc::SyncSender<InputEvent>,
+    cancel: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    // Dropping this handle detaches the blocking task. A portal request can
+    // take time to finish, so disconnect must not wait for it.
+    _handle: tokio::task::JoinHandle<()>,
 }
 
-fn start_input_worker(backend: Option<String>) -> InputJob {
-    start_input_worker_with(move || platform::create_input_injector(backend.as_deref()))
+impl Drop for InputJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+fn start_input_worker(backend: Option<String>, connection: InputConnection) -> InputJob {
+    start_input_worker_with(Arc::clone(&connection.cancelled), move |_| {
+        platform::create_input_injector_for_connection(backend.as_deref(), connection)
+    })
 }
 
 fn start_input_worker_with(
-    create: impl Fn() -> Result<Box<dyn InputInjector>, InputError> + Send + 'static,
+    cancel: Arc<AtomicBool>,
+    create: impl FnOnce(Arc<AtomicBool>) -> Result<Box<dyn InputInjector>, InputError> + Send + 'static,
 ) -> InputJob {
-    let (sender, mut receiver) = mpsc::channel::<InputEvent>(64);
+    use std::sync::mpsc::RecvTimeoutError;
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<InputEvent>(64);
+    let ready = Arc::new(AtomicBool::new(false));
+    let worker_cancel = Arc::clone(&cancel);
+    let worker_ready = Arc::clone(&ready);
     let handle = tokio::task::spawn_blocking(move || {
-        let mut injector = None;
-        while let Some(event) = receiver.blocking_recv() {
-            if injector.is_none() {
-                injector = match create() {
-                    Ok(inj) => Some(inj),
-                    Err(err) => {
-                        warn!("input backend unavailable: {err}");
-                        None
-                    }
-                };
+        // The first event starts initialization, but is not replayed after
+        // approval: a press may have been released while the prompt was open.
+        loop {
+            if worker_cancel.load(Ordering::Acquire) {
+                return;
             }
-            if let Some(inj) = injector.as_mut() {
-                if let Err(err) = inj.inject(&event) {
-                    tracing::debug!("input injection failed: {err}");
-                }
+            match receiver.recv_timeout(Duration::from_millis(20)) {
+                Ok(_) => break,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+        if worker_cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let mut injector = match create(Arc::clone(&worker_cancel)) {
+            Ok(injector) => injector,
+            Err(err) => {
+                warn!("input backend unavailable: {err}; remote input is disabled for this stream, but video can continue");
+                return;
+            }
+        };
+        if worker_cancel.load(Ordering::Acquire) {
+            return;
+        }
+        worker_ready.store(true, Ordering::Release);
+        loop {
+            if worker_cancel.load(Ordering::Acquire) {
+                break;
+            }
+            match receiver.recv_timeout(Duration::from_millis(20)) {
+                Ok(event) => {
+                    if worker_cancel.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Err(err) = injector.inject(&event) {
+                        warn!("input injection failed; disabling input for this stream: {err}");
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Err(err) = injector.poll() {
+                        warn!("input backend stopped; disabling input for this stream: {err}");
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        worker_ready.store(false, Ordering::Release);
         // `injector` drops here, not on an async runtime worker.
     });
-    InputJob { sender, handle }
+    InputJob {
+        sender,
+        cancel,
+        ready,
+        _handle: handle,
+    }
 }
 
 /// Stop a running stream, if any, and wait for its thread to finish.
 async fn stop_stream(job: &mut Option<StreamJob>) {
     if let Some(job) = job.take() {
+        job.input_cancel.store(true, Ordering::Release);
         job.stop.store(true, Ordering::Relaxed);
         let _ = job.handle.await;
     }
@@ -337,8 +438,12 @@ fn stream_loop(
     mut encoder: OpenH264Encoder,
     fps: u32,
     stop: Arc<AtomicBool>,
+    input_cancel: Arc<AtomicBool>,
     tx: mpsc::Sender<ServerMessage>,
 ) {
+    // This guard drops before the capture argument, whose portal shutdown can
+    // block; input must be cancelled as soon as streaming stops.
+    let _cancel_input_on_exit = CancelOnDrop(input_cancel);
     let period = Duration::from_nanos(1_000_000_000 / u64::from(fps));
     let mut next = Instant::now();
     let mut n: u64 = 0;
@@ -447,31 +552,121 @@ mod tests {
         }
     }
 
+    async fn wait_until(mut predicate: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !predicate() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("worker did not reach expected state");
+    }
+
     #[tokio::test]
     async fn input_runtime_lifecycle_stays_on_blocking_worker() {
         let calls = Arc::new(AtomicUsize::new(0));
         let worker_calls = calls.clone();
-        let worker = start_input_worker_with(move || {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker = start_input_worker_with(cancel, move |_| {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             runtime.block_on(async {});
             Ok(Box::new(RuntimeInput {
                 runtime,
-                calls: worker_calls.clone(),
+                calls: worker_calls,
             }))
         });
         worker
             .sender
-            .send(InputEvent::PointerMove { x: 0.5, y: 0.5 })
-            .await
+            .try_send(InputEvent::PointerMove { x: 0.5, y: 0.5 })
             .unwrap();
+        wait_until(|| worker.ready.load(Ordering::Acquire)).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "trigger must not be replayed"
+        );
         worker
             .sender
-            .send(InputEvent::PointerMove { x: 0.3, y: 0.3 })
-            .await
+            .try_send(InputEvent::PointerMove { x: 0.3, y: 0.3 })
             .unwrap();
-        drop(worker.sender);
-        worker.handle.await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        wait_until(|| calls.load(Ordering::SeqCst) == 1).await;
+        drop(worker);
+        wait_until(|| calls.load(Ordering::SeqCst) == 2).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_initialization_cannot_inject_its_trigger() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let worker_calls = calls.clone();
+        let started = Arc::new(AtomicBool::new(false));
+        let worker_started = started.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker = start_input_worker_with(cancelled.clone(), move |cancel| {
+            worker_started.store(true, Ordering::Release);
+            while !cancel.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(Box::new(RuntimeInput {
+                runtime: tokio::runtime::Runtime::new().unwrap(),
+                calls: worker_calls,
+            }))
+        });
+        worker
+            .sender
+            .try_send(InputEvent::PointerMove { x: 0.5, y: 0.5 })
+            .unwrap();
+        wait_until(|| started.load(Ordering::Acquire)).await;
+        drop(worker);
+        assert!(cancelled.load(Ordering::Acquire));
+        // The sole call is Drop; no input was injected after cancellation.
+        wait_until(|| calls.load(Ordering::SeqCst) == 1).await;
+    }
+
+    #[tokio::test]
+    async fn stream_termination_cancels_pending_input_initialization() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let worker_calls = calls.clone();
+        let started = Arc::new(AtomicBool::new(false));
+        let worker_started = started.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker = start_input_worker_with(cancelled.clone(), move |cancel| {
+            worker_started.store(true, Ordering::Release);
+            while !cancel.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(Box::new(RuntimeInput {
+                runtime: tokio::runtime::Runtime::new().unwrap(),
+                calls: worker_calls,
+            }))
+        });
+        worker
+            .sender
+            .try_send(InputEvent::PointerMove { x: 0.5, y: 0.5 })
+            .unwrap();
+        wait_until(|| started.load(Ordering::Acquire)).await;
+        drop(CancelOnDrop(cancelled));
+        wait_until(|| calls.load(Ordering::SeqCst) == 1).await;
+        assert!(!worker.ready.load(Ordering::Acquire));
+        drop(worker);
+    }
+
+    #[tokio::test]
+    async fn input_creation_is_lazy_and_failure_does_not_retry() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let worker_attempts = Arc::clone(&attempts);
+        let worker = start_input_worker_with(Arc::new(AtomicBool::new(false)), move |_| {
+            worker_attempts.fetch_add(1, Ordering::SeqCst);
+            Err(InputError::Failed("portal unavailable".into()))
+        });
+        assert_eq!(attempts.load(Ordering::SeqCst), 0);
+        worker
+            .sender
+            .try_send(InputEvent::PointerMove { x: 0.5, y: 0.5 })
+            .unwrap();
+        wait_until(|| attempts.load(Ordering::SeqCst) == 1).await;
+        assert!(!worker.ready.load(Ordering::Acquire));
+        drop(worker);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
     }
 
     // Run under Xvfb and, separately, headless sway/portal in CI. Unlike a

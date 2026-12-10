@@ -17,7 +17,7 @@ use pipewire as pw;
 use pw::{properties::properties, spa};
 use tokio::runtime::Runtime;
 
-use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat};
+use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat, WaylandMonitor};
 use crate::input::{InputError, InputInjector};
 use foss_rdp_protocol::InputEvent;
 
@@ -35,7 +35,7 @@ fn portal_runtime() -> Result<&'static Runtime, String> {
 /// Open a portal ScreenCast session, including the OS consent flow.
 pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
     let runtime = portal_runtime().map_err(failed)?;
-    let (node_id, fd, size, session) = runtime.block_on(async {
+    let (node_id, fd, size, monitor, session) = runtime.block_on(async {
         let mut phase = "connecting to ScreenCast portal";
         tokio::time::timeout(Duration::from_secs(30), async {
             let portal = Screencast::new().await.map_err(failed)?;
@@ -68,12 +68,23 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
             ))?;
             let node_id = stream.pipe_wire_node_id();
             let size = stream.size().unwrap_or((0, 0));
+            let monitor = if response.streams().len() == 1
+                && stream.source_type() == Some(SourceType::Monitor)
+            {
+                Some(WaylandMonitor {
+                    position: stream.position(),
+                    size: stream.size(),
+                    mapping_id: stream.mapping_id().map(str::to_owned),
+                })
+            } else {
+                None
+            };
             phase = "opening PipeWire remote";
             let fd = portal
                 .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
                 .await
                 .map_err(failed)?;
-            Ok::<_, CaptureError>((node_id, fd, size, session))
+            Ok::<_, CaptureError>((node_id, fd, size, monitor, session))
         })
         .await
         .map_err(|_| CaptureError::Failed(format!("portal timed out while {phase}")))?
@@ -117,6 +128,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
         stop,
         runtime,
         session,
+        monitor,
         width: size.0.max(0) as u32,
         height: size.1.max(0) as u32,
     }))
@@ -427,6 +439,7 @@ struct WaylandCapture {
     stop: Arc<std::sync::atomic::AtomicBool>,
     runtime: &'static Runtime,
     session: ashpd::desktop::Session<Screencast>,
+    monitor: Option<WaylandMonitor>,
     width: u32,
     height: u32,
 }
@@ -438,6 +451,10 @@ impl Capture for WaylandCapture {
 
     fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    fn wayland_monitor(&self) -> Option<WaylandMonitor> {
+        self.monitor.clone()
     }
 
     fn capture(&mut self) -> Result<Frame, CaptureError> {
@@ -492,7 +509,12 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
         use ashpd::desktop::screencast::{
             CursorMode, Screencast, SelectSourcesOptions, SourceType,
         };
-        let portal = RemoteDesktop::new().await.map_err(input_failed)?;
+        // Only a definite absence of this interface is eligible for a
+        // future alternative backend. Denials and all later portal failures
+        // must remain errors, not authorization to bypass the portal.
+        let portal = RemoteDesktop::new()
+            .await
+            .map_err(remote_desktop_init_failed)?;
         let screencast = Screencast::new().await.map_err(input_failed)?;
         let session = portal
             .create_session(Default::default())
@@ -649,6 +671,17 @@ fn failed(error: impl std::fmt::Display) -> CaptureError {
     }
 }
 
+fn remote_desktop_init_failed(error: ashpd::Error) -> InputError {
+    match &error {
+        ashpd::Error::PortalNotFound(interface)
+            if interface.as_str() == "org.freedesktop.portal.RemoteDesktop" =>
+        {
+            InputError::RemoteDesktopUnavailable(error.to_string())
+        }
+        _ => input_failed(error),
+    }
+}
+
 fn input_failed(error: impl std::fmt::Display) -> InputError {
     let message = error.to_string();
     let lower = message.to_lowercase();
@@ -662,6 +695,33 @@ fn input_failed(error: impl std::fmt::Display) -> InputError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_missing_remote_desktop_interface_is_eligible_for_detection() {
+        let missing = ashpd::Error::PortalNotFound(
+            "org.freedesktop.portal.RemoteDesktop".try_into().unwrap(),
+        );
+        assert!(matches!(
+            remote_desktop_init_failed(missing),
+            InputError::RemoteDesktopUnavailable(_)
+        ));
+        let other =
+            ashpd::Error::PortalNotFound("org.freedesktop.portal.ScreenCast".try_into().unwrap());
+        assert!(matches!(
+            remote_desktop_init_failed(other),
+            InputError::Failed(_)
+        ));
+        assert!(matches!(
+            remote_desktop_init_failed(ashpd::Error::NoResponse),
+            InputError::Failed(_)
+        ));
+        assert!(matches!(
+            remote_desktop_init_failed(ashpd::Error::Response(
+                ashpd::desktop::ResponseError::Cancelled
+            )),
+            InputError::PermissionDenied(_)
+        ));
+    }
 
     /// End-to-end headless ScreenCast/PipeWire check. The wlroots portal can
     /// select its configured output without a chooser; other backends may
@@ -679,6 +739,17 @@ mod tests {
         }
         eprintln!("Wayland ScreenCast test: opening portal capture");
         let mut capture = open_capture().expect("open portal capture");
+        let monitor = capture.wayland_monitor().expect("single monitor metadata");
+        assert!(monitor.size.is_some(), "portal must report monitor size");
+        assert!(
+            monitor.position.is_some(),
+            "portal must report monitor position"
+        );
+        eprintln!("Wayland ScreenCast test: monitor {monitor:?}");
+        assert_eq!(
+            super::super::wayland_input_probe::probe_monitor(Some(&monitor)).unwrap(),
+            super::super::wayland_input_probe::ProbeResult::Candidate
+        );
         eprintln!("Wayland ScreenCast test: capturing first PipeWire frame");
         let frame = capture.capture().expect("capture PipeWire frame");
         frame.sanity_check().expect("frame geometry");

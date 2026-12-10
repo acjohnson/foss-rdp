@@ -47,6 +47,11 @@ cargo build --workspace
 cargo test --workspace
 ```
 
+On Linux, building the Wayland support also requires the PipeWire and
+libxkbcommon development packages (on Debian: `libpipewire-0.3-dev`,
+`libspa-0.2-dev`, and `libxkbcommon-dev`). Running the released Linux binaries
+requires the corresponding runtime libraries.
+
 The X11 integration tests (capture, MIT-SHM, XTEST) are `#[ignore]`d by
 default and need a display — run them headlessly with:
 
@@ -65,10 +70,11 @@ FOSS_RDP_RUN_WAYLAND_TESTS=1 cargo test -p foss-rdp-core \
 ```
 
 A separate ignored `remote_desktop_portal_injects_pointer` test is available
-for portal backends that implement RemoteDesktop. xdg-desktop-portal-wlr
-implements ScreenCast but not RemoteDesktop, so input verification needs a
-RemoteDesktop-capable backend and pre-authorized permission. Tests do not
-auto-accept user consent.
+for portal backends that implement RemoteDesktop and have pre-authorized
+permission. `scripts/test-wayland-headless.sh` also tests the wlroots virtual
+keyboard and pointer against an isolated Sway session and a `wev` window. Its
+test-only dialog substitute is confined to that isolated test process; real
+server connections always require local approval.
 
 For real-world frame rates build with optimizations (the M1 numbers —
 30 fps at 1280×720 — are from `--release`):
@@ -106,6 +112,66 @@ macOS server backends are not implemented. Wayland's portal chooses the
 screen and ignores the display index; it may ask for local consent. X11 uses
 the index as a screen number, while Windows uses a DXGI output index. Capture
 and input backends can be selected independently.
+
+#### Wayland control troubleshooting
+
+Screen sharing and remote control use separate portal interfaces. A working
+video stream does **not** imply that the RemoteDesktop portal is available:
+`xdg-desktop-portal-wlr`, for example, provides ScreenCast but not
+RemoteDesktop. If the server logs `input backend unavailable` and reports a
+missing RemoteDesktop frontend, input is unavailable even though video can
+continue. Input initialization begins with the first input event, which is
+not replayed after initialization; events received while approval is pending
+are also discarded. If initialization fails, input remains disabled for that
+stream; after fixing the portal or permissions, stop and restart the stream
+or reconnect to retry. The current clients do not show this failure in their
+UI, so check the server logs. The screen-sharing picker is not necessarily a
+remote-control authorization prompt.
+
+A compatible RemoteDesktop portal frontend must support the running Wayland
+compositor and grant pointer and keyboard access. Choosing `x11` for input in
+an Xwayland session does not provide control of the whole Wayland desktop.
+
+With automatic input selection, if the RemoteDesktop interface is **definitely
+absent**, the server can use the experimental wlroots virtual-input protocols.
+It requires a single seat, a single output matching the captured monitor, a
+usable single-layout XKB keymap, and a separate local control approval for each
+streaming connection. The local approval dialog uses `zenity`; if it cannot be
+shown or is denied, the stream remains view-only. Screen-sharing approval is
+not control approval. If the output, seat or keymap changes, input is disabled
+until the stream is restarted. Initial keyboard support covers the base and
+Shift levels of the compositor keymap; other layout features may not work yet.
+
+The portal remains preferred. A portal denial, timeout, or other transient
+failure **never** triggers the wlroots fallback. Explicit
+`--input-backend wayland` uses only the portal; leave input on `auto` to allow
+this fallback. Neither an advertised protocol nor an approval authenticates or
+encrypts the remote connection: use a trusted network or secure tunnel.
+
+The Linux server archive includes a read-only diagnostic. Run it as your
+normal desktop user from a terminal **inside the graphical Wayland session**:
+
+```sh
+python3 ./diagnose-wayland.py | tee wayland-diagnostic.txt
+```
+
+When running from a source checkout, use `python3 scripts/diagnose-wayland.py`
+instead. Python 3 is required; the optional `wayland-info` utility (normally
+in the `wayland-utils` package) provides protocol details. The report contains
+only session-type and availability summaries, not screen contents, monitor
+names, addresses, or full environment values. It is not uploaded anywhere;
+review `wayland-diagnostic.txt` before sharing it. A successful probe does not
+exercise input or grant control, and a missing or failed tool is reported as
+unknown rather than as an unsupported compositor.
+
+The Linux server archive also includes `wayland-input-test.html`, a local test
+page. On the server, open it in a browser (for example,
+`xdg-open ./wayland-input-test.html`), then connect remotely and interact with
+its test box. It shows movement, button, wheel and keyboard events; use Reset
+between clients and Generate report to copy results. It sends nothing over the
+network, but displays the keys you type: use only test text and review the
+report before sharing it. Screen-sharing and control prompts must still be
+approved separately. For a source checkout, the file is in `scripts/`.
 
 Existing `FOSS_RDP_ADDR`, `FOSS_RDP_FPS`, `FOSS_RDP_BITRATE`,
 `FOSS_RDP_NAME`, and `RUST_LOG` environment variables remain supported. CLI

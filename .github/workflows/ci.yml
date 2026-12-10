@@ -34,9 +34,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xwayland libpipewire-0.3-dev libspa-0.2-dev \
+          sudo apt-get install -y xvfb xwayland libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev \
             sway xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
-            pipewire wireplumber dbus-x11
+            pipewire wireplumber dbus-x11 wayland-utils wev
 
       - name: Format
         if: runner.os == 'Linux'
@@ -90,6 +90,7 @@ jobs:
             tar czf "foss-rdp-${version}-macos-arm64.tar.gz" -C pkg .
           else
             cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
+            cp scripts/diagnose-wayland.py scripts/wayland-input-test.html pkg/
             echo "ASSET_NAME=foss-rdp-${version}-linux-x86_64" >> "$GITHUB_ENV"
             tar czf "foss-rdp-${version}-linux-x86_64.tar.gz" -C pkg .
           fi
@@ -133,6 +134,9 @@ jobs:
             ../scripts/ci-failure-tail.sh /tmp/flutter-analyze.log
             exit "$code"
           fi
+
+      - name: Test
+        run: flutter test
 
   # Mobile build runners: verify the Android/iOS packaging path on every PR.
   flutter-android:
@@ -344,7 +348,7 @@ jobs:
 
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev
 
       - name: Build desktop native library
         shell: bash

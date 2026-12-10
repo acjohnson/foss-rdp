@@ -34,13 +34,14 @@ SWAY
 PIPEWIRE_PID=
 WIREPLUMBER_PID=
 SWAY_PID=
+WEV_PID=
 cleanup() {
-    for pid in "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+    for pid in "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
         if [[ -n "$pid" ]]; then
             kill "$pid" 2>/dev/null || true
         fi
     done
-    for pid in "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+    for pid in "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
         if [[ -n "$pid" ]]; then
             wait "$pid" 2>/dev/null || true
         fi
@@ -109,6 +110,16 @@ fi
 export WAYLAND_DISPLAY="${WAYLAND_SOCKET##*/}"
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR
 
+# Exercise the same read-only diagnostic included in Linux release archives.
+# The test expects these globals on the isolated headless Sway compositor; it
+# does not infer that their presence authorizes or proves working input.
+DIAGNOSTIC=$(python3 scripts/diagnose-wayland.py)
+printf '%s\n' "$DIAGNOSTIC"
+grep -Eq '^Seats: 1 advertised;' <<<"$DIAGNOSTIC"
+grep -Eq '^Outputs: 1 advertised;' <<<"$DIAGNOSTIC"
+grep -Eq '^Virtual keyboard: [1-9][0-9]* advertised; max version [1-9][0-9]*$' <<<"$DIAGNOSTIC"
+grep -Eq '^Virtual pointer: [1-9][0-9]* advertised; max version ([2-9]|[1-9][0-9]+)$' <<<"$DIAGNOSTIC"
+
 TEST_LOG="$XDG_RUNTIME_DIR/wayland-test.log"
 set +e
 timeout --signal=TERM --kill-after=5s 180s env \
@@ -124,9 +135,102 @@ if [[ "$TEST_STATUS" -eq 0 ]]; then
         >>"$TEST_LOG" 2>&1
     TEST_STATUS=$?
 fi
+if [[ "$TEST_STATUS" -eq 0 ]]; then
+    timeout --signal=TERM --kill-after=5s 60s env \
+        CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+        FOSS_RDP_RUN_WAYLAND_INPUT_PROBE_TESTS=1 cargo test -j3 -p foss-rdp-core \
+        probe_detects_headless_wlroots -- --ignored --nocapture \
+        >>"$TEST_LOG" 2>&1
+    TEST_STATUS=$?
+fi
+if [[ "$TEST_STATUS" -eq 0 ]]; then
+    # wev receives real input events on a focused Wayland surface. The Rust
+    # fixture creates an isolated synthetic seat keyboard for headless Sway;
+    # only the test approval callback bypasses an interactive dialog.
+    export SWAYSOCK="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'sway-ipc.*.sock' -print -quit)"
+    WEV_LOG="$XDG_RUNTIME_DIR/wev.log"
+    stdbuf -oL -eL wev >"$WEV_LOG" 2>&1 &
+    WEV_PID=$!
+    WEV_READY=false
+    for _ in $(seq 1 100); do
+        if swaymsg -t get_tree -r 2>/dev/null | grep -Eq '"app_id"\s*:\s*"wev"'; then
+            WEV_READY=true
+            break
+        fi
+        if ! kill -0 "$WEV_PID" 2>/dev/null; then break; fi
+        sleep 0.1
+    done
+    if [[ "$WEV_READY" != true ]]; then
+        echo "wev did not become ready" >>"$TEST_LOG"
+        TEST_STATUS=1
+    else
+        # Substitute only the dialog program inside this isolated test process;
+        # production always launches the real zenity on the server's PATH.
+        mkdir -p "$XDG_RUNTIME_DIR/test-bin"
+        cat > "$XDG_RUNTIME_DIR/test-bin/zenity" <<'ZENITY'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$FOSS_RDP_TEST_ZENITY_ARGS"
+exit 0
+ZENITY
+        chmod +x "$XDG_RUNTIME_DIR/test-bin/zenity"
+        timeout --signal=TERM --kill-after=5s 90s env \
+            PATH="$XDG_RUNTIME_DIR/test-bin:$PATH" \
+            FOSS_RDP_TEST_ZENITY_ARGS="$XDG_RUNTIME_DIR/zenity-args" \
+            CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+            FOSS_RDP_RUN_WLROOTS_INPUT_TESTS=1 cargo test -j3 -p foss-rdp-core \
+            wlroots_injects_events_in_headless_sway -- --ignored --nocapture \
+            >>"$TEST_LOG" 2>&1
+        TEST_STATUS=$?
+    fi
+    if [[ "$TEST_STATUS" -eq 0 ]]; then
+        if ! grep -Fxq -- '--default-cancel' "$XDG_RUNTIME_DIR/zenity-args" ||
+           ! grep -Fq '127.0.0.1:1234' "$XDG_RUNTIME_DIR/zenity-args" ||
+           ! grep -Fq 'not authenticated or encrypted' "$XDG_RUNTIME_DIR/zenity-args"; then
+            echo 'Production approval prompt did not contain the expected safeguards' >>"$TEST_LOG"
+            TEST_STATUS=1
+        fi
+        for expected in \
+            'wl_pointer\] motion:' \
+            'button: 272 \(left\), state: 1 \(pressed\)' \
+            'button: 272 \(left\), state: 0 \(released\)' \
+            'button: 273 \(right\), state: 1 \(pressed\)' \
+            'button: 273 \(right\), state: 0 \(released\)' \
+            'axis: 0 \(vertical\)' \
+            'key: 38; state: 1 \(pressed\)' \
+            'key: 38; state: 0 \(released\)' \
+            'key: 50; state: 1 \(pressed\)' \
+            'key: 50; state: 0 \(released\)' \
+            'key: 56; state: 1 \(pressed\)' \
+            'key: 56; state: 0 \(released\)'; do
+            if ! grep -Eq "$expected" "$WEV_LOG"; then
+                echo "Missing wev event: $expected" >>"$TEST_LOG"
+                TEST_STATUS=1
+            fi
+        done
+        # One unshifted A and one Shift+A, including release after Shift is
+        # lifted: both physical key presses and both releases must arrive.
+        for state in '1 \(pressed\)' '0 \(released\)'; do
+            count=$(grep -Ec "key: 38; state: $state" "$WEV_LOG")
+            if [[ "$count" -lt 2 ]]; then
+                echo "Expected two A events for state $state; saw $count" >>"$TEST_LOG"
+                TEST_STATUS=1
+            fi
+        done
+    fi
+    if [[ "$TEST_STATUS" -ne 0 ]]; then
+        echo 'wev output:' >>"$TEST_LOG"
+        cat "$WEV_LOG" >>"$TEST_LOG"
+    fi
+fi
 set -e
 if [[ "$TEST_STATUS" -ne 0 ]]; then
     echo "::error::Headless cargo test exited with status $TEST_STATUS"
+    # Keep the failing Rust assertion visible even if verbose wev output
+    # pushes it out of the final log tail.
+    while IFS= read -r line; do
+        line=${line//'%'/'%25'}
+        echo "::error title=wayland-test-failure::$line"
+    done < <(grep -n -E -A 5 'panicked|FAILED|rejected command|Missing wev|Expected two' "$TEST_LOG" | head -80)
     cat "$TEST_LOG"
     TEST_LOG_TAIL=$(tail -c 3000 "$TEST_LOG" | base64 -w0)
     echo "::error title=wayland-log-tail-base64::$TEST_LOG_TAIL"

@@ -13,15 +13,46 @@ pub mod linux;
 pub mod macos;
 #[cfg(target_os = "linux")]
 mod wayland;
+#[cfg(target_os = "linux")]
+mod wayland_consent;
+#[cfg(target_os = "linux")]
+mod wayland_input_probe;
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(target_os = "linux")]
+mod wlroots_input;
+#[cfg(target_os = "linux")]
+mod wlroots_keymap;
+#[cfg(target_os = "linux")]
+mod wlroots_protocols;
 
 // Android and iOS are client-only platforms: they contribute render and
 // input-*capture* backends (added together with the mobile clients), never
 // server capture/injector backends.
 
 use crate::capture::{Capture, CaptureError};
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+use crate::input::InputConnection;
 use crate::input::{InputError, InputInjector};
+
+/// Create an input backend for a live stream, using connection metadata for
+/// per-connection Wayland approval and capture/output matching.
+#[cfg(target_os = "linux")]
+pub fn create_input_injector_for_connection(
+    backend: Option<&str>,
+    connection: InputConnection,
+) -> Result<Box<dyn InputInjector>, InputError> {
+    linux::create_input_injector_for_connection(backend, connection)
+}
+
+/// Create an input backend for a live stream on non-Linux desktop platforms.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub fn create_input_injector_for_connection(
+    backend: Option<&str>,
+    _connection: InputConnection,
+) -> Result<Box<dyn InputInjector>, InputError> {
+    create_input_injector(backend)
+}
 
 /// Names of the capture backends available on this platform, best first.
 #[cfg(target_os = "linux")]

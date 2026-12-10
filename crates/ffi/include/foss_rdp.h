@@ -46,6 +46,7 @@ void frdp_frame_free(FrdpFrame *frame);
 
 /* Input APIs return 0 when queued and -1 for invalid/closed sessions. */
 int32_t frdp_session_pointer_move(FrdpSession *session, float x, float y);
+/* Button numbers: 1 = left, 2 = middle, 3 = right. */
 int32_t frdp_session_pointer_button(FrdpSession *session,
                                     uint8_t button,
                                     uint8_t pressed);

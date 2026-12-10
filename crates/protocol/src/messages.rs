@@ -86,6 +86,8 @@ pub enum InputEvent {
         x: f32,
         y: f32,
     },
+    /// Mouse button using the conventional X11 numbering for the first three
+    /// buttons: 1 = left, 2 = middle, 3 = right. Wheel events are separate.
     PointerButton {
         button: u8,
         pressed: bool,
