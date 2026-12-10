@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Experimental runtime only. Run on a disposable Ubuntu 22.04 x86_64 runner.
+# Experimental runtime only. Run on a disposable Ubuntu 24.04 x86_64 runner.
 set -euo pipefail
 work="${1:?usage: install-darling.sh WORK_DIRECTORY}"
 mkdir -p "$work"
