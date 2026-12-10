@@ -12,10 +12,11 @@ DARLING_INSTALL_TOOLS=0 bash scripts/apple/install-darling.sh /tmp/darling-insta
 # Do not expose the download token to guest runtime/engine execution.
 unset GH_TOKEN GITHUB_TOKEN
 export LLVM_BIN="$(llvm-config --bindir)"
+bash scripts/apple/extend-metal.sh "$PWD/experiment-results"
 # Darling runs as an unprivileged user inside the disposable container.
 useradd --create-home --uid 1001 darling-runner
 chown -R darling-runner:darling-runner experiment-results
 runuser -u darling-runner -- git config --global --add safe.directory "$FLUTTER_ROOT"
 runuser -u darling-runner -- env "FLUTTER_ROOT=$FLUTTER_ROOT" "LLVM_BIN=$LLVM_BIN" \
   "PATH=$FLUTTER_ROOT/bin:$PATH" dbus-run-session -- xvfb-run -a \
-  bash scripts/apple/probe-flutter-engine.sh "$PWD/experiment-results"
+  bash scripts/apple/probe-flutter-guest.sh "$PWD/experiment-results"
