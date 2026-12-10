@@ -26,7 +26,7 @@ sysroot="${system_library%/usr/lib/libSystem.B.dylib}"
 clang-18 -target x86_64-apple-macos10.15 -ffreestanding -fno-stack-protector \
   -Wall -Wextra -Werror -c scripts/apple/load-flutter-engine.c -o "$output/load-engine.o"
 /usr/lib/llvm-18/bin/ld64.lld -arch x86_64 -platform_version macos 10.15 10.15 \
-  -syslibroot "$sysroot" -o "$output/load-engine" "$output/load-engine.o" "$system_library"
+  -rpath /usr/lib/swift -syslibroot "$sysroot" -o "$output/load-engine" "$output/load-engine.o" "$system_library"
 if ! timeout --kill-after=10 90 darling shell "/Volumes/SystemRoot$output/load-engine" "/Volumes/SystemRoot$framework" > "$output/engine-load.log" 2>&1; then
   cat "$output/engine-load.log"
   echo 'Flutter macOS engine did not load under pinned Darling; see dependency/loader evidence.' >&2
