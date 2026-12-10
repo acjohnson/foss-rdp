@@ -385,6 +385,7 @@ fn start_input_worker_with(
         if worker_cancel.load(Ordering::Acquire) {
             return;
         }
+        info!(backend = injector.backend_name(), "input backend ready");
         worker_ready.store(true, Ordering::Release);
         loop {
             if worker_cancel.load(Ordering::Acquire) {

@@ -274,7 +274,7 @@ impl InputInjector for SendInputInjector {
                     send_mouse(
                         0,
                         0,
-                        ((dy * 120.0).round() as i32) as u32,
+                        ((-dy * 12.0).round() as i32) as u32,
                         MOUSEEVENTF_WHEEL,
                     )?;
                 }
@@ -282,7 +282,7 @@ impl InputInjector for SendInputInjector {
                     send_mouse(
                         0,
                         0,
-                        ((dx * 120.0).round() as i32) as u32,
+                        ((dx * 12.0).round() as i32) as u32,
                         MOUSEEVENTF_HWHEEL,
                     )?;
                 }

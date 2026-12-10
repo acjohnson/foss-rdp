@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xwayland libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev \
-            sway xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
+            sway labwc xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
             pipewire wireplumber dbus-x11 wayland-utils wev
 
       - name: Format
@@ -60,6 +60,11 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 7
         run: scripts/test-wayland-headless.sh
+
+      - name: Test Wayland input (headless labwc)
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: scripts/test-labwc-headless.sh
 
       - name: Upload resolved Cargo.lock for initial M2 dependency resolution
         if: always() && runner.os == 'Linux'

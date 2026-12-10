@@ -23,6 +23,7 @@ use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder}
 use foss_rdp_core::input::modifiers;
 use foss_rdp_protocol::{ClientMessage, InputEvent, ServerMessage};
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args_os()
@@ -257,6 +258,15 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     .map_err(|e| format!("failed to open window: {e}"))?;
     let target_fps = config.max_fps.map_or(info.fps, |limit| info.fps.min(limit));
     window.set_target_fps(target_fps.max(1) as usize);
+    // minifb's Wayland backend reports scroll in Wayland surface coordinates;
+    // its X11 and other desktop backends report wheel ticks with the opposite
+    // sign. Use the actual window handle, not WAYLAND_DISPLAY, because minifb
+    // can fall back to X11 even in a Wayland session.
+    let scroll_backend = match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Wayland(_)) => ScrollBackend::Wayland,
+        Ok(RawWindowHandle::Win32(_)) => ScrollBackend::Windows,
+        _ => ScrollBackend::Ticks,
+    };
 
     let mut buf = vec![0u32; w * h];
     let mut latest: Option<Frame> = None;
@@ -305,6 +315,13 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
+            if let Some((x, y)) = window.get_scroll_wheel() {
+                let (dx, dy) = normalize_scroll(x, y, scroll_backend);
+                if dx != 0.0 || dy != 0.0 {
+                    input_tx.blocking_send(InputEvent::Wheel { dx, dy }).ok();
+                }
+            }
+
             // Keys: diff the currently-down set against the previous frame.
             let current: HashSet<Key> = window.get_keys().into_iter().collect();
             let mods = modifiers_from(&current);
@@ -339,6 +356,25 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let _ = worker.join();
     println!("disconnected");
     Ok(())
+}
+
+// Positive values mean scrolling right/down; one conventional wheel step is
+// approximately 10 Wayland surface units. This is an approximation for
+// minifb's non-Wayland backends, which report wheel ticks rather than pixels.
+#[derive(Clone, Copy)]
+enum ScrollBackend {
+    Wayland,
+    Windows,
+    Ticks,
+}
+
+fn normalize_scroll(x: f32, y: f32, backend: ScrollBackend) -> (f32, f32) {
+    match backend {
+        ScrollBackend::Wayland => (x, y),
+        // minifb scales Windows' 120-unit wheel detent by 0.1, to 12.
+        ScrollBackend::Windows => (-x * (10.0 / 12.0), -y * (10.0 / 12.0)),
+        ScrollBackend::Ticks => (-x * 10.0, -y * 10.0),
+    }
 }
 
 // Protocol button numbers follow X11: left = 1, middle = 2, right = 3.
@@ -376,6 +412,20 @@ fn modifiers_from(keys: &HashSet<Key>) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_is_normalized_for_wayland_and_tick_backends() {
+        assert_eq!(
+            normalize_scroll(2.0, -15.0, ScrollBackend::Wayland),
+            (2.0, -15.0)
+        );
+        assert_eq!(
+            normalize_scroll(-1.0, 1.0, ScrollBackend::Ticks),
+            (10.0, -10.0)
+        );
+        let (_, dy) = normalize_scroll(0.0, 12.0, ScrollBackend::Windows);
+        assert!((dy + 10.0).abs() < 0.001);
+    }
 
     #[test]
     fn mouse_buttons_follow_protocol_numbering() {

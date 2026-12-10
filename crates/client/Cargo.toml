@@ -27,3 +27,4 @@ tokio = { workspace = true }
 # the Flutter FFI graph links) must keep compiling for Android/iOS.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 minifb = { workspace = true }
+raw-window-handle = "0.6"

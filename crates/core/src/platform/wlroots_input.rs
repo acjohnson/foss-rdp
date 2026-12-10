@@ -560,6 +560,7 @@ impl InputInjector for WlrootsInput {
                     9 => 0x115,
                     _ => return Ok(()),
                 };
+                tracing::debug!(button, evdev_code = code, pressed, "wlroots pointer button");
                 let changed = if pressed {
                     self.held_buttons.insert(code)
                 } else {
@@ -600,6 +601,9 @@ impl InputInjector for WlrootsInput {
                 } else {
                     take_held_key(&mut self.held_keys, &self.keymap, keysym)
                 };
+                if (0xff51..=0xff54).contains(&keysym) {
+                    tracing::debug!(keysym, keycode, pressed, "wlroots arrow key");
+                }
                 self.keyboard.modifiers(
                     self.keymap.depressed_modifiers(modifiers),
                     0,
@@ -613,6 +617,13 @@ impl InputInjector for WlrootsInput {
             InputEvent::Wheel { dx, dy } => {
                 if !dx.is_finite() || !dy.is_finite() {
                     return Err(failed("invalid scroll delta"));
+                }
+                tracing::debug!(dx, dy, "wlroots scroll");
+                // The wire event carries continuous deltas, not wheel-detent
+                // metadata. Advertising them as wheel events with no discrete
+                // steps can cause compositor clients to discard the scroll.
+                if dx != 0.0 || dy != 0.0 {
+                    self.pointer.axis_source(wl_pointer::AxisSource::Continuous);
                 }
                 if dx != 0.0 {
                     self.pointer.axis(
@@ -737,7 +748,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires isolated headless sway and a focused Wayland event viewer"]
+    #[ignore = "requires an isolated headless wlroots compositor and focused Wayland event viewer"]
     fn wlroots_injects_events_in_headless_sway() {
         if std::env::var_os("FOSS_RDP_RUN_WLROOTS_INPUT_TESTS").is_none() {
             eprintln!("skipping: isolated wlroots input test is not enabled");
@@ -772,7 +783,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         for event in [
             InputEvent::PointerMove { x: 0.25, y: 0.25 },
-            InputEvent::PointerMove { x: 0.75, y: 0.75 },
+            InputEvent::PointerMove { x: 0.5, y: 0.5 },
             InputEvent::PointerButton {
                 button: 1,
                 pressed: true,
@@ -781,7 +792,55 @@ mod tests {
                 button: 1,
                 pressed: false,
             },
+            InputEvent::PointerButton {
+                button: 2,
+                pressed: true,
+            },
+            InputEvent::PointerButton {
+                button: 2,
+                pressed: false,
+            },
             InputEvent::Wheel { dx: 0.0, dy: 30.0 },
+            InputEvent::Key {
+                keysym: 0xff51,
+                pressed: true,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff51,
+                pressed: false,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff52,
+                pressed: true,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff52,
+                pressed: false,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff53,
+                pressed: true,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff53,
+                pressed: false,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff54,
+                pressed: true,
+                modifiers: 0,
+            },
+            InputEvent::Key {
+                keysym: 0xff54,
+                pressed: false,
+                modifiers: 0,
+            },
             InputEvent::Key {
                 keysym: 0x61,
                 pressed: true,
@@ -830,6 +889,12 @@ mod tests {
         std::thread::sleep(Duration::from_millis(250));
         // The shell harness asserts that wev actually observed the events,
         // including release of the held key and button during Drop.
+
+        // The isolated labwc harness also exercises the event sequence above;
+        // the output-change assertions below require Sway's IPC commands.
+        if std::env::var_os("FOSS_RDP_TEST_LABWC").is_some() {
+            return;
+        }
 
         // An output change during approval must invalidate the candidate
         // before any virtual devices are opened. This compositor is isolated

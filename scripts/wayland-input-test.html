@@ -20,6 +20,7 @@
     .value { font-size: 1.05rem; font-weight: 600; }
     button { border: 0; border-radius: 8px; background: #6ee0bd; color: #10251e;
       padding: 10px 15px; margin-right: 8px; font-weight: 700; cursor: pointer; }
+    input { box-sizing: border-box; width: 100%; padding: 12px; color: #e4edf4; background: #1b2b38; border: 1px solid #547382; border-radius: 8px; }
     textarea { box-sizing: border-box; width: 100%; min-height: 150px; margin-top: 12px;
       color: #e4edf4; background: #1b2b38; border: 1px solid #547382; border-radius: 8px; padding: 12px; }
     .small { font-size: .9rem; color: #b8c9d5; }
@@ -42,27 +43,35 @@
     <div class="card"><div class="label">Last keyboard event</div><div class="value" id="keyboard">No key received</div></div>
     <div class="card"><div class="label">Keys currently held</div><div class="value" id="held">None</div></div>
     <div class="card"><div class="label">Focus</div><div class="value" id="focus">Click the test area</div></div>
+    <div class="card"><div class="label">Arrow keys seen</div><div class="value" id="arrows">None</div></div>
+    <div class="card"><div class="label">Shift key down / up</div><div class="value" id="shifts">0 / 0</div></div>
   </div>
+  <p><label for="typing">Text field: try typing and moving the caret with the arrows (not included in the report)</label></p>
+  <input id="typing" type="text" autocomplete="off" placeholder="Use non-private test text only">
+  <p class="small">Click the test box again to record event counts.</p>
   <button type="button" id="reset">Reset</button>
   <button type="button" id="report">Generate report</button>
   <textarea id="summary" readonly aria-label="Report to copy and share" placeholder="Generate a report, then review and copy it here."></textarea>
   <script>
     'use strict';
     const surface = document.getElementById('surface');
-    const output = Object.fromEntries(['pointer', 'buttons', 'wheel', 'keyboard', 'held', 'focus', 'summary']
+    const output = Object.fromEntries(['pointer', 'buttons', 'wheel', 'keyboard', 'held', 'focus', 'arrows', 'shifts', 'summary']
       .map(name => [name, document.getElementById(name)]));
     const names = {0: 'left', 1: 'middle', 2: 'right'};
-    let counts, held, lastKey, position, lastWheel, buttonDetails;
+    let counts, held, arrows, lastKey, position, lastWheel, buttonDetails;
 
     function reset() {
       counts = {move: 0, wheel: 0, keyDown: 0, keyUp: 0, leftDown: 0, leftUp: 0,
-        middleDown: 0, middleUp: 0, rightDown: 0, rightUp: 0};
-      held = new Set(); lastKey = ''; position = ''; lastWheel = ''; buttonDetails = '';
+        middleDown: 0, middleUp: 0, rightDown: 0, rightUp: 0, shiftDown: 0, shiftUp: 0};
+      held = new Set(); arrows = new Set(); lastKey = ''; position = ''; lastWheel = ''; buttonDetails = '';
       output.pointer.textContent = 'No movement received';
       output.buttons.textContent = 'None received';
       output.wheel.textContent = 'No scroll received';
       output.keyboard.textContent = 'No key received';
       output.held.textContent = 'None';
+      output.arrows.textContent = 'None';
+      output.shifts.textContent = '0 / 0';
+      document.getElementById('typing').value = '';
       output.focus.textContent = document.activeElement === surface ? 'Test area focused' : 'Click the test area';
       output.summary.value = '';
     }
@@ -96,6 +105,13 @@
       surface.addEventListener(type, event => {
         const down = type === 'keydown';
         if (down) { counts.keyDown++; held.add(event.code); } else { counts.keyUp++; held.delete(event.code); }
+        if (down && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) {
+          arrows.add(event.code); output.arrows.textContent = [...arrows].join(', ');
+        }
+        if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') {
+          counts[down ? 'shiftDown' : 'shiftUp']++;
+          output.shifts.textContent = `${counts.shiftDown} / ${counts.shiftUp}`;
+        }
         lastKey = `${down ? 'down' : 'up'}: ${event.key} (${event.code}); Shift=${event.shiftKey}, Ctrl=${event.ctrlKey}, Alt=${event.altKey}, Meta=${event.metaKey}`;
         output.keyboard.textContent = lastKey; showHeld(); event.preventDefault();
       });
@@ -110,6 +126,8 @@
         `Right button down/up: ${counts.rightDown}/${counts.rightUp}`,
         `Wheel events: ${counts.wheel}; last: ${lastWheel || 'none'}`,
         `Key down/up events: ${counts.keyDown}/${counts.keyUp}`,
+        `Arrow keys seen: ${[...arrows].join(', ') || 'none'}`,
+        `Shift down/up events: ${counts.shiftDown}/${counts.shiftUp}`,
         `Last key event: ${lastKey || 'none'}`,
         `Keys still held: ${[...held].join(', ') || 'none'}`,
         `Last button event: ${buttonDetails || 'none'}`,
