@@ -1,8 +1,8 @@
 //! Local approval for a single remote-control connection.
 //!
 //! This is separate from ScreenCast consent. A screen-sharing approval must
-//! never be treated as consent to inject input. The prompt is not yet wired to
-//! the experimental wlroots input path.
+//! never be treated as consent to inject input. The experimental wlroots
+//! input path asks for this approval for each live connection.
 
 use std::net::SocketAddr;
 use std::process::{Child, Command, Stdio};

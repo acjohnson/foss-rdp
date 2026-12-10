@@ -69,18 +69,19 @@ All backends implement two traits from `crates/core`:
   `org.freedesktop.portal.ScreenCast` session and obtains its PipeWire remote;
   pipewire-rs consumes the selected monitor stream. The portal owns the
   consent flow, and `WAYLAND_DISPLAY` selects this backend by default.
-- **Input injection:** ashpd's `RemoteDesktop` portal requests pointer and
-  keyboard access and injects absolute pointer, button, keysym, and wheel
-  events. Consent denial is surfaced as a permission error.
+- **Input injection:** ashpd's `RemoteDesktop` portal is preferred. When its
+  interface is definitely absent, automatic selection can use wlroots virtual
+  keyboard and pointer protocols for a matching single-monitor capture, after
+  explicit local approval for each connection. Portal denial or failure never
+  triggers fallback. Missing approval or support leaves the stream view-only.
 - **Verification:** an ignored headless portal/PipeWire integration test
   checks a captured BGRA frame. A separate ignored test exercises pointer
-  injection on RemoteDesktop-capable portals. xdg-desktop-portal-wlr provides
-  ScreenCast but not RemoteDesktop, so it cannot run the input test; ordinary
-  unit tests do not open dialogs.
-- **Known follow-ups:** direct wlroots protocols (`wlr-screencopy`,
-  `wlr-virtual-pointer`) may reduce latency later. PipeWire delivers CPU
-  frames in this slice; DMA-BUF and cursor metadata optimizations remain
-  future work.
+  injection on RemoteDesktop-capable portals. Headless Sway tests also observe
+  direct virtual-input events in a Wayland window with a test-only consent
+  substitute; they do not replace interactive compositor-specific testing.
+- **Known follow-ups:** wlroots input is experimental and initially supports one
+  output and one keyboard layout. PipeWire delivers CPU frames in this slice;
+  DMA-BUF and cursor metadata optimizations remain future work.
 
 ### 3.2 X11 and Xlibre — **implemented (M1)**
 
