@@ -14,21 +14,31 @@ if [ -z "$system_library" ]; then
 fi
 sysroot="${system_library%/usr/lib/libSystem.B.dylib}"
 file "$system_library"
-clang-18 -target x86_64-apple-macos10.15 -ffreestanding -fno-stack-protector \
+timeout --kill-after=10 30 clang-18 -target x86_64-apple-macos10.15 -ffreestanding -fno-stack-protector \
   -Wall -Wextra -Werror -c "$source_file" -o "$output/darling-probe.o"
-/usr/lib/llvm-18/bin/ld64.lld -arch x86_64 -platform_version macos 10.15 10.15 \
+timeout --kill-after=10 30 /usr/lib/llvm-18/bin/ld64.lld -arch x86_64 -platform_version macos 10.15 10.15 \
   -syslibroot "$sysroot" -o "$output/darling-probe" "$output/darling-probe.o" "$system_library"
 file "$output/darling-probe" | tee "$output/file.txt"
 grep -q 'Mach-O 64-bit x86_64 executable' "$output/file.txt"
 # Prefix initialization and each probe have independent, bounded timeouts.
-timeout 90 darling shell /bin/echo DARLING_SHELL_OK | tee "$output/shell.log"
+if ! timeout --kill-after=10 60 darling shell /bin/echo DARLING_SHELL_OK > "$output/shell.log" 2>&1; then
+  cat "$output/shell.log"
+  echo 'Darling shell initialization failed or exceeded 60 seconds' >&2
+  exit 1
+fi
+cat "$output/shell.log"
 grep -Fx DARLING_SHELL_OK "$output/shell.log"
 arguments=("/Volumes/SystemRoot$output/darling-probe")
 if [ "$#" -gt 1 ]; then
   dylib="$(realpath "$2")"
   arguments+=("/Volumes/SystemRoot$dylib")
 fi
-timeout 60 darling shell "${arguments[@]}" | tee "$output/runtime.log"
+if ! timeout --kill-after=10 60 darling shell "${arguments[@]}" > "$output/runtime.log" 2>&1; then
+  cat "$output/runtime.log"
+  echo 'Darling Mach-O execution failed or exceeded 60 seconds' >&2
+  exit 1
+fi
+cat "$output/runtime.log"
 grep -Fx DARLING_LIBC_OK "$output/runtime.log"
 if [ "$#" -gt 1 ]; then
   grep -Fx FOSS_RDP_DYLIB_ABI_OK "$output/runtime.log"

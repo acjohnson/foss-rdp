@@ -38,6 +38,7 @@ jobs:
           }
 
       - name: Compile and execute Mach-O runtime probe on Linux
+        timeout-minutes: 5
         run: |
           set -o pipefail
           bash scripts/apple/probe-darling.sh "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/probe.log || {
