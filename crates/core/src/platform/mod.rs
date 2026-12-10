@@ -13,6 +13,11 @@ pub mod linux;
 pub mod macos;
 #[cfg(target_os = "linux")]
 mod wayland;
+// The approval helper is an isolated foundation only. It must not be wired
+// to direct input until connection cancellation and capture matching exist.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+mod wayland_consent;
 #[cfg(target_os = "linux")]
 mod wayland_input_probe;
 #[cfg(target_os = "windows")]
