@@ -97,7 +97,7 @@ impl PulsePlayback {
                 || Ok(packet.data.len() - packet.offset),
                 |device| device.write(&packet.data[packet.offset..]),
             ) {
-                Ok(0) => return Err(io::Error::other("audio playback pipe closed")),
+                Ok(0) => return Err(io::Error::other("native audio playback closed")),
                 Ok(n) => {
                     packet.offset += n;
                     if packet.offset == packet.data.len() {

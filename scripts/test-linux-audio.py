@@ -203,7 +203,17 @@ def run():
                              and media['latest_server_stamp_gap_video_minus_audio_us'] is not None)
                     return report if ready else None
                 progress(f'cycle {cycle} playback requested')
-                report = wait_for(enough, 15)
+                try:
+                    report = wait_for(enough, 15)
+                except Exception:
+                    last = snapshot()
+                    summary = {key: last.get(key) for key in ('audio', 'media_timing', 'connection')}
+                    summary['video_frames_polled'] = frames
+                    print('::notice::Audio timeout snapshot ' + json.dumps(summary, separators=(',', ':')), flush=True)
+                    for kind in ('sink-inputs', 'source-outputs'):
+                        detail = pactl('list', 'short', kind).stdout.strip().replace('\n', '; ')
+                        print('::notice::Audio native ' + kind + ' ' + detail, flush=True)
+                    raise
                 progress(f'cycle {cycle} received packets')
                 media = report['media_timing']
                 assert media['generation'] == report['connection']['generation']
