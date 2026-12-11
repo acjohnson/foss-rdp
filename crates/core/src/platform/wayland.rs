@@ -20,6 +20,29 @@ use tokio::runtime::Runtime;
 use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat, WaylandMonitor};
 use crate::input::{InputError, InputInjector};
 use foss_rdp_protocol::InputEvent;
+use futures_util::{Stream, StreamExt};
+
+struct PortalWatch {
+    closed: Arc<std::sync::atomic::AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl PortalWatch {
+    fn new(runtime: &Runtime, stream: impl Stream + Send + 'static) -> Self {
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&closed);
+        let task = runtime.spawn(async move {
+            futures_util::pin_mut!(stream);
+            let _ = stream.next().await;
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        });
+        Self { closed, task }
+    }
+    fn closed(&self) -> bool { self.closed.load(std::sync::atomic::Ordering::Acquire) }
+}
+impl Drop for PortalWatch {
+    fn drop(&mut self) { self.task.abort(); }
+}
+
 
 // ashpd/zbus may share a session-bus connection across portal proxies. Its
 // background tasks must outlive individual capture/input sessions; dropping a
@@ -35,7 +58,7 @@ fn portal_runtime() -> Result<&'static Runtime, String> {
 /// Open a portal ScreenCast session, including the OS consent flow.
 pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
     let runtime = portal_runtime().map_err(failed)?;
-    let (node_id, fd, size, monitor, session) = runtime.block_on(async {
+    let (node_id, fd, size, monitor, session, watch) = runtime.block_on(async {
         let mut phase = "connecting to ScreenCast portal";
         tokio::time::timeout(Duration::from_secs(30), async {
             let portal = Screencast::new().await.map_err(failed)?;
@@ -44,6 +67,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
                 .create_session(Default::default())
                 .await
                 .map_err(failed)?;
+            let watch = PortalWatch::new(runtime, session.receive_closed().await.map_err(failed)?);
             phase = "selecting screen sources";
             portal
                 .select_sources(
@@ -84,7 +108,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
                 .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
                 .await
                 .map_err(failed)?;
-            Ok::<_, CaptureError>((node_id, fd, size, monitor, session))
+            Ok::<_, CaptureError>((node_id, fd, size, monitor, session, watch))
         })
         .await
         .map_err(|_| CaptureError::Failed(format!("portal timed out while {phase}")))?
@@ -129,6 +153,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
         runtime,
         session,
         monitor,
+        watch,
         width: size.0.max(0) as u32,
         height: size.1.max(0) as u32,
     }))
@@ -438,6 +463,7 @@ struct WaylandCapture {
     worker: Option<JoinHandle<()>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     runtime: &'static Runtime,
+    watch: PortalWatch,
     session: ashpd::desktop::Session<Screencast>,
     monitor: Option<WaylandMonitor>,
     width: u32,
@@ -458,6 +484,7 @@ impl Capture for WaylandCapture {
     }
 
     fn capture(&mut self) -> Result<Frame, CaptureError> {
+        if self.watch.closed() { return Err(failed("screen-sharing permission revoked")); }
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return Err(CaptureError::Failed("PipeWire worker stopped".into()));
         }
@@ -505,7 +532,7 @@ impl Drop for WaylandCapture {
 pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
     use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
     let runtime = portal_runtime().map_err(input_failed)?;
-    let (portal, session, stream_id, width, height) = runtime.block_on(async {
+    let (portal, session, stream_id, width, height, watch) = runtime.block_on(async {
         use ashpd::desktop::screencast::{
             CursorMode, Screencast, SelectSourcesOptions, SourceType,
         };
@@ -520,6 +547,7 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
             .create_session(Default::default())
             .await
             .map_err(input_failed)?;
+        let watch = PortalWatch::new(runtime, session.receive_closed().await.map_err(input_failed)?);
         portal
             .select_devices(
                 &session,
@@ -555,6 +583,7 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
             stream.pipe_wire_node_id(),
             width.max(1) as f64,
             height.max(1) as f64,
+            watch,
         ))
     })?;
     Ok(Box::new(PortalInput {
@@ -565,6 +594,7 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
         width,
         height,
         held: Vec::new(),
+        watch,
     }))
 }
 
@@ -576,9 +606,14 @@ struct PortalInput {
     width: f64,
     height: f64,
     held: Vec<InputEvent>,
+    watch: PortalWatch,
 }
 
 impl InputInjector for PortalInput {
+    fn poll(&mut self) -> Result<(), InputError> {
+        if self.watch.closed() { return Err(input_failed("control permission revoked")); }
+        Ok(())
+    }
     fn release_all(&mut self) -> Result<(), InputError> {
         let held = self.held.clone();
         let mut failure = None;
@@ -602,6 +637,7 @@ impl InputInjector for PortalInput {
     }
 
     fn inject(&mut self, event: &InputEvent) -> Result<(), InputError> {
+        self.poll()?;
         // Record attempted presses before the portal call: a lost reply can
         // mean the event was applied. Failed releases remain eligible to retry.
         let identity = |a: &InputEvent, b: &InputEvent| match (a, b) {
