@@ -1,6 +1,16 @@
-# foss-rdp
+<p align="center">
+  <img src="assets/icons/foss-rdp-client-128.png" width="96" alt="foss-rdp client icon">
+</p>
 
-**High-performance, cross-platform remote desktop for local networks.**
+<h1 align="center">foss-rdp</h1>
+<p align="center"><strong>Your desktop. Across the room. Across your devices.</strong></p>
+<p align="center">Open-source remote desktop, built LAN-first with Rust + Flutter.</p>
+<p align="center">
+  <a href="https://github.com/acjohnson/foss-rdp/releases/tag/edge">Download edge builds</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="M4.md">M4 progress</a> ·
+  <a href="ARCHITECTURE.md">Architecture</a>
+</p>
 
 foss-rdp is an open-source remote desktop system built for speed and stability
 on LANs (Wi-Fi and wired Ethernet). A single server runs on **Windows** or
@@ -23,7 +33,24 @@ a permission bypass. X11/Xlibre and Windows use native capture/input backends.
 on trusted networks. The screen picker may begin sharing immediately after a
 selection; it is separate from remote-control approval.
 
-## Goals
+## Quick start
+
+1. Download the matching server/CLI archive and Flutter client from
+   [edge releases](https://github.com/acjohnson/foss-rdp/releases/tag/edge).
+   These are development builds, not a hardened production release.
+2. On a **trusted LAN**, start `foss-rdp-server` on the desktop you want to share.
+   Allow TCP port **4891** through the local firewall only for that network.
+3. Open the Flutter client on another device, enter the server's LAN address,
+   and connect. On Wayland, select a screen in the local picker; remote control
+   requires separate local approval when applicable.
+
+**What works today:** H.264 screen streaming, remote pointer/keyboard input,
+resizable Flutter clients, native Linux/Windows capture paths, and portal-based
+Wayland sharing. **What comes next:** measured stability under adverse network
+conditions, latency/damage work, and optional audio. No audio, clipboard sync,
+or authentication/encryption yet. See [platform support](#platform-support).
+
+## Design goals
 
 - **LAN-first performance** — hardware-accelerated capture and H.264 encoding,
   a pipeline designed around frame deadlines rather than around convenience.
@@ -270,7 +297,8 @@ builds feed the release.
   decode/viewer → XTEST input, verified at interactive frame rates
 - **M2 (done)** — Wayland (xdg-desktop-portal ScreenCast/RemoteDesktop over
   PipeWire) and Windows DXGI capture/SendInput
-- **M3** — Flutter client UIs on all five platforms
+- **M3 (implemented; platform verification varies)** — Flutter client UIs on all five platforms
+- **M4 (in progress)** — [LAN stability, latency, damage capture, and audio](M4.md)
 - **v1** — audio, clipboard sync, multi-monitor, pairing/authentication
 - **v2** — file transfer, printing, mature Android/iOS clients
 - **later** — QUIC transport, AV1, additional client platforms
@@ -305,24 +333,14 @@ normally retains its own taskbar icon. The CLI viewer has an embedded X11 window
 icon; native Wayland CLI app-ID matching remains follow-up work. These additions
 are available only in builds containing the icon changes, not older edge bundles.
 
-See [icon design and platform limits](assets/icons/README.md). Actual Flutter
-screenshots are on hold; the artwork above is not a UI screenshot.
+See [icon design and platform limits](assets/icons/README.md). The icons above
+are artwork, not UI screenshots.
 
-## Apple-on-Linux build experiment
+## macOS builds, without a Mac Flutter build runner
 
-We are investigating a Linux-only replacement for scarce hosted Mac runners.
-Darling now runs the actual cross-built x86_64 Rust FFI dylib through ping,
-streaming, H.264 decoding, pixel validation, and reconnect checks in Linux CI.
-ARM64 macOS and iOS-device static-library object builds also pass. The official
-Flutter macOS engine now loads with isolated compatibility additions, including
-a real MPS bilinear compute resize checked against CPU reference pixels in 48
-shared/private-texture cases. Linux also builds the actual debug Dart assets and
-a macOS app shell that starts Dart under Darling. **Correct UI rendering and
-presentation are hard blocked by independently reproduced shader compiler/translator
-gaps**. Synthetic native pointer/key delivery now passes with an isolated AppKit
-backing-coordinate correction; complete host input is still unproven. Linux-hosted production ARM64 release AOT, launcher/FFI linking, ad-hoc signing,
-and bundle/ZIP static audits now pass. CI uses that archive for the existing macOS
-Flutter release asset, with partial validation explicitly included in the app.
-ARM64 runtime and iOS packaging/runtime are unproven; Mac runners remain for iOS
-and native CLI/test coverage, not the Flutter macOS archive. See [evidence, reproduction, and remaining gates](docs/apple-builds.md).
-Flutter screenshots are on hold while this experiment is prioritized.
+The macOS Flutter archive is now **compiled and packaged on Linux**: real ARM64
+release AOT, native launcher, Rust FFI, ad-hoc signing, and static bundle/ZIP audits.
+This is build evidence, **not** ARM64 runtime, rendering, complete input, or
+Gatekeeper/notarization validation. Mac runners still cover iOS and native
+CLI/tests. Darling shader compatibility is deferred, not hidden behind a
+successful compile. See the [validation record](docs/apple-builds.md).

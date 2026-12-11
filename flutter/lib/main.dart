@@ -197,7 +197,7 @@ class _ConnectPageState extends State<ConnectPage> {
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      'Private, direct connections over your LAN',
+                      'Direct connections. Trusted networks only.',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: colors.onSurfaceVariant,

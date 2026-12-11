@@ -29,3 +29,6 @@ Thumbs.db
 # Apple/Linux proof-of-concept downloads and evidence
 .cache/
 /experiment-results/
+
+# Reproducible native UI capture output
+/screenshot-results/
