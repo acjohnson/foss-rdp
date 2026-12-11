@@ -31,7 +31,9 @@ async fn start(connection: &mut FramedConnection, width: u32, color: [u8; 4], au
             version: PROTOCOL_VERSION,
             server_name: "reconnect-test".into(),
             auth_required: false,
-            audio: audio.then(|| AUDIO_FORMAT.into()), resumption: None, })
+            audio: audio.then(|| AUDIO_FORMAT.into()),
+            resumption: None,
+        })
         .await
         .unwrap();
     assert!(matches!(

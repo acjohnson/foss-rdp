@@ -455,7 +455,9 @@ mod tests {
                         version: PROTOCOL_VERSION,
                         server_name: "ffi-test".into(),
                         auth_required: false,
-                        audio: None, resumption: None, })
+                        audio: None,
+                        resumption: None,
+                    })
                     .await
                     .unwrap();
                 let start: ClientMessage = connection.recv_message().await.unwrap().unwrap();

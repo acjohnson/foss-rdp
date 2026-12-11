@@ -135,11 +135,31 @@ impl Client {
 
     /// Attempt bounded resumption. Rejection explicitly falls back to fresh
     /// authorization; transient transport errors preserve the old token.
-    pub(crate) async fn resume_stream(&mut self, token: &str, display: u32) -> Result<StreamInfo, ClientError> {
-        self.conn.send(&ClientMessage::ResumeStream { token: token.to_owned(), display }).await?;
+    pub(crate) async fn resume_stream(
+        &mut self,
+        token: &str,
+        display: u32,
+    ) -> Result<StreamInfo, ClientError> {
+        self.conn
+            .send(&ClientMessage::ResumeStream {
+                token: token.to_owned(),
+                display,
+            })
+            .await?;
         match self.conn.recv_message::<ServerMessage>().await? {
-            Some(ServerMessage::StreamStarted { session_id, width, height, fps, codec }) =>
-                Ok(StreamInfo { session_id, width, height, fps, codec }),
+            Some(ServerMessage::StreamStarted {
+                session_id,
+                width,
+                height,
+                fps,
+                codec,
+            }) => Ok(StreamInfo {
+                session_id,
+                width,
+                height,
+                fps,
+                codec,
+            }),
             Some(ServerMessage::ResumeRejected) => self.request_stream(display).await,
             Some(ServerMessage::Error { message }) => Err(ClientError::Server(message)),
             Some(other) => Err(ClientError::Unexpected(other)),
@@ -148,7 +168,9 @@ impl Client {
     }
 
     pub(crate) async fn revoke_resume(&mut self, token: String) -> Result<(), ClientError> {
-        self.conn.send(&ClientMessage::RevokeResume { token }).await?;
+        self.conn
+            .send(&ClientMessage::RevokeResume { token })
+            .await?;
         Ok(())
     }
 

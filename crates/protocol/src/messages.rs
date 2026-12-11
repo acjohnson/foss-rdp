@@ -29,11 +29,18 @@ pub enum ClientMessage {
     },
     /// Opt into bounded trusted-network resumption, only when Hello offers a
     /// resumption token. Older clients continue using StartStream unchanged.
-    StartResumableStream { display: u32 },
+    StartResumableStream {
+        display: u32,
+    },
     /// Consume a detached session's single-use token for the same display.
-    ResumeStream { token: String, display: u32 },
+    ResumeStream {
+        token: String,
+        display: u32,
+    },
     /// Invalidate an outstanding lease on intentional viewer shutdown.
-    RevokeResume { token: String },
+    RevokeResume {
+        token: String,
+    },
     /// Stop the current stream; connection remains open.
     StopStream,
     /// Only send after Hello advertises the exact optional format.
@@ -130,17 +137,25 @@ fn redacted_debug(value: &impl Serialize, f: &mut std::fmt::Formatter<'_>) -> st
     let mut value = serde_json::to_value(value).map_err(|_| std::fmt::Error)?;
     if let Some(object) = value.as_object_mut() {
         for key in ["token", "resumption"] {
-            if object.contains_key(key) { object.insert(key.into(), "[redacted]".into()); }
+            if object.contains_key(key) {
+                object.insert(key.into(), "[redacted]".into());
+            }
         }
-        if object.contains_key("data") { object.insert("data".into(), "[payload]".into()); }
+        if object.contains_key("data") {
+            object.insert("data".into(), "[payload]".into());
+        }
     }
     write!(f, "{value}")
 }
 impl std::fmt::Debug for ClientMessage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { redacted_debug(self, f) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        redacted_debug(self, f)
+    }
 }
 impl std::fmt::Debug for ServerMessage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { redacted_debug(self, f) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        redacted_debug(self, f)
+    }
 }
 
 /// Input events, resolution-independent.
@@ -188,16 +203,28 @@ mod resumption_tests {
     #[test]
     fn capabilities_serialize_but_are_redacted_from_debug() {
         let secret = "never-log-this-secret";
-        let resume = ClientMessage::ResumeStream { token: secret.into(), display: 0 };
+        let resume = ClientMessage::ResumeStream {
+            token: secret.into(),
+            display: 0,
+        };
         assert!(!format!("{resume:?}").contains(secret));
         assert!(serde_json::to_string(&resume).unwrap().contains(secret));
         let hello = ServerMessage::Hello {
-            version: 1, server_name: "test".into(), auth_required: false,
-            audio: None, resumption: Some(secret.into()),
+            version: 1,
+            server_name: "test".into(),
+            auth_required: false,
+            audio: None,
+            resumption: Some(secret.into()),
         };
         assert!(!format!("{hello:?}").contains(secret));
         assert!(serde_json::to_string(&hello).unwrap().contains(secret));
         let old = r#"{"type":"hello","version":1,"server_name":"old","auth_required":false}"#;
-        assert!(matches!(serde_json::from_str::<ServerMessage>(old).unwrap(), ServerMessage::Hello { resumption: None, .. }));
+        assert!(matches!(
+            serde_json::from_str::<ServerMessage>(old).unwrap(),
+            ServerMessage::Hello {
+                resumption: None,
+                ..
+            }
+        ));
     }
 }

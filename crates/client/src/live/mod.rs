@@ -104,13 +104,22 @@ impl LiveSession {
                     }
                     // This also handles intentional close while disconnected or
                     // during a handshake. Revocation can race parking safely.
-                    let tokens = shared.resume_tokens.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let tokens = shared
+                        .resume_tokens
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
                     if !tokens.is_empty() {
                         let _ = tokio::time::timeout(Duration::from_secs(2), async {
-                            if let Ok(mut cleanup) = Client::connect(&options.address, &options.name).await {
-                                for token in tokens { let _ = cleanup.revoke_resume(token).await; }
+                            if let Ok(mut cleanup) =
+                                Client::connect(&options.address, &options.name).await
+                            {
+                                for token in tokens {
+                                    let _ = cleanup.revoke_resume(token).await;
+                                }
                             }
-                        }).await;
+                        })
+                        .await;
                     }
                 });
                 shared.frames.close();
@@ -210,11 +219,18 @@ async fn send(writer: &mut FramedWriter, message: ClientMessage) -> Result<(), E
         .map_err(|_| End::Retry("socket write deadline".into()))?
         .map_err(|e| End::Retry(e.to_string()))
 }
-async fn connect(options: &Options, resume: Option<&str>, shared: &Shared) -> Result<(Client, StreamInfo), End> {
+async fn connect(
+    options: &Options,
+    resume: Option<&str>,
+    shared: &Shared,
+) -> Result<(Client, StreamInfo), End> {
     let result = tokio::time::timeout(options.timeout, async {
         let mut client = Client::connect(&options.address, &options.name).await?;
         if let Some(token) = &client.resume_token {
-            let mut tokens = shared.resume_tokens.lock().unwrap_or_else(|e| e.into_inner());
+            let mut tokens = shared
+                .resume_tokens
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             tokens.truncate(1);
             tokens.push(token.clone());
         }
@@ -287,7 +303,11 @@ async fn supervise(
                 .reconnect_attempts += 1;
             match connect(&options, resume_token.as_deref(), shared).await {
                 Ok((next, next_info)) => {
-                    *shared.resume_tokens.lock().unwrap_or_else(|e| e.into_inner()) = next.resume_token.iter().cloned().collect();
+                    *shared
+                        .resume_tokens
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) =
+                        next.resume_token.iter().cloned().collect();
                     client = next;
                     info = next_info;
                     break;

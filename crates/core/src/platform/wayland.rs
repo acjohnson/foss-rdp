@@ -20,22 +20,34 @@ use tokio::runtime::Runtime;
 use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat, WaylandMonitor};
 use crate::input::{InputError, InputInjector};
 use foss_rdp_protocol::InputEvent;
-use futures_util::{Stream, StreamExt};
+use futures_util::StreamExt;
 
 struct PortalWatch {
     closed: Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 impl PortalWatch {
-    fn new(runtime: &Runtime, stream: impl Stream + Send + 'static) -> Self {
+    async fn new<T: ashpd::desktop::SessionPortal + Send + Sync + 'static>(
+        runtime: &Runtime,
+        session: Arc<ashpd::desktop::Session<T>>,
+    ) -> Result<Self, String> {
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = Arc::clone(&closed);
+        let (ready, subscribed) = tokio::sync::oneshot::channel();
         let task = runtime.spawn(async move {
-            futures_util::pin_mut!(stream);
-            let _ = stream.next().await;
+            match session.receive_closed().await {
+                Ok(stream) => {
+                    futures_util::pin_mut!(stream);
+                    let _ = ready.send(Ok(()));
+                    let _ = stream.next().await;
+                }
+                Err(error) => { let _ = ready.send(Err(error.to_string())); }
+            }
             flag.store(true, std::sync::atomic::Ordering::Release);
         });
-        Self { closed, task }
+        let watch = Self { closed, task };
+        subscribed.await.map_err(|_| "portal closure subscription ended".to_owned())??;
+        Ok(watch)
     }
     fn closed(&self) -> bool { self.closed.load(std::sync::atomic::Ordering::Acquire) }
 }
@@ -63,11 +75,11 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
         tokio::time::timeout(Duration::from_secs(30), async {
             let portal = Screencast::new().await.map_err(failed)?;
             phase = "creating ScreenCast session";
-            let session = portal
+            let session = Arc::new(portal
                 .create_session(Default::default())
                 .await
-                .map_err(failed)?;
-            let watch = PortalWatch::new(runtime, session.receive_closed().await.map_err(failed)?);
+                .map_err(failed)?);
+            let watch = PortalWatch::new(runtime, Arc::clone(&session)).await.map_err(failed)?;
             phase = "selecting screen sources";
             portal
                 .select_sources(
@@ -464,7 +476,7 @@ struct WaylandCapture {
     stop: Arc<std::sync::atomic::AtomicBool>,
     runtime: &'static Runtime,
     watch: PortalWatch,
-    session: ashpd::desktop::Session<Screencast>,
+    session: Arc<ashpd::desktop::Session<Screencast>>,
     monitor: Option<WaylandMonitor>,
     width: u32,
     height: u32,
@@ -543,11 +555,11 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
             .await
             .map_err(remote_desktop_init_failed)?;
         let screencast = Screencast::new().await.map_err(input_failed)?;
-        let session = portal
+        let session = Arc::new(portal
             .create_session(Default::default())
             .await
-            .map_err(input_failed)?;
-        let watch = PortalWatch::new(runtime, session.receive_closed().await.map_err(input_failed)?);
+            .map_err(input_failed)?);
+        let watch = PortalWatch::new(runtime, Arc::clone(&session)).await.map_err(input_failed)?;
         portal
             .select_devices(
                 &session,
@@ -601,7 +613,7 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
 struct PortalInput {
     runtime: &'static Runtime,
     portal: ashpd::desktop::remote_desktop::RemoteDesktop,
-    session: ashpd::desktop::Session<ashpd::desktop::remote_desktop::RemoteDesktop>,
+    session: Arc<ashpd::desktop::Session<ashpd::desktop::remote_desktop::RemoteDesktop>>,
     stream_id: u32,
     width: f64,
     height: f64,

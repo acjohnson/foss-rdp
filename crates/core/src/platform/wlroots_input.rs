@@ -528,11 +528,14 @@ fn take_held_key(
 impl InputInjector for WlrootsInput {
     fn release_all(&mut self) -> Result<(), InputError> {
         let time = self.time();
-        for code in self.held_keys.values() { self.keyboard.key(time, *code, 0); }
+        for code in self.held_keys.values() {
+            self.keyboard.key(time, *code, 0);
+        }
         // Keep lock state, but release all depressed modifiers.
         self.keyboard.modifiers(0, 0, self.locked, 0);
         for code in &self.held_buttons {
-            self.pointer.button(time, *code, wl_pointer::ButtonState::Released);
+            self.pointer
+                .button(time, *code, wl_pointer::ButtonState::Released);
         }
         self.pointer.frame();
         self.connection.flush().map_err(failed)?;
