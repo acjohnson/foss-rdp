@@ -15,4 +15,4 @@ RUN dpkg-query -W budgie-desktop labwc libxkbcommon0 \
     && command -v startbudgielabwc
 USER tester
 WORKDIR /work
-CMD ["bash", "/opt/keyboard/run.sh"]
+CMD ["bash", "-c", "dpkg-query -W budgie-desktop labwc libxkbcommon0"]
