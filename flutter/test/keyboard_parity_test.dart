@@ -62,7 +62,7 @@ void main() {
       LogicalKeyboardKey.arrowLeft: 0xff51,
       LogicalKeyboardKey.arrowRight: 0xff53,
       LogicalKeyboardKey.arrowUp: 0xff52,
-      LogicalKeyboardKey.quote: 0x27,
+      LogicalKeyboardKey.quoteSingle: 0x27,
       LogicalKeyboardKey.backquote: 0x60,
       LogicalKeyboardKey.backslash: 0x5c,
       LogicalKeyboardKey.comma: 0x2c,

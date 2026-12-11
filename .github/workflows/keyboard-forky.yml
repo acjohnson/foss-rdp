@@ -33,6 +33,10 @@ jobs:
         run: docker run --rm --entrypoint bash foss-rdp-keyboard -c 'cat /etc/os-release; dpkg-query -W budgie-desktop labwc libxkbcommon0; command -v startbudgielabwc'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Validate receiver oracle
+        run: python3 -m unittest discover -s scripts/keyboard -p test_harness.py
       - name: Build production Rust viewer and server
         run: |
           sudo apt-get update

@@ -12,11 +12,20 @@
 
 static struct wl_seat *seat;
 static struct zwp_virtual_keyboard_manager_v1 *manager;
+static void capabilities(void *data, struct wl_seat *s, uint32_t caps) {
+    (void)data; (void)s; (void)caps;
+}
+static void seat_name(void *data, struct wl_seat *s, const char *name) {
+    (void)data; (void)s; (void)name;
+}
+static const struct wl_seat_listener seat_listener = {capabilities, seat_name};
 static void global(void *data, struct wl_registry *registry, uint32_t name,
                    const char *interface, uint32_t version) {
     (void)data; (void)version;
-    if (!strcmp(interface, "wl_seat"))
+    if (!strcmp(interface, "wl_seat")) {
         seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
+        wl_seat_add_listener(seat, &seat_listener, NULL);
+    }
     if (!strcmp(interface, "zwp_virtual_keyboard_manager_v1"))
         manager = wl_registry_bind(registry, name,
             &zwp_virtual_keyboard_manager_v1_interface, 1);
@@ -31,7 +40,10 @@ int main(void) {
     struct wl_registry *registry = wl_display_get_registry(display);
     const struct wl_registry_listener listener = {global, removed};
     wl_registry_add_listener(registry, &listener, NULL);
-    if (wl_display_roundtrip(display) < 0 || !seat || !manager) return 2;
+    if (wl_display_roundtrip(display) < 0 || !seat || !manager) {
+        fprintf(stderr, "registry incomplete: seat=%p manager=%p error=%d\n", (void *)seat, (void *)manager, wl_display_get_error(display));
+        return 2;
+    }
     struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, NULL, 0);
     if (!keymap) return 3;

@@ -194,7 +194,13 @@ jobs:
           fi
 
       - name: Test
-        run: flutter test
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter test --reporter expanded 2>&1 | tee /tmp/flutter-test.log || {
+            ../scripts/ci-failure-tail.sh /tmp/flutter-test.log
+            exit 1
+          }
 
   # Mobile build runners: verify the Android/iOS packaging path on every PR.
   flutter-android:

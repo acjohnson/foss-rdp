@@ -19,7 +19,6 @@ import time
 SOURCE = os.environ.get('KEYBOARD_SOURCE', 'x11')
 assert SOURCE in ('x11', 'wayland')
 OUT = Path('keyboard-results') / ('rust-' + SOURCE)
-OUT.mkdir(parents=True, exist_ok=True)
 children = []
 files = []
 
@@ -51,7 +50,21 @@ def checked(argv, **kw):
     return S.run(argv, check=True, text=True, capture_output=True, timeout=10, **kw).stdout
 
 
+def keyboard_resource_log(transcript, resource_id):
+    """Keep a single resource verbatim; do not deduplicate repeated events."""
+    prefix = re.compile(r'\[\s*' + str(int(resource_id)) + r':\s*wl_keyboard\]')
+    active = False
+    lines = []
+    for line in transcript.splitlines(keepends=True):
+        if line.startswith('['):
+            active = bool(prefix.match(line))
+        if active:
+            lines.append(line)
+    return ''.join(lines)
+
+
 def main():
+    OUT.mkdir(parents=True, exist_ok=True)
     (OUT / 'versions.txt').write_text(checked(['dpkg-query', '-W', 'budgie-desktop', 'labwc', 'libxkbcommon0']))
     runtime = tempfile.mkdtemp(prefix='keyboard-')
     os.chmod(runtime, 0o700)
@@ -80,7 +93,7 @@ def main():
     wait(lambda: Path(runtime, 'pipewire-0').exists(), 'PipeWire')
     launch('wireplumber', ['wireplumber'])
     launch('budgie', ['startbudgielabwc'])
-    display = wait(lambda: next(Path(runtime).glob('wayland-*'), None), 'Budgie Wayland socket')
+    display = wait(lambda: next((p for p in Path(runtime).glob('wayland-*') if p.is_socket()), None), 'Budgie Wayland socket')
     os.environ['WAYLAND_DISPLAY'] = display.name
     checked(['dbus-update-activation-environment', 'WAYLAND_DISPLAY', 'XDG_CURRENT_DESKTOP', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME'])
     # Fail rather than silently calling a compositor-only run "Budgie".
@@ -111,7 +124,7 @@ def main():
         viewer_env = dict(os.environ, WAYLAND_DISPLAY=source_socket.name)
         viewer_env.pop('DISPLAY', None)
         source_driver = native_driver('source-keyboard', viewer_env)
-    launch('viewer', ['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', port], viewer_env)
+    launch('viewer', ['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', port, '--max-fps', '10'], viewer_env)
     wait(lambda: 'input backend ready' in text('server'), 'production Wayland input ready', 45)
     if SOURCE == 'x11':
         checked(['xdotool', 'search', '--sync', '--name', 'foss-rdp', 'windowfocus'], env=viewer_env)
@@ -126,7 +139,8 @@ def native_driver(name, env):
     child = S.Popen(['/opt/keyboard/driver'], stdin=S.PIPE, stdout=S.PIPE, stderr=log, text=True, env=env)
     children.append(child)
     assert select.select([child.stdout], [], [], 10)[0], name + ' did not initialize'
-    assert child.stdout.readline().strip() == 'READY', name + ' failed'
+    line = child.stdout.readline().strip()
+    assert line == 'READY', f'{name} failed: stdout={line!r}, exit={child.poll()}, stderr={text(name)}'
     return child
 
 
@@ -137,16 +151,8 @@ def exercise(env, source_driver):
     # never deduplicate events (which would hide actual transport duplicates).
     resource = re.search(r'\[\s*(\d+):\s*wl_keyboard\] keymap:', text('receiver'))
     assert resource, 'receiver did not advertise its keyboard resource'
-    resource_prefix = re.compile(r'\[\s*' + resource.group(1) + r':\s*wl_keyboard\]')
     def receiver_log():
-        active = False
-        lines = []
-        for line in text('receiver').splitlines(keepends=True):
-            if line.startswith('['):
-                active = bool(resource_prefix.match(line))
-            if active:
-                lines.append(line)
-        return ''.join(lines)
+        return keyboard_resource_log(text('receiver'), resource.group(1))
     # Independent XKB resolution gives expected physical remote keycodes.
     xkb = C.CDLL('libxkbcommon.so.0')
     xkb.xkb_context_new.restype = C.c_void_p
@@ -189,12 +195,12 @@ def exercise(env, source_driver):
     failures = []
     def save():
         (OUT / 'results.json').write_text(json.dumps({'source': SOURCE, 'passed': results, 'failures': failures}, indent=2))
-    def case(name, sequence, modifier_mask=None, expected_sym=None):
+    def case(name, sequence, modifier_mask=None, expected_sym=None, expected_events=None):
         start = len(observed())
         log_start = len(receiver_log())
         for code, down in sequence:
             edge(code, down)
-        expected = sequence
+        expected = sequence if expected_events is None else expected_events
         try:
             wait(lambda: len(observed()) >= start + len(expected), name, 2)
             actual = observed()[start:]
@@ -213,7 +219,8 @@ def exercise(env, source_driver):
                         mask = int(depressed, 16)
                     elif int(key) == codes[0x61]:
                         a_masks.append(mask)
-                assert a_masks == [modifier_mask, modifier_mask], f'A modifier masks: {a_masks}, expected {modifier_mask}'
+                expected_masks = modifier_mask if isinstance(modifier_mask, list) else [modifier_mask, modifier_mask]
+                assert a_masks == expected_masks, f'A modifier masks: {a_masks}, expected {expected_masks}'
                 wait(lambda: re.findall(r'depressed: ([0-9A-Fa-f]+)', receiver_log()[log_start:])[-1:] == ['00000000'], name + ' modifier release', 1)
             results.append({'key': name, 'result': 'pass', 'events': actual})
         except AssertionError as error:
@@ -237,6 +244,13 @@ def exercise(env, source_driver):
         m, a = codes[modifier], codes[0x61]
         case(f'modifier-{modifier:x}+A', [(m, 1), (a, 1), (a, 0), (m, 0)],
              modifier_mask={0xffe1: 1, 0xffe2: 1, 0xffe3: 4, 0xffe4: 4, 0xffe9: 8, 0xffea: 8, 0xffeb: 64, 0xffec: 64}[modifier])
+    a, left, right = codes[0x61], codes[0xffe1], codes[0xffe2]
+    ctrl, alt, m = codes[0xffe3], codes[0xffe9], codes[0x6d]
+    case('both-shifts+A', [(left, 1), (right, 1), (left, 0), (a, 1), (a, 0), (right, 0)], modifier_mask=1)
+    case('Ctrl+Shift+A', [(ctrl, 1), (left, 1), (a, 1), (a, 0), (left, 0), (ctrl, 0)], modifier_mask=5)
+    case('release-modifier-before-key', [(ctrl, 1), (a, 1), (ctrl, 0), (a, 0)], modifier_mask=[4, 0])
+    case('local-mute-shortcut', [(ctrl, 1), (alt, 1), (m, 1), (m, 0), (alt, 0), (ctrl, 0)],
+         expected_events=[(ctrl, 1), (alt, 1), (alt, 0), (ctrl, 0)])
     # A burst shorter than a single 10fps video frame must preserve all taps.
     a = codes[0x61]
     case('20-fast-taps', [(a, down) for _ in range(20) for down in (1, 0)])
@@ -254,21 +268,23 @@ def exercise(env, source_driver):
     for failure in failures:
         print('KEYBOARD_FAILURE ' + json.dumps(failure), flush=True)
     assert not failures, f'{len(failures)} keyboard cases failed'
-    print(f'::notice::Forky/Budgie real Rust viewer keyboard: {len(results)} cases passed', flush=True)
+    print(f'::notice::Forky/Budgie real Rust viewer keyboard {SOURCE}: {len(results)} cases passed', flush=True)
 
 
-try:
-    main()
-except Exception:
-    (OUT / 'processes.log').write_text(S.run(['ps', '-ef'], capture_output=True, text=True).stdout)
-    raise
-finally:
-    for child in reversed(children):
-        child.terminate()
-    for child in reversed(children):
-        try:
-            child.wait(timeout=3)
-        except S.TimeoutExpired:
-            child.kill()
-    for log in files:
-        log.close()
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        print('::error::Keyboard infrastructure ' + SOURCE + ': ' + repr(error), flush=True)
+        (OUT / 'processes.log').write_text(S.run(['ps', '-ef'], capture_output=True, text=True).stdout)
+        raise
+    finally:
+        for child in reversed(children):
+            child.terminate()
+        for child in reversed(children):
+            try:
+                child.wait(timeout=3)
+            except S.TimeoutExpired:
+                child.kill()
+        for log in files:
+            log.close()
