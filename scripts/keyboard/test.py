@@ -57,7 +57,7 @@ def main():
     os.environ.update(XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=runtime + '/config',
                       XDG_CURRENT_DESKTOP='Budgie', XDG_SESSION_TYPE='wayland',
                       WLR_BACKENDS='headless', WLR_HEADLESS_OUTPUTS='1',
-                      WLR_LIBINPUT_NO_DEVICES='1', WLR_RENDERER='pixman')
+                      WLR_LIBINPUT_NO_DEVICES='1', WLR_RENDERER='pixman', XKB_DEFAULT_LAYOUT='foss_test')
     config = Path(os.environ['XDG_CONFIG_HOME'])
     # No compositor shortcuts: this tests transport, not Budgie's reserved
     # global shortcuts. All other Budgie session components run normally.
@@ -92,6 +92,7 @@ def main():
     viewer_env = dict(os.environ, DISPLAY=':91')
     viewer_env.pop('WAYLAND_DISPLAY', None)
     wait(lambda: S.run(['xdpyinfo'], env=viewer_env, capture_output=True).returncode == 0, 'viewer X display')
+    checked(['setxkbmap', '-layout', 'foss_test'], env=viewer_env)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = str(sock.getsockname()[1])
@@ -164,12 +165,12 @@ def exercise(env, source_driver):
             assert select.select([source_driver.stdout], [], [], 3)[0], 'native driver stalled'
             assert source_driver.stdout.readline().strip() == 'OK'
     def observed():
-        return [(int(code), int(down)) for code, down in re.findall(r'key: (\d+); state: ([01])', text('receiver'))]
+        return [(int(code), int(down)) for code, down in re.findall(r'key: (\d+); state: ([01])[^\n]*\n[^\n]*sym:', text('receiver'))]
     rows = re.findall(r'Key::(\w+) => (0x[0-9a-f]+)', Path('crates/client/src/input_map.rs').read_text())
     assert len(rows) == 106, f'update full keyboard contract: {len(rows)} mapped keys'
     results = []
     failures = []
-    def case(name, sequence, modifier_mask=None):
+    def case(name, sequence, modifier_mask=None, expected_sym=None):
         start = len(observed())
         log_start = len(text('receiver'))
         for code, down in sequence:
@@ -179,6 +180,9 @@ def exercise(env, source_driver):
             wait(lambda: len(observed()) >= start + len(expected), name, 2)
             actual = observed()[start:]
             assert actual == expected, f'expected {expected}, observed {actual}'
+            if expected_sym is not None:
+                symbols = [int(sym) for sym in re.findall(r'sym:\s+\S+\s+\((\d+)\)', text('receiver')[log_start:])]
+                assert symbols == [expected_sym] * len(sequence), f'logical keysyms: {symbols}, expected {expected_sym}'
             if modifier_mask is not None:
                 # Decode receiver-side effective modifier state, not merely
                 # modifier keycodes: the wire mask itself can be wrong.
@@ -206,7 +210,7 @@ def exercise(env, source_driver):
         sequence = [(code, 1), (code, 0)]
         if name in ('CapsLock', 'NumLock', 'ScrollLock'):
             sequence *= 2  # restore lock state before the next independent case
-        case(name, sequence)
+        case(name, sequence, expected_sym=None if name.startswith('NumPad') else int(sym, 16))
     for modifier in [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe9, 0xffea, 0xffeb, 0xffec]:
         m, a = codes[modifier], codes[0x61]
         case(f'modifier-{modifier:x}+A', [(m, 1), (a, 1), (a, 0), (m, 0)],

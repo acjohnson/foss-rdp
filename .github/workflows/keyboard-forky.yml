@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'vendor/minifb/**'
       - 'scripts/keyboard/**'
       - '.github/workflows/keyboard-forky.yml'
       - 'crates/client/**'
@@ -44,6 +47,7 @@ jobs:
           mkdir -p keyboard-results
           chmod 777 keyboard-results
           set -o pipefail
+          status=0
           for source in x11 wayland; do
           timeout -k 10s 180s docker run --rm --init --shm-size=256m \
             -e KEYBOARD_SOURCE="$source" -v "$PWD:/work" foss-rdp-keyboard 2>&1 | tee /tmp/keyboard.log || {
@@ -55,9 +59,10 @@ jobs:
               tail -c 3500 "$log" > /tmp/key-tail.log
               scripts/ci-failure-tail.sh /tmp/key-tail.log
             done
-            exit 1
+            status=1
           }
           done
+          exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -5,11 +5,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-wlr \
     libpipewire-0.3-0 libgtk-3-0t64 libgl1-mesa-dri libegl1 libgles2 \
     libwayland-dev libxkbcommon-dev wayland-protocols wayland-utils \
-    xvfb x11-utils xdotool x11-xserver-utils wev wlrctl python3-dbus libxtst6 gcc pkg-config libx11-6 libxcursor1 libxrandr2 libxi6 zenity fonts-dejavu-core \
+    xvfb x11-utils xdotool x11-xserver-utils wev wlrctl python3-dbus libxtst6 gcc libc6-dev pkg-config libx11-6 libxcursor1 libxrandr2 libxi6 zenity fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --uid 1001 --create-home tester
 COPY scripts/keyboard /opt/keyboard
 COPY crates/core/protocols/virtual-keyboard-unstable-v1.xml /opt/keyboard/
+RUN cp /opt/keyboard/foss_test /usr/share/X11/xkb/symbols/foss_test
 RUN cd /opt/keyboard && \
     wayland-scanner client-header virtual-keyboard-unstable-v1.xml virtual-keyboard-client.h && \
     wayland-scanner private-code virtual-keyboard-unstable-v1.xml virtual-keyboard-code.c && \

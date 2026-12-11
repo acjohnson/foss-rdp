@@ -1,0 +1,9 @@
+// US keys with physical extended F13-F15 positions explicitly enabled.
+// Many default PC keymaps give those positions multimedia identities instead.
+default partial alphanumeric_keys
+xkb_symbols "basic" {
+    include "us(basic)"
+    key <FK13> { [ F13 ] };
+    key <FK14> { [ F14 ] };
+    key <FK15> { [ F15 ] };
+};
