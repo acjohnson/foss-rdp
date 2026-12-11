@@ -32,6 +32,17 @@ impl Drop for Process {
         let _ = self.0.wait();
     }
 }
+fn utility_spawn_error(name: &str, error: io::Error) -> io::Error {
+    let guidance = if error.kind() == io::ErrorKind::NotFound {
+        "not found; install pulseaudio-utils (Debian/Ubuntu) or pulseaudio-utils (Fedora), and ensure it is on PATH"
+    } else {
+        "could not start"
+    };
+    io::Error::new(
+        error.kind(),
+        format!("audio helper {name}: {guidance}: {error}"),
+    )
+}
 fn utility(name: &str) -> Command {
     let mut command = Command::new(name);
     command.args([
@@ -71,7 +82,8 @@ impl PulseCapture {
                 .arg(format!("--device={monitor}"))
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .spawn()?,
+                .spawn()
+                .map_err(|e| utility_spawn_error("parec", e))?,
         );
         let output = child.0.stdout.take().unwrap();
         nonblocking(output.as_raw_fd())?;
@@ -122,7 +134,8 @@ impl PulsePlayback {
                 .arg("--playback")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
-                .spawn()?,
+                .spawn()
+                .map_err(|e| utility_spawn_error("paplay", e))?,
         );
         let input = child.0.stdin.take().unwrap();
         nonblocking(input.as_raw_fd())?;
@@ -184,6 +197,20 @@ impl PulsePlayback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_audio_helper_reports_dependency_and_preserves_error_kind() {
+        for name in ["paplay", "parec"] {
+            let error = utility_spawn_error(name, io::Error::from(io::ErrorKind::NotFound));
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert!(error.to_string().contains(name));
+            assert!(error.to_string().contains("pulseaudio-utils"));
+            assert!(error.to_string().contains("PATH"));
+        }
+        let error = utility_spawn_error("paplay", io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("could not start"));
+        assert!(!error.to_string().contains("install"));
+    }
     #[test]
     fn microphone_or_shell_options_are_never_valid_monitors() {
         for name in [

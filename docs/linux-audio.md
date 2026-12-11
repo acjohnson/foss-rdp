@@ -42,6 +42,30 @@ networks or over an independently secured tunnel. Capture/input permission is
 not audio permission. No microphone recording or automatic device fallback is
 implemented. Physical speaker/headphone validation remains separate from CI.
 
+## Troubleshooting missing playback helpers
+
+The downloaded Linux bundles do not include the PulseAudio command-line tools.
+A speaker tooltip saying `No such file or directory (os error 2)` on older
+builds can mean the client could not launch `paplay` (or the server could not
+launch `parec`), not that an audio recording is missing. New builds name the
+missing helper and its package explicitly.
+
+On Debian/Ubuntu, including PipeWire desktops:
+
+```sh
+sudo apt install pulseaudio-utils
+command -v paplay parec
+pactl info
+```
+
+Install the utilities on both machines; do not replace a working PipeWire setup
+with the PulseAudio daemon. PipeWire needs its Pulse-compatible service
+(`pipewire-pulse`). Run the viewer as your desktop user, not with `sudo`.
+After installing, click the audio control to retry (or reconnect). If both tools
+are already available, check that the launched application's PATH includes them
+and that `pactl info` connects to the user's audio server. A helper that starts
+but cannot connect normally produces a different utility-exit error.
+
 ## Negotiation, format and bounds
 
 Protocol v1 Hello optionally includes `audio` with the exact capability
