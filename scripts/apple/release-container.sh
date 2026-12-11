@@ -6,7 +6,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y sudo gh ca-certificates curl unzip git clang lld llvm file zip
 output="$PWD/experiment-results"
-DARLING_INSTALL_TOOLS=0 bash -x scripts/apple/install-darling.sh /tmp/darling-install cli nightly
+DARLING_INSTALL_TOOLS=0 bash -x scripts/apple/install-darling.sh /tmp/darling-install gui nightly
 unset GH_TOKEN GITHUB_TOKEN
 export LLVM_BIN="$(llvm-config --bindir)"
 useradd --create-home --uid 1001 darling-builder
