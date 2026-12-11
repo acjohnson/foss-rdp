@@ -1,0 +1,61 @@
+name: macOS release packaging on Linux
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-linux-release.yml'
+      - 'scripts/apple/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-linux-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Actual ARM64 macOS release assembly (Linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Prepare production Dart release kernel and matching tools
+        run: |
+          set -o pipefail
+          mkdir -p experiment-results
+          bash scripts/apple/prepare-release-assets.sh "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/release-assets.log || {
+            scripts/ci-failure-tail.sh experiment-results/release-assets.log
+            exit 1
+          }
+      - name: Compile actual ARM64 AOT snapshot with Linux-hosted Darling
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          docker pull ubuntu:26.04
+          docker image inspect ubuntu:26.04 --format '{{json .RepoDigests}}' > experiment-results/release-container-image.txt
+          docker run --rm --privileged -v "$GITHUB_WORKSPACE:/workspace" \
+            -e GH_TOKEN -w /workspace ubuntu:26.04 \
+            bash scripts/apple/release-container.sh 2>&1 | tee experiment-results/release-container.log || {
+            scripts/ci-failure-tail.sh experiment-results/release-container.log
+            exit 1
+          }
+      - name: Upload build evidence (not a release archive yet)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-linux-release-evidence
+          path: |
+            experiment-results/*.json
+            experiment-results/*.txt
+            experiment-results/*.log
+            experiment-results/*.sha256
+          if-no-files-found: error
