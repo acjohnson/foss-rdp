@@ -48,6 +48,9 @@ Future<void> main() async {
         continue;
       }
       if (deadline.elapsed.inSeconds < duration) continue;
+      // Inspect after the pending viewer rebuild, not between setState's old
+      // image disposal and RawImage receiving its replacement.
+      await WidgetsBinding.instance.endOfFrame;
       final image = currentImage();
       if (image == null) continue;
       try {

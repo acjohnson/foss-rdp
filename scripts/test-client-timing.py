@@ -73,14 +73,20 @@ def run(load=False):
         for scenario in scenarios:
             stop_animation.clear()
             stress = []
+            animation_errors = []
             if scenario != 'idle':
-                def animate():
+                def animate_inner():
                     color = 0
                     while not stop_animation.is_set():
                         subprocess.run(['xsetroot', '-solid', ('#2266aa', '#aa4422')[color % 2]],
                                        env=source_env, check=True, timeout=5)
                         color += 1
                         stop_animation.wait(1 / 30)
+                def animate():
+                    try:
+                        animate_inner()
+                    except Exception as error:
+                        animation_errors.append(error)
                 animation = threading.Thread(target=animate, daemon=True)
                 animation.start()
             if scenario == 'cpu-contention':
@@ -96,10 +102,12 @@ def run(load=False):
                                         capture_output=True, text=True, timeout=60)
                 (output / f'{scenario}-viewer.log').write_text(result.stdout + result.stderr)
                 if result.returncode:
-                    raise RuntimeError('native Flutter probe failed: ' + (result.stdout + result.stderr)[-2500:])
+                    raise RuntimeError('native Flutter probe failed: ' + result.stdout[:1800] + '\n' + result.stderr[-500:])
                 match = re.search(r'FRDP_CLIENT_TIMING_JSON (\{[^\n]+\})', result.stdout)
                 if not match:
                     raise RuntimeError('native Flutter probe returned no stage report')
+                if animation_errors:
+                    raise RuntimeError('source animation failed: ' + str(animation_errors[0]))
                 report = json.loads(match[1])
                 (output / f'{scenario}-client-timing.json').write_text(json.dumps(report, indent=2) + '\n')
                 print('::notice::Client timing accepted ' + json.dumps({
