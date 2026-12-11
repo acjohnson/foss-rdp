@@ -65,6 +65,7 @@ jobs:
             -e GH_TOKEN -w /workspace ubuntu:26.04 \
             bash scripts/apple/release-container.sh 2>&1 | tee experiment-results/release-container.log || {
             scripts/ci-failure-tail.sh experiment-results/release-container.log
+            tail -50 experiment-results/release-container.log | while IFS= read -r line; do printf '::notice::release-tail %s\n' "$line"; done
             exit 1
           }
       - name: Upload build evidence (not a release archive yet)
@@ -77,4 +78,10 @@ jobs:
             experiment-results/*.txt
             experiment-results/*.log
             experiment-results/*.sha256
+          if-no-files-found: error
+      - name: Upload actual release archive (publication not wired yet)
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-built-foss-rdp-flutter-macos-arm64
+          path: experiment-results/foss-rdp-flutter-macos-arm64.zip
           if-no-files-found: error

@@ -194,5 +194,48 @@ class EmbeddedMetalLibraryTests(unittest.TestCase):
             self.assertEqual(list(metallib_extract.libraries(blob[:size])), [])
 
 
+spec = importlib.util.spec_from_file_location(
+    'release_bundle_audit', Path(__file__).parent / 'apple/audit-release-bundle.py')
+release_bundle_audit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release_bundle_audit)
+
+
+class ReleaseCodeSignatureTests(unittest.TestCase):
+    def directory(self, data=b'actual executable code', metadata=b'plist'):
+        import hashlib
+        special = hashlib.sha256(metadata).digest()
+        digest = hashlib.sha256(data).digest()
+        hash_offset = 44 + 8 + len(special)
+        size = hash_offset + len(digest)
+        header = struct.pack('>9I', 0xfade0c02, size, 0x20001, 2, hash_offset,
+                             44, 1, 1, len(data))
+        header += struct.pack('4B', 32, 2, 0, 12) + bytes(4)
+        return header + b'fixture\0' + special + digest
+
+    def test_actual_code_page_and_metadata_hashes(self):
+        data = b'actual executable code'
+        directory = self.directory(data)
+        self.assertEqual(release_bundle_audit.code_directory(data, directory, {1:b'plist'}), 1)
+        for changed, metadata in ((b'tampered executable!!', b'plist'), (data, b'tampered plist')):
+            with self.assertRaises(ValueError):
+                release_bundle_audit.code_directory(changed, directory, {1:metadata})
+
+    def test_rejects_unsigned_truncated_and_invalid_bounds(self):
+        directory = self.directory()
+        for offset, value in ((12,0), (16,0xffffffff), (28,2), (32,0xffffffff)):
+            changed = bytearray(directory)
+            struct.pack_into('>I', changed, offset, value)
+            with self.assertRaises(ValueError):
+                release_bundle_audit.code_directory(b'actual executable code', changed)
+        with self.assertRaises(ValueError):
+            release_bundle_audit.code_directory(b'actual executable code', directory[:-1])
+
+    def test_rejects_elf_fat_and_wrong_cpu_instead_of_renaming(self):
+        for data in (b'\x7fELF'+bytes(100), b'\xca\xfe\xba\xbe'+bytes(100),
+                     struct.pack('<8I', 0xfeedfacf, 0x1000007, 3, 2, 0, 0, 0, 0)):
+            with self.assertRaises(ValueError):
+                release_bundle_audit.macho(data)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -65,3 +65,21 @@ PY
   -o "$frameworks/libfoss_rdp_ffi.dylib" -force_load "$output/libfoss_rdp_ffi.a" \
   -lSystem -lc++ -liconv -lresolv -framework Security
 cp LICENSE "$app/Contents/Resources/LICENSE"
+
+cat > "$app/Contents/Resources/BUILD-VALIDATION.md" <<EOF
+# Linux-built macOS ARM64 release
+
+Source commit: $(git rev-parse HEAD)
+Flutter engine: $(cat "$output/release-engine-revision.txt")
+
+Production lib/main.dart; release AOT (not JIT/debug); actual Rust/OpenH264 FFI.
+Native runner and dylib target ARM64 macOS 13+. No Darling runtime, framework
+reimplementations, input corrections or shader shims are shipped.
+
+Ad-hoc signed, not Developer-ID signed or notarized. Apple's codesign,
+Gatekeeper, ARM64 launch/render/input and integrated streaming are NOT tested by
+this Linux build. Static architecture/dependency/code-page/resource/archive checks
+must pass before this package is accepted. Historical x86 Darling experiments
+validated Dart startup/synthetic input and independent real FFI streaming, not
+this ARM64 app's runtime. Darling shader support remains deferred.
+EOF
