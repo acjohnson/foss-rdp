@@ -71,10 +71,14 @@ def main():
     os.environ.update(XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=runtime + '/config',
                       XDG_CURRENT_DESKTOP='Budgie', XDG_SESSION_TYPE='wayland',
                       WLR_BACKENDS='headless', WLR_HEADLESS_OUTPUTS='1',
-                      WLR_LIBINPUT_NO_DEVICES='1', WLR_RENDERER='pixman', XKB_DEFAULT_LAYOUT='foss_test')
+                      WLR_LIBINPUT_NO_DEVICES='1', WLR_RENDERER='pixman', XKB_DEFAULT_LAYOUT='us', XKB_DEFAULT_OPTIONS='foss:extended')
     config = Path(os.environ['XDG_CONFIG_HOME'])
     # No compositor shortcuts: this tests transport, not Budgie's reserved
-    # global shortcuts. All other Budgie session components run normally.
+    # global shortcuts. Disable only the settings bridge that would overwrite
+    # this isolated config after its delayed autostart; session/panel stay real.
+    autostart = config / 'autostart'
+    autostart.mkdir(parents=True)
+    (autostart / 'org.buddiesofbudgie.labwc-bridge.desktop').write_text('[Desktop Entry]\nType=Application\nHidden=true\n')
     lab = config / 'budgie-desktop/labwc'
     lab.mkdir(parents=True)
     (lab / 'rc.xml').write_text('<labwc_config><keyboard><keybind key="W-F24"><action name="None"/></keybind></keyboard></labwc_config>')
@@ -106,7 +110,7 @@ def main():
     viewer_env = dict(os.environ, DISPLAY=':91')
     viewer_env['WAYLAND_DISPLAY'] = '/nonexistent/foss-rdp-force-x11'
     wait(lambda: S.run(['xdpyinfo'], env=viewer_env, capture_output=True).returncode == 0, 'viewer X display')
-    checked(['setxkbmap', '-layout', 'foss_test'], env=viewer_env)
+    checked(['setxkbmap', '-layout', 'us', '-option', '', '-option', 'foss:extended'], env=viewer_env)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = str(sock.getsockname()[1])
@@ -119,7 +123,7 @@ def main():
         source_config.mkdir()
         (source_config / 'rc.xml').write_text('<labwc_config><keyboard><keybind key="W-F24"><action name="None"/></keybind></keyboard></labwc_config>')
         before = set(Path(runtime).glob('wayland-*'))
-        launch('source-compositor', ['labwc', '-C', str(source_config)])
+        launch('source-compositor', ['dbus-run-session', '--', 'labwc', '-C', str(source_config)])
         source_socket = wait(lambda: next((p for p in Path(runtime).glob('wayland-*') if p.is_socket() and p not in before), None), 'source Wayland socket')
         viewer_env = dict(os.environ, WAYLAND_DISPLAY=source_socket.name)
         viewer_env.pop('DISPLAY', None)
@@ -277,6 +281,8 @@ if __name__ == '__main__':
         main()
     except Exception as error:
         print('::error::Keyboard infrastructure ' + SOURCE + ': ' + repr(error), flush=True)
+        if text('server'):
+            print('::error::Server infrastructure tail ' + SOURCE + ': ' + json.dumps(text('server')[-4500:]), flush=True)
         (OUT / 'processes.log').write_text(S.run(['ps', '-ef'], capture_output=True, text=True).stdout)
         raise
     finally:

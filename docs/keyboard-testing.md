@@ -48,8 +48,13 @@ are failures. Local oracle tests explicitly verify this property.
   the disposable test container**. This tests keyboard transport/injection, not
   a human's consent interaction. Production approval behavior is unchanged.
 - Compositor global shortcuts are removed in the isolated configurations so
-  they cannot intercept the test keys. This is not certification of every
-  default Budgie shortcut or arbitrary user keybinding.
+  they cannot intercept the test keys. Budgie's delayed labwc settings bridge
+  is disabled via a test-user autostart override because it would overwrite
+  that configuration mid-test. The real session manager and panel still run;
+  this is not certification of the bridge or default Budgie shortcuts.
+- Device/system services such as logind, power management, RTKit and document
+  FUSE mounts are not provided by this unprivileged container. Their startup
+  warnings do not imply those services were validated.
 - The test keymap is US plus explicit physical F13/F14/F15 positions. Many PC
   defaults assign multimedia symbols to those positions. Other layouts,
   multiple layout groups, IMEs and arbitrary text composition are not covered.

@@ -10,7 +10,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN useradd --uid 1001 --create-home tester
 COPY scripts/keyboard /opt/keyboard
 COPY crates/core/protocols/virtual-keyboard-unstable-v1.xml /opt/keyboard/
-RUN cp /opt/keyboard/foss_test /usr/share/X11/xkb/symbols/foss_test
+RUN cp /opt/keyboard/foss_test /usr/share/X11/xkb/symbols/foss_test && \
+    for rules in evdev base; do \
+      printf '\n! option = symbols\n  foss:extended = +foss_test(extended)\n' >> /usr/share/X11/xkb/rules/$rules; \
+    done
 RUN cd /opt/keyboard && \
     wayland-scanner client-header virtual-keyboard-unstable-v1.xml virtual-keyboard-client.h && \
     wayland-scanner private-code virtual-keyboard-unstable-v1.xml virtual-keyboard-code.c && \
