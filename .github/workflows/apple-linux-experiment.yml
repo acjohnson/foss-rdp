@@ -234,9 +234,13 @@ jobs:
           if-no-files-found: error
 
   flutter-app:
-    name: Actual macOS Flutter app startup (experimental, not presentation validation)
+    name: Actual macOS Flutter startup (${{ matrix.renderer }}, not presentation validation)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        renderer: [impeller, skia]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -257,6 +261,7 @@ jobs:
         timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}
+          FOSS_FLUTTER_RENDERER: ${{ matrix.renderer }}
         run: |
           mkdir -p experiment-results
           set -o pipefail
@@ -266,7 +271,7 @@ jobs:
           # is restricted to this disposable hosted runner, with read-only token.
           docker run --rm --privileged \
             -v "$GITHUB_WORKSPACE:/workspace" -v "$FLUTTER_ROOT:/flutter" \
-            -e GH_TOKEN -e FLUTTER_ROOT=/flutter -e FOSS_FLUTTER_APP_PROBE=1 -w /workspace ubuntu:26.04 \
+            -e GH_TOKEN -e FLUTTER_ROOT=/flutter -e FOSS_FLUTTER_APP_PROBE=1 -e FOSS_FLUTTER_RENDERER -w /workspace ubuntu:26.04 \
             bash scripts/apple/probe-flutter-container.sh 2>&1 | tee experiment-results/flutter-container.log || {
             scripts/ci-failure-tail.sh experiment-results/flutter-container.log
             if test -f experiment-results/engine-load.log; then
@@ -282,7 +287,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: apple-linux-flutter-app-startup
+          name: apple-linux-flutter-app-startup-${{ matrix.renderer }}
           path: |
             experiment-results/*.json
             experiment-results/*.txt

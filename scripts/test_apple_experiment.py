@@ -131,5 +131,39 @@ class MachOIdentityTests(unittest.TestCase):
                 macho_rename.rename(data, old, new)
 
 
+spec = importlib.util.spec_from_file_location(
+    'flutter_app_audit', Path(__file__).parent / 'apple/audit-flutter-app.py')
+flutter_app_audit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(flutter_app_audit)
+
+
+class FlutterAppBoundaryTests(unittest.TestCase):
+    def test_success_is_not_presentation_or_release_proof(self):
+        text = '\n'.join(flutter_app_audit.REQUIRED)
+        result = flutter_app_audit.audit(text)
+        self.assertTrue(result['passed'])
+        self.assertFalse(result['visible_presentation_proven'])
+        self.assertFalse(result['hardware_or_x11_input_proven'])
+        self.assertFalse(result['release_build_proven'])
+
+    def test_every_marker_is_required(self):
+        for missing in flutter_app_audit.REQUIRED:
+            with self.subTest(missing=missing):
+                text = '\n'.join(m for m in flutter_app_audit.REQUIRED if m != missing)
+                self.assertFalse(flutter_app_audit.audit(text)['passed'])
+
+    def test_error_widget_or_unhandled_error_cannot_pass(self):
+        for indicator in flutter_app_audit.ERRORS:
+            with self.subTest(indicator=indicator):
+                text = '\n'.join(flutter_app_audit.REQUIRED) + '\n' + indicator
+                self.assertFalse(flutter_app_audit.audit(text)['passed'])
+
+    def test_prefixed_flutter_logs_and_nonmatching_suffix(self):
+        text = '\n'.join('flutter: ' + m for m in flutter_app_audit.REQUIRED)
+        self.assertTrue(flutter_app_audit.audit(text)['passed'])
+        self.assertFalse(flutter_app_audit.audit(text.replace(
+            'FRDP_DART_MAIN_ENTERED', 'FRDP_DART_MAIN_ENTERED_FAKE'))['passed'])
+
+
 if __name__ == '__main__':
     unittest.main()

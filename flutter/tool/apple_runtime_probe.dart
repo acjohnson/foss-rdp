@@ -1,6 +1,7 @@
 // Opt-in Darling experiment entrypoint. Production lib/main.dart is unchanged.
 // These markers distinguish Dart execution/build from actual presentation.
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -10,9 +11,25 @@ import '../lib/main.dart' as application;
 
 void main() {
   final binding = WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (details) {
+    // ignore: avoid_print
+    print('FRDP_DART_FRAMEWORK_ERROR');
+    FlutterError.presentError(details);
+  };
+  ui.PlatformDispatcher.instance.onError = (error, stack) {
+    // ignore: avoid_print
+    print('FRDP_DART_UNHANDLED_ERROR');
+    return false;
+  };
   // ignore: avoid_print
   print('FRDP_DART_MAIN_ENTERED');
   binding.pointerRouter.addGlobalRoute((PointerEvent event) {
+    if (event is PointerDownEvent) {
+      // Coordinates from synthetic input only; useful for diagnosing routing.
+      // ignore: avoid_print
+      print('FRDP_DART_POINTER_OBSERVED '
+          '${event.position.dx},${event.position.dy} buttons=${event.buttons}');
+    }
     if (event is PointerDownEvent &&
         event.buttons == kPrimaryButton &&
         (event.position.dx - 480).abs() < 2 &&
