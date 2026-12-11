@@ -15,6 +15,9 @@ import time
 spec = importlib.util.spec_from_file_location("measure_stream", Path(__file__).with_name("measure-stream.py"))
 benchmark = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(benchmark)
+fault_spec = importlib.util.spec_from_file_location("stream_resilience", Path(__file__).with_name("stream-resilience.py"))
+resilience = importlib.util.module_from_spec(fault_spec)
+fault_spec.loader.exec_module(resilience)
 
 
 def run(server_binary, output, duration, connections):
@@ -64,14 +67,17 @@ def run(server_binary, output, duration, connections):
             for result in results + [changing]:
                 if result["video_frames"] < 2 or result["ping_samples"] < 1:
                     raise RuntimeError("baseline did not receive video and ping replies")
+            fault_results = resilience.exercise(benchmark, port)
             report = {
                 "schema_version": 1,
                 "environment": "GitHub Linux runner / Xvfb / loopback / receiver without decoding",
                 "static_desktop_connections": results,
                 "changing_desktop": changing,
+                "transport_fault_probes": fault_results,
                 "notes": [
                     "Consecutive connections exercise graceful stream stop and fresh connection startup.",
                     "No hardware-independent FPS or RTT gate: shared runners are noisy.",
+                    "Fault probes check concurrent/recovery progress, not bounded memory, worker cleanup, or sustained congestion.",
                     "This does not measure rendering, input-to-photon latency, physical LAN, CPU, or audio.",
                 ],
             }

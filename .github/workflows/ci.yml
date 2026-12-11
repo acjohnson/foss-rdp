@@ -475,6 +475,22 @@ jobs:
           test -n "$executable"
           dart run flutter/tool/smoke_native_library.dart "$executable"
 
+      - name: Capture real Linux Flutter connection screen
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xdotool imagemagick
+          xvfb-run -a -s '-screen 0 1440x1000x24' python3 scripts/capture-client-screenshots.py
+
+      - name: Upload real client screenshots
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-screenshots
+          path: screenshot-results/
+          if-no-files-found: error
+
       - name: Package Linux bundle
         if: runner.os == 'Linux'
         run: |
@@ -573,7 +589,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' | sort)
+          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' ! -path '*/client-screenshots/*' | sort)
           # Evidence is deliberately not a ninth release asset. Require all
           # synchronized assets before moving the public edge tag.
           test "${#assets[@]}" -eq 8
