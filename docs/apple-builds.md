@@ -2,10 +2,25 @@
 
 ## Current state
 
-A single hosted macOS ARM runner builds iOS, tests the Rust workspace, and builds
-and smoke-tests the macOS Flutter bundle. Linux, Windows, and Android still wait
-for that job before a synchronized eight-asset edge release. Consolidation reduced
-runner demand but has not eliminated GitHub's ARM capacity timeouts.
+**No workflows use macOS runners.** Hosted execution is restricted to Ubuntu
+and Windows, including manual runs and reusable workflows. The CI desktop matrix
+contains Linux/Windows only; the old native macOS/iOS steps have been removed,
+not merely hidden behind a disabled condition. A dependency-free workflow policy
+test rejects macOS hosts and unauditable runner expressions.
+
+The Linux-hosted genuine ARM64 Flutter macOS release AOT/signing/static-audit
+pipeline remains enabled, as do the Linux-hosted Apple experiments and Rust
+cross/static-object checks. A job with “macOS” in its build/product name is not a
+macOS runner: check its `runs-on`, which is Ubuntu for those pipelines.
+
+Removing native runners intentionally suspends native macOS workspace execution,
+macOS Rust server/CLI release archives, and complete iOS app packaging. iOS Rust
+static objects are **not** a packaged app. The rolling edge release has six
+assets rather than eight and removes the two obsolete native-only asset classes
+on its next successful publication. Historical release evidence below remains
+valid for its recorded revision; it does not imply these retired gates still run.
+Runtime/presentation, physical Apple devices, Gatekeeper and notarization are not
+certified by the Linux static checks.
 
 ## Current hard block: Flutter's shaders need missing compiler support
 
@@ -14,7 +29,7 @@ runner demand but has not eliminated GitHub's ARM capacity timeouts.
 compiler stack**, not another missing export, Dart build failure, or event-loop
 problem. This is not a claim that implementing those compiler features is
 impossible; it means the current runtime cannot render this app faithfully and
-must not replace a Mac release runner.
+does not establish equivalence with native Mac runtime validation.
 
 - **Native pointer translation is now corrected in the isolated probe.**
   Cocotron's pinned `NSView` backing transforms scaled without accounting for a
@@ -597,10 +612,10 @@ CI now calls this workflow and waits for it before publishing the same
 The old Mac-hosted Flutter app build/smoke-test steps are removed; **that native
 load smoke test is not claimed as preserved by static audits**. The first main
 publication after merge is still needed to establish actual upload integration.
-Mac runners are **not completely eliminated**: native macOS CLI/workspace tests
-and iOS packaging remain on the existing runner to avoid dropping assets or
-claiming unsupported iOS cross-packaging. Those are separate remaining migration
-work, not shader prerequisites. Runtime/presentation, complete input,
+At that historical stage, native macOS CLI/workspace tests and iOS packaging
+still ran on a Mac host. The current runner policy above removes those jobs and
+their two release asset classes outright; it does not claim unsupported iOS
+cross-packaging or substitute static audits for native tests. Runtime/presentation, complete input,
 Gatekeeper/notarization, and ARM64 physical-machine validation remain deferred.
 
 

@@ -89,8 +89,10 @@ The same Linux app in a narrower window—not a mobile-device screenshot.
 | Server    | Windows   | DXGI Desktop Duplication + SendInput | **implemented (M2)** |
 | Server    | Linux     | X11, Xlibre              | **working (M1)**  |
 | Server    | Linux     | Wayland (portals + PipeWire) | **implemented (M2)** |
-| Client    | Windows, Linux, macOS | —             | CLI and Flutter implemented; CI builds |
-| Client    | Android, iOS          | —             | Flutter implemented; CI builds |
+| Client    | Windows, Linux | —             | CLI and Flutter implemented; CI builds |
+| Client    | macOS | — | Flutter release cross-built on Linux (static validation only); native CLI CI/archives suspended |
+| Client    | Android | — | Flutter implemented; CI builds |
+| Client    | iOS | — | Source implemented; Rust static cross-build checks only, no current app packaging/device CI |
 
 ## Building
 
@@ -292,15 +294,23 @@ with artifacts built by CI:
 
 | Asset | Contents |
 | ----- | -------- |
-| `foss-rdp-<version>-linux-x86_64.tar.gz` / `-windows-x86_64.zip` / `-macos-arm64.tar.gz` | server + CLI client binaries, `README.md`, `LICENSE` (built `--release` directly on each runner) |
+| `foss-rdp-<version>-linux-x86_64.tar.gz` / `-windows-x86_64.zip` | server + CLI client binaries, `README.md`, `LICENSE` (native Linux/Windows release builds) |
 | `foss-rdp-flutter-android.apk` | Android client (arm64-v8a + x86_64) |
-| `foss-rdp-flutter-ios-unsigned.zip` | iOS client `Runner.app`, unsigned (`flutter build ios --no-codesign`) |
 | `foss-rdp-flutter-linux-x86_64.tar.gz` / `-windows-x86_64.zip` / `-macos-arm64.zip` | Flutter desktop bundles |
 
 The `edge` tag is force-moved to each merge commit, so the release always
-points at the newest `main` build. Android, iOS, and desktop bundle builds
-run on every PR; desktop shells are generated with `flutter create` in CI (never committed) and the main-branch
-builds feed the release.
+points at the newest successful `main` build. **No GitHub jobs use macOS
+runners**: all workflows execute on Linux or Windows. Android and Linux/Windows
+desktop bundles build on PRs; macOS Flutter is cross-built on Linux with genuine
+ARM64 AOT and static audits, not native runtime certification. Desktop shells
+are generated with `flutter create` in CI (never committed).
+
+The rolling release now has six assets. Native macOS server/CLI archives and the
+complete unsigned iOS app are no longer built or published; obsolete copies are
+removed from `edge` on its next successful publication (historical releases are
+untouched). Linux-hosted Apple cross/static checks remain, but do not replace
+native macOS workspace tests, iOS packaging or physical-device validation. See
+[Apple build boundaries](docs/apple-builds.md).
 
 ## Repository layout
 

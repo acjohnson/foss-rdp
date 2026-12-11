@@ -3,7 +3,8 @@ name: CI
 on:
   # PRs validate branch changes; main builds publish release assets. Avoid
   # running both push and pull_request workflows for the same PR commit, which
-  # doubles demand for scarce macOS runners. Unopened branches can be checked
+  # duplicates builds. All hosted execution is Linux or Windows; Apple
+  # cross-build/static checks stay on Linux. Unopened branches can be checked
   # with workflow_dispatch or by opening a draft PR.
   push:
     branches: [main]
@@ -23,8 +24,8 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # The macOS workspace build/tests run in the macOS desktop job below,
-    # sharing its existing runner and Rust toolchain.
+    # No macOS-hosted workspace execution. Apple cross/static checks run
+    # separately on Linux and are not native macOS runtime coverage.
     strategy:
       fail-fast: false
       matrix:
@@ -299,19 +300,15 @@ jobs:
           if-no-files-found: error
 
   # Build and smoke-test desktop bundles on PRs, too: Flutter itself does not
-  # validate that the Rust bridge is packaged and loadable. The macOS matrix
-  # entry also builds iOS and tests the native Rust workspace on the same host.
+  # validate that the Rust bridge is packaged and loadable. Only Linux and
+  # Windows hosts are allowed; Apple cross-build coverage is separate below.
   flutter-desktop:
-    name: Desktop and Apple builds (${{ matrix.os }})
+    name: Desktop builds (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # Xcode rejects Rust's older default deployment targets for both platforms.
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
-      IPHONEOS_DEPLOYMENT_TARGET: '17.0'
     steps:
       - uses: actions/checkout@v4
 
@@ -339,131 +336,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: flutter-desktop
-
-      # One macOS runner performs the workspace, iOS and desktop builds.
-      - name: Install iOS Rust target
-        if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-ios
-
-      - name: Build Rust static library
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          code=0
-          cargo build --release -p foss-rdp-ffi --target aarch64-apple-ios 2>&1 | tee /tmp/ios-rust.log || code=$?
-          if [ "$code" -ne 0 ]; then
-            scripts/ci-failure-tail.sh /tmp/ios-rust.log
-            exit "$code"
-          fi
-
-      - name: Generate iOS shell
-        if: runner.os == 'macOS'
-        working-directory: flutter
-        run: flutter create --platforms=ios .
-
-      - name: Apply ios application icons
-        if: runner.os == 'macOS'
-        run: python3 scripts/apply-app-icons.py ios
-
-      - name: Vendor native library
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          # set +e: every command's output must reach the diagnostics file even
-          # when one of them fails, and failures are reported as per-line
-          # annotations (immune to any payload-encoding issues).
-          set +e
-          DIAG=/tmp/vendor-diag.log
-          {
-            echo "== target/aarch64-apple-ios/release =="
-            ls -la target/aarch64-apple-ios/release/
-            echo "== flutter/ios =="
-            find flutter/ios -maxdepth 3
-          } > "$DIAG" 2>&1
-          status=0
-          mkdir -p flutter/ios/foss_rdp_ffi || status=1
-          cp target/aarch64-apple-ios/release/libfoss_rdp_ffi.a flutter/ios/foss_rdp_ffi/ || status=1
-          for cfg in Debug Release; do
-            echo 'OTHER_LDFLAGS = $(inherited) -force_load $(SRCROOT)/foss_rdp_ffi/libfoss_rdp_ffi.a' \
-              >> "flutter/ios/Runner/$cfg.xcconfig" || status=1
-          done
-          if [ "$status" -ne 0 ]; then
-            echo "vendor step failed (status=$status)" >> "$DIAG"
-            cat "$DIAG"
-            if [ ! -s "$DIAG" ]; then
-              echo "::error::vendor-diag: diagnostics file empty (status=$status)"
-            else
-              n=0
-              while IFS= read -r line && [ "$n" -lt 8 ]; do
-                echo "::error::vendor-diag: $line"
-                n=$((n + 1))
-              done < "$DIAG"
-            fi
-            exit 1
-          fi
-
-      - name: Build iOS app
-        if: runner.os == 'macOS'
-        working-directory: flutter
-        shell: bash
-        run: |
-          code=0
-          flutter build ios --no-codesign --release 2>&1 | tee /tmp/ios-app.log || code=$?
-          if [ "$code" -ne 0 ]; then
-            ../scripts/ci-failure-tail.sh /tmp/ios-app.log
-            exit "$code"
-          fi
-
-      - name: Package iOS app
-        if: runner.os == 'macOS'
-        run: |
-          cd flutter/build/ios/iphoneos
-          zip -qry "$GITHUB_WORKSPACE/foss-rdp-flutter-ios-unsigned.zip" Runner.app
-
-      - name: Upload iOS app
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
-        with:
-          name: foss-rdp-flutter-ios
-          path: foss-rdp-flutter-ios-unsigned.zip
-          if-no-files-found: error
-
-      # Keep the full macOS Rust workspace coverage and release binaries, but
-      # use this already-required macOS runner instead of queueing another one.
-      - name: Test Cargo diagnostics wrapper (macOS)
-        if: runner.os == 'macOS'
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
-
-      - name: Build Rust workspace (macOS)
-        if: runner.os == 'macOS'
-        run: python3 scripts/cargo-diagnostics.py cargo build --workspace --message-format=json
-
-      - name: Test Rust workspace (macOS)
-        if: runner.os == 'macOS'
-        run: cargo test --workspace
-
-      - name: Package macOS Rust binaries
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          test "$(uname -m)" = arm64
-          cargo build --release -p foss-rdp-server -p foss-rdp-client
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-          mkdir -p rust-pkg
-          cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE rust-pkg/
-          archive="foss-rdp-${version}-macos-arm64.tar.gz"
-          tar czf "$archive" -C rust-pkg .
-          tar tzf "$archive" | grep -Fx './foss-rdp-server'
-          tar tzf "$archive" | grep -Fx './foss-rdp-client'
-          echo "MACOS_RUST_ASSET=foss-rdp-${version}-macos-arm64" >> "$GITHUB_ENV"
-
-      - name: Upload macOS Rust binaries
-        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
-        with:
-          name: binaries-${{ env.MACOS_RUST_ASSET }}
-          path: foss-rdp-*-macos-arm64.tar.gz
-          if-no-files-found: error
 
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
@@ -669,7 +541,8 @@ jobs:
           if-no-files-found: error
 
   # Production ARM64 Flutter compilation/signing/static archive audits run on
-  # Linux. iOS + native CLI/test coverage above still require a macOS runner.
+  # Linux. Native Apple runtime/workspace tests, native macOS CLI archives and
+  # complete iOS app packaging are not provided without macOS runners.
   macos-linux-release:
     name: macOS Flutter release (Linux host; static validation only)
     uses: ./.github/workflows/macos-linux-release.yml
@@ -698,16 +571,19 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' ! -path '*/client-screenshots/*' ! -path '*/client-timing-evidence/*' ! -path '*/linux-audio-evidence/*' ! -path '*/client-reconnect-evidence/*' | sort)
-          # Evidence is deliberately not a ninth release asset. Require all
-          # synchronized assets before moving the public edge tag.
-          test "${#assets[@]}" -eq 8
+          # Six synchronized assets: Rust Linux/Windows, Flutter Android and
+          # Linux/Windows/macOS. No native macOS CLI or full iOS app archive.
+          # Cross-build evidence/static iOS objects are not app release assets.
+          test "${#assets[@]}" -eq 6
+          test "$(find dist -type f -name '*ios*' | wc -l)" -eq 0
+          test "$(find dist -type f -name 'foss-rdp-*-macos-arm64.tar.gz' | wc -l)" -eq 0
           test "$(find dist -type f -name foss-rdp-flutter-macos-arm64.zip | wc -l)" -eq 1
           git tag -f edge "$GITHUB_SHA"
           git push origin refs/tags/edge --force
           short_sha="${GITHUB_SHA:0:7}"
           notes="Automated build of \`${short_sha}\` merged to main (run ${GITHUB_RUN_ID})."
           notes+=$'\n\n'
-          notes+="Assets: \`foss-rdp-<version>-<platform>\` archives contain the server and CLI client binaries; the \`foss-rdp-flutter-*\` assets are the Flutter clients (Android APK, unsigned iOS app, desktop bundles for Linux/Windows/macOS)."
+          notes+="Assets: \`foss-rdp-<version>-<platform>\` archives contain the server and CLI client binaries; the \`foss-rdp-flutter-*\` assets are the Flutter clients (Android APK and desktop bundles for Linux/Windows/macOS). All builds execute on Linux/Windows hosts; native macOS CLI archives and complete iOS app packages are not produced."
           notes+=$'\n\n'
           notes+="macOS Flutter: built on Linux with genuine ARM64 release AOT and ad-hoc signing; static bundle/ZIP audits only. ARM64 execution, rendering, complete input and Gatekeeper/notarization are unvalidated. See BUILD-VALIDATION.md in the app and docs/apple-builds.md."
           if gh release view edge >/dev/null 2>&1; then
@@ -717,3 +593,12 @@ jobs:
             gh release create edge "${assets[@]}" \
               --prerelease --title "edge" --notes "$notes" --target "$GITHUB_SHA"
           fi
+          # edge is rolling, not a historical release: do not leave obsolete
+          # native-only assets looking synchronized with the new tag.
+          current_assets="$(gh release view edge --json assets --jq '.assets[].name')"
+          while IFS= read -r obsolete; do
+            case "$obsolete" in
+              foss-rdp-flutter-ios-unsigned.zip|foss-rdp-*-macos-arm64.tar.gz)
+                gh release delete-asset edge "$obsolete" --yes ;;
+            esac
+          done <<< "$current_assets"
