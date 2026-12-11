@@ -21,6 +21,11 @@ for framework in FlutterMacOS; do
   binary="$frameworks/$framework.framework/Versions/A/$framework"
   "$llvm_bin/llvm-lipo" "$binary" -thin arm64 -output "$output/$framework.arm64"
   install -m 755 "$output/$framework.arm64" "$binary"
+  # The official engine carries a developer-local search path; a shipped bundle
+  # must resolve only bundled or system dependencies. Re-sign after editing.
+  if "$llvm_bin/llvm-objdump" --macho --rpaths "$binary" | grep -Fxq /usr/local/lib/.; then
+    "$llvm_bin/llvm-install-name-tool" -delete_rpath /usr/local/lib/. "$binary"
+  fi
 done
 cat > "$frameworks/App.framework/Versions/A/Resources/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
