@@ -373,3 +373,14 @@ describes default-on Linux system-output audio (PulseAudio / PipeWire-Pulse).
 Audio uses the default output monitor and plays automatically in supported Linux
 Flutter clients. Mute from the client, or use server `--no-audio` to disable it.
 It requires `pulseaudio-utils` and is best-effort—not synchronized A/V.
+
+### Unexpected connection drops
+
+Interactive Rust and Flutter viewers share a native reconnect engine. After an
+established connection drops they keep the last image visible, show reconnect
+status, and retry with a 0.5-second exponential backoff capped at 5 seconds.
+A fresh handshake, stream and decoder are created for every recovered session.
+Held/offline input is not replayed. Close the viewer (or press Escape in the
+Rust viewer) to cancel retries. Initial connection errors and explicit remote
+stream-stop/Bye messages remain terminal; headless `--smoke` / `--frames` stay
+finite, non-retrying diagnostics. See [recovery behavior](docs/client-recovery.md).

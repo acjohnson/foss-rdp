@@ -53,6 +53,7 @@ pub struct LiveSession {
     input_gate: Mutex<input_gate::InputGate>,
     commands: mpsc::Sender<Command>,
     desired_audio: Arc<AtomicBool>,
+    congested: Arc<AtomicBool>,
     cancel: watch::Sender<bool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -79,6 +80,7 @@ impl LiveSession {
             info: info.clone(),
         }));
         let desired_audio = Arc::new(AtomicBool::new(true));
+        let congested = Arc::new(AtomicBool::new(false));
         let (commands, rx) = mpsc::channel(256);
         let (cancel, mut cancelled) = watch::channel(false);
         let shared = Shared {
@@ -87,6 +89,7 @@ impl LiveSession {
             audio: audio.clone(),
             status: status.clone(),
             desired_audio: desired_audio.clone(),
+            congested: congested.clone(),
         };
         let worker = std::thread::Builder::new()
             .name("foss-rdp-live-session".into())
@@ -109,6 +112,7 @@ impl LiveSession {
             input_gate: Mutex::default(),
             commands,
             desired_audio,
+            congested,
             cancel,
             worker: Some(worker),
         })
@@ -123,9 +127,18 @@ impl LiveSession {
         else {
             return false;
         };
-        self.commands
+        if self
+            .commands
             .try_send(Command::Input(state.generation, event))
-            .is_ok()
+            .is_err()
+        {
+            // Do not silently lose a key/button release on a saturated queue:
+            // tear down the old session, letting server cleanup release input.
+            self.congested.store(true, Ordering::Release);
+            false
+        } else {
+            true
+        }
     }
     pub fn set_audio(&self, enabled: bool) -> bool {
         let mut audio = self.audio.lock().unwrap_or_else(|e| e.into_inner());
@@ -164,6 +177,7 @@ struct Shared {
     audio: Arc<Mutex<audio::AudioStatus>>,
     status: Arc<Mutex<Status>>,
     desired_audio: Arc<AtomicBool>,
+    congested: Arc<AtomicBool>,
 }
 fn audio_available(client: &Client) -> bool {
     cfg!(target_os = "linux") && client.audio_format.as_deref() == Some(AUDIO_FORMAT)
@@ -317,6 +331,9 @@ async fn run_connected(
         .await?;
     }
     loop {
+        if shared.congested.swap(false, Ordering::AcqRel) {
+            return Err(End::Retry("input queue saturated".into()));
+        }
         tokio::select! {
             _ = audio_tick.tick(), if playback.active() => {
                 if let Err(error) = playback.tick() { playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false; }
