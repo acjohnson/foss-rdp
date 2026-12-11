@@ -1,0 +1,30 @@
+name: Debian Forky keyboard integration
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/keyboard/**'
+      - '.github/workflows/keyboard-forky.yml'
+      - 'crates/client/**'
+      - 'crates/core/src/platform/**'
+      - 'flutter/lib/**'
+permissions:
+  contents: read
+concurrency:
+  group: keyboard-forky-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  keyboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build actual Forky/Budgie test userspace
+        run: |
+          set -o pipefail
+          docker build --progress=plain -f scripts/keyboard/Dockerfile -t foss-rdp-keyboard . 2>&1 | tee /tmp/forky-build.log || {
+            scripts/ci-failure-tail.sh /tmp/forky-build.log
+            exit 1
+          }
+      - name: Record exact installed desktop versions
+        run: docker run --rm --entrypoint bash foss-rdp-keyboard -c 'cat /etc/os-release; dpkg-query -W budgie-desktop labwc libxkbcommon0; command -v startbudgielabwc'
