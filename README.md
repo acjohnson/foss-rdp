@@ -172,6 +172,13 @@ show only a crosshair or screen chooser, without an explanatory sharing dialog:
 selecting an output may start sharing immediately. The separate local control
 approval is not a screen-sharing warning.
 
+Both viewers negotiate a bounded, consent-preserving reconnect lease with
+supporting servers (PR24, validation in progress). A valid reconnect within
+30 seconds retains approved capture/control resources; expiry, revocation,
+explicit stop or server restart requires fresh approval. This remains
+trusted-network-only, not encrypted pairing. See
+[recovery and validation boundaries](docs/client-recovery.md).
+
 #### Wayland control troubleshooting
 
 Screen sharing and remote control use separate portal interfaces. A working

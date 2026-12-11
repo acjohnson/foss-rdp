@@ -1265,12 +1265,14 @@ mod tests {
             let server = tokio::spawn(async move {
                 loop {
                     let (socket, _) = listener.accept().await.unwrap();
-                    let args = if with_input { vec!["--fps", "10"] } else { vec!["--fps", "10", "--no-input"] };
-                    let cli::Action::Run(config) = cli::parse_args(
-                        args.into_iter().map(str::to_owned),
-                        |_| None,
-                    )
-                    .unwrap() else {
+                    let args = if with_input {
+                        vec!["--fps", "10"]
+                    } else {
+                        vec!["--fps", "10", "--no-input"]
+                    };
+                    let cli::Action::Run(config) =
+                        cli::parse_args(args.into_iter().map(str::to_owned), |_| None).unwrap()
+                    else {
                         panic!("expected config")
                     };
                     let leases = Arc::clone(&server_leases);
@@ -1303,7 +1305,10 @@ mod tests {
                 else {
                     panic!("missing stream parameters")
                 };
-                connection.send(&ClientMessage::ConfirmResumption).await.unwrap();
+                connection
+                    .send(&ClientMessage::ConfirmResumption)
+                    .await
+                    .unwrap();
                 let Some(ServerMessage::VideoFrame {
                     key_frame: true,
                     data,
@@ -1333,8 +1338,14 @@ mod tests {
                 .unwrap();
             let original = started(&mut connection).await;
             if with_input {
-                connection.send(&ClientMessage::Input { event: InputEvent::PointerMove { x: 0.5, y: 0.5 } }).await.unwrap();
-                wait_until(|| INPUT_WORKER_READY_COUNT.load(Ordering::SeqCst) == ready_before + 1).await;
+                connection
+                    .send(&ClientMessage::Input {
+                        event: InputEvent::PointerMove { x: 0.5, y: 0.5 },
+                    })
+                    .await
+                    .unwrap();
+                wait_until(|| INPUT_WORKER_READY_COUNT.load(Ordering::SeqCst) == ready_before + 1)
+                    .await;
             }
             for _ in 0..3 {
                 // Keep the old socket open: recovery must safely detach even
@@ -1348,8 +1359,16 @@ mod tests {
                 .unwrap();
                 assert_eq!(started(&mut next).await, original, "capture was recreated");
                 if with_input {
-                    assert_eq!(INPUT_WORKER_READY_COUNT.load(Ordering::SeqCst), ready_before + 1, "control approval repeated");
-                    next.send(&ClientMessage::Input { event: InputEvent::PointerMove { x: 0.6, y: 0.6 } }).await.unwrap();
+                    assert_eq!(
+                        INPUT_WORKER_READY_COUNT.load(Ordering::SeqCst),
+                        ready_before + 1,
+                        "control approval repeated"
+                    );
+                    next.send(&ClientMessage::Input {
+                        event: InputEvent::PointerMove { x: 0.6, y: 0.6 },
+                    })
+                    .await
+                    .unwrap();
                 }
                 drop(connection);
                 connection = next;
@@ -1383,10 +1402,19 @@ mod tests {
                 Some(ServerMessage::ResumeRejected)
             ));
             if with_input {
-                rejected.send(&ClientMessage::StartResumableStream { display: 0 }).await.unwrap();
+                rejected
+                    .send(&ClientMessage::StartResumableStream { display: 0 })
+                    .await
+                    .unwrap();
                 assert_ne!(started(&mut rejected).await, original);
-                rejected.send(&ClientMessage::Input { event: InputEvent::PointerMove { x: 0.5, y: 0.5 } }).await.unwrap();
-                wait_until(|| INPUT_WORKER_READY_COUNT.load(Ordering::SeqCst) == ready_before + 2).await;
+                rejected
+                    .send(&ClientMessage::Input {
+                        event: InputEvent::PointerMove { x: 0.5, y: 0.5 },
+                    })
+                    .await
+                    .unwrap();
+                wait_until(|| INPUT_WORKER_READY_COUNT.load(Ordering::SeqCst) == ready_before + 2)
+                    .await;
             }
             rejected.send(&ClientMessage::Bye).await.unwrap();
             server.abort();

@@ -18,9 +18,10 @@ their finite, non-retrying behavior.
   of connected operation, not a single frame, to avoid rapid flapping. Retry
   count/reason and successful-session generation appear in diagnostics. Failed
   connection attempts also take their configured connect/handshake timeout.
-- Every attempt repeats Hello and StartStream for the original address, client
-  name and display. It gets a fresh socket, framing state, decoder and media
-  queue. Changed stream dimensions are accepted and the view buffer/image
+- Every attempt repeats Hello for the original address, client name and
+  display. Supporting peers attempt bounded ResumeStream first; unavailable
+  leases or older peers use a fresh StartStream/StartResumableStream. Every
+  attempt gets a fresh socket, framing state, decoder and media queue. Changed stream dimensions are accepted and the view buffer/image
   follows the new decoded frame size. The C stream-info getter returns current
   negotiated metadata; no existing frame/C layout is changed.
 - Heartbeats are sent every 2 seconds with at most one pending ping; a missing
@@ -33,10 +34,10 @@ their finite, non-retrying behavior.
   session generation and discarded if obsolete. Held keys/buttons and keydowns
   made while offline must be released before reuse. Blocked modifier bits are
   masked too. No offline input is replayed into a newly authorized session.
-  Server-side input authorization still applies anew after reconnect. XTEST
-  tracks its own held physical keycodes/buttons and releases them when its
-  injector drops, so a lost release does not leave that session's input held.
-  An isolated Xvfb test verifies the actual server key/button state after drop.
+  Server-side authorization is either resumed under the original bounded
+  consent lease or requested anew. XTEST tracks physical keys/buttons and
+  releases them on reset and Drop. An isolated Xvfb test verifies the actual
+  server key/button state after reset, reinjection and Drop.
 - Closing the viewer cancels connection setup, retries, reads and in-flight
   writes by dropping the whole transport; partial framed writes are never
   resumed. Escape cancels the Rust viewer. OS DNS/native codec calls remain

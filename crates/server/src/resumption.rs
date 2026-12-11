@@ -225,8 +225,10 @@ mod tests {
             }));
         }
         barrier.wait();
-        let wins = claimants.into_iter().filter_map(|task| task.join().unwrap()).count();
+        let wins = claimants
+            .into_iter()
+            .filter_map(|task| task.join().unwrap())
+            .count();
         assert_eq!(wins, 1);
     }
-
 }

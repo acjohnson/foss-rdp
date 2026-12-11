@@ -3,6 +3,10 @@
 # Keep a real US keymap on the headless seat; the production server still uses
 # its ordinary consent subprocess (a private fixture zenity counts calls).
 set -euo pipefail
+if [[ "${WLR_BACKENDS:-}" != headless || "${WLR_LIBINPUT_NO_DEVICES:-}" != 1 ]]; then
+    echo 'Refusing approval fixture outside an explicitly headless session' >&2
+    exit 2
+fi
 work=$(mktemp -d "$XDG_RUNTIME_DIR/resumption.XXXXXX")
 seat_pid=
 cleanup() {

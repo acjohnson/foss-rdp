@@ -9,6 +9,7 @@ import socket
 import subprocess as S
 import threading
 import sys
+import traceback
 import time
 
 
@@ -147,7 +148,10 @@ def run():
                 cli = launch([str(Path('flutter/build/linux/x64/release/bundle/foss_rdp_client').resolve())], kind + '-viewer', env=dict(viewer, FOSS_RDP_PROBE_PORT=str(connect_port), FOSS_RDP_PROBE_RECONNECT='1'))
                 wait(lambda: 'FRDP_PROBE_FIRST_IMAGE' in (out / 'flutter-viewer.log').read_text())
             if retain:
-                window = wait(lambda: tool('search', '--pid', str(cli.pid)).stdout.strip().splitlines())[-1]
+                if kind == 'rust':
+                    window = wait(lambda: tool('search', '--name', 'foss-rdp.*127.0.0.1:' + str(connect_port)).stdout.strip().splitlines())[-1]
+                else:
+                    window = wait(lambda: tool('search', '--pid', str(cli.pid)).stdout.strip().splitlines())[-1]
                 # Exercise production input initialization too, not video-only
                 # resumption. The initial motion triggers backend approval.
                 tool('mousemove', '--window', window, '300', '240')
@@ -215,7 +219,8 @@ if __name__ == '__main__':
     try:
         run()
     except Exception as error:
-        logs = '\n'.join(path.name + ': ' + path.read_text(errors='replace')[-1800:] for path in Path('client-reconnect-results').rglob('*.log'))
-        detail = (str(error) + '\n' + logs)[-5000:].replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D')
+        mode = 'retained' if '--retain' in sys.argv[1:] else 'restart'
+        logs = '\n'.join(path.name + ': ' + path.read_text(errors='replace')[-700:] for path in (Path('client-reconnect-results') / mode).glob('*.log'))
+        detail = (traceback.format_exc(limit=3)[:1500] + '\n' + logs[-2000:]).replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D')
         print('::error::Viewer reconnect: ' + detail, flush=True)
         raise
