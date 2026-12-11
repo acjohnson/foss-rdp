@@ -1,7 +1,10 @@
 //! Bounded, process-local detached consent leases. Tokens are bearer secrets
 //! for trusted networks, not a substitute for authenticated encryption.
 use std::collections::HashMap;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, Weak};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, Weak,
+};
 use std::time::{Duration, Instant};
 
 pub const GRACE: Duration = Duration::from_secs(30);
@@ -32,55 +35,109 @@ pub struct Leases<T> {
 
 impl<T> Default for Leases<T> {
     fn default() -> Self {
-        Self { entries: Mutex::new(HashMap::new()), issued: Mutex::new(HashMap::new()) }
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            issued: Mutex::new(HashMap::new()),
+        }
     }
 }
 
 impl<T> Leases<T> {
     pub fn register(&self, token: &str) -> Arc<Signal> {
-        let revoked = Arc::new(Signal { revoked: AtomicBool::new(false), detach: AtomicBool::new(false) });
-        self.issued.lock().unwrap_or_else(|e| e.into_inner())
+        let revoked = Arc::new(Signal {
+            revoked: AtomicBool::new(false),
+            detach: AtomicBool::new(false),
+        });
+        self.issued
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(token.to_owned(), Arc::downgrade(&revoked));
         revoked
     }
 
     pub fn expire(&self) {
-        self.entries.lock().unwrap_or_else(|e| e.into_inner())
-            .retain(|_, entry| entry.expires > Instant::now() && !entry.revoked.revoked.load(Ordering::Acquire));
-        self.issued.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, value| value.strong_count() > 0);
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, entry| {
+                entry.expires > Instant::now() && !entry.revoked.revoked.load(Ordering::Acquire)
+            });
+        self.issued
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, value| value.strong_count() > 0);
     }
 
     pub fn park(&self, token: String, display: u32, value: T) -> bool {
         self.expire();
-        let Some(revoked) = self.issued.lock().unwrap_or_else(|e| e.into_inner())
-            .get(&token).and_then(Weak::upgrade) else { return false; };
-        if revoked.revoked.load(Ordering::Acquire) { return false; }
+        let Some(revoked) = self
+            .issued
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&token)
+            .and_then(Weak::upgrade)
+        else {
+            return false;
+        };
+        if revoked.revoked.load(Ordering::Acquire) {
+            return false;
+        }
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if entries.len() >= MAX_DETACHED || entries.contains_key(&token) { return false; }
-        entries.insert(token, Entry { value, display, expires: Instant::now() + GRACE, revoked });
+        if entries.len() >= MAX_DETACHED || entries.contains_key(&token) {
+            return false;
+        }
+        entries.insert(
+            token,
+            Entry {
+                value,
+                display,
+                expires: Instant::now() + GRACE,
+                revoked,
+            },
+        );
         true
     }
 
     pub fn take(&self, token: &str, display: u32) -> Option<T> {
         // Remove atomically: concurrent/replayed claims cannot own the same
         // resources. Even a wrong-display claim consumes this capability.
-        let entry = self.entries.lock().unwrap_or_else(|e| e.into_inner()).remove(token)?;
-        (entry.display == display && entry.expires > Instant::now() && !entry.revoked.revoked.load(Ordering::Acquire)).then_some(entry.value)
+        let entry = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(token)?;
+        (entry.display == display
+            && entry.expires > Instant::now()
+            && !entry.revoked.revoked.load(Ordering::Acquire))
+        .then_some(entry.value)
     }
 
     pub fn request_detach(&self, token: &str) -> bool {
         let issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(flag) = issued.get(token).and_then(Weak::upgrade) else { return false; };
-        if flag.revoked.load(Ordering::Acquire) { return false; }
+        let Some(flag) = issued.get(token).and_then(Weak::upgrade) else {
+            return false;
+        };
+        if flag.revoked.load(Ordering::Acquire) {
+            return false;
+        }
         flag.detach.store(true, Ordering::Release);
         true
     }
 
     pub fn revoke(&self, token: &str) {
-        if let Some(flag) = self.issued.lock().unwrap_or_else(|e| e.into_inner()).get(token).and_then(Weak::upgrade) {
+        if let Some(flag) = self
+            .issued
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(token)
+            .and_then(Weak::upgrade)
+        {
             flag.revoked.store(true, Ordering::Release);
         }
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).remove(token);
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(token);
     }
 }
 
@@ -128,7 +185,12 @@ mod tests {
         leases.revoke("0");
         assert_eq!(leases.take("0", 0), None);
         assert!(leases.park("replacement".into(), 0, 9));
-        leases.entries.lock().unwrap().values_mut().for_each(|e| e.expires = Instant::now());
+        leases
+            .entries
+            .lock()
+            .unwrap()
+            .values_mut()
+            .for_each(|e| e.expires = Instant::now());
         leases.expire();
         assert!(leases.entries.lock().unwrap().is_empty());
         assert_eq!(Leases::<usize>::default().take("replacement", 0), None);

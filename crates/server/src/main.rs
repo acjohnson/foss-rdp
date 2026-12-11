@@ -281,7 +281,12 @@ async fn handle_client_with_leases(
             }
             ClientMessage::ResumeStream { token, display } => {
                 if job.is_some() {
-                    out_tx.send(ServerMessage::Error { message: "already streaming".into() }).await.ok();
+                    out_tx
+                        .send(ServerMessage::Error {
+                            message: "already streaming".into(),
+                        })
+                        .await
+                        .ok();
                     continue;
                 }
                 let display = config.display.unwrap_or(display);
@@ -290,8 +295,12 @@ async fn handle_client_with_leases(
                 let known = leases.request_detach(&token);
                 let deadline = Instant::now() + Duration::from_secs(2);
                 let retained = loop {
-                    if let Some(session) = leases.take(&token, display) { break Some(session); }
-                    if !known || Instant::now() >= deadline { break None; }
+                    if let Some(session) = leases.take(&token, display) {
+                        break Some(session);
+                    }
+                    if !known || Instant::now() >= deadline {
+                        break None;
+                    }
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 };
                 let retained = retained.filter(|session| {
@@ -299,9 +308,13 @@ async fn handle_client_with_leases(
                         && session.input.as_ref().is_none_or(|input| input.paused())
                 });
                 if let Some(session) = retained {
-                    if out_tx.send(session.job.info.clone()).await.is_err() { break Ok(()); }
+                    if out_tx.send(session.job.info.clone()).await.is_err() {
+                        break Ok(());
+                    }
                     session.job.attach(out_tx.clone());
-                    if let Some(input) = &session.input { input.resume(); }
+                    if let Some(input) = &session.input {
+                        input.resume();
+                    }
                     job = Some(session.job);
                     input = session.input;
                     input_disabled = false;
@@ -312,7 +325,8 @@ async fn handle_client_with_leases(
                     out_tx.send(ServerMessage::ResumeRejected).await.ok();
                 }
             }
-            message @ (ClientMessage::StartStream { .. } | ClientMessage::StartResumableStream { .. }) => {
+            message @ (ClientMessage::StartStream { .. }
+            | ClientMessage::StartResumableStream { .. }) => {
                 let (display, opted_in) = match message {
                     ClientMessage::StartStream { display } => (display, false),
                     ClientMessage::StartResumableStream { display } => (display, true),
@@ -341,7 +355,9 @@ async fn handle_client_with_leases(
             }
             ClientMessage::StopStream => {
                 if resumable {
-                    if let Some(token) = &resume_token { leases.revoke(token); }
+                    if let Some(token) = &resume_token {
+                        leases.revoke(token);
+                    }
                 }
                 resumable = false;
                 audio.stop();
@@ -407,16 +423,25 @@ async fn handle_client_with_leases(
     // remain live after the connection has gone away.
     audio.stop();
     if unexpected_loss && resumable && !input_disabled {
-        if let Some(active) = job.as_ref() { active.detach(); }
+        if let Some(active) = job.as_ref() {
+            active.detach();
+        }
         // No queued/offline event may cross the transport generation. The
         // synchronous injector acknowledges release before it becomes claimable.
         let released = match input.as_ref() {
             Some(worker) => worker.pause().await,
             None => true,
         };
-        if released && job.as_ref().is_some_and(|active| !active.input_cancel.load(Ordering::Acquire)) {
+        if released
+            && job
+                .as_ref()
+                .is_some_and(|active| !active.input_cancel.load(Ordering::Acquire))
+        {
             if let (Some(token), Some(active)) = (resume_token, job.take()) {
-                let retained = RetainedSession { job: active, input: input.take() };
+                let retained = RetainedSession {
+                    job: active,
+                    input: input.take(),
+                };
                 if leases.park(token, stream_display, retained) {
                     info!("retaining approved session for at most 30 seconds after transport loss");
                 }
@@ -585,7 +610,11 @@ async fn start_stream(
                     .unwrap_or(0)
             );
             let stream_info = ServerMessage::StreamStarted {
-                session_id, width, height, fps, codec: "h264".into(),
+                session_id,
+                width,
+                height,
+                fps,
+                codec: "h264".into(),
             };
             enqueue_stream(&tx, stream_info.clone(), &stop_task)
                 .map_err(|_| "connection closed".to_string())?;
@@ -595,9 +624,20 @@ async fn start_stream(
         match setup() {
             Ok((capture, encoder, stream_info)) => {
                 // If the session disappeared during setup, drop capture here.
-                if ready_tx.send(Ok((capture.wayland_monitor(), stream_info))).is_ok() {
+                if ready_tx
+                    .send(Ok((capture.wayland_monitor(), stream_info)))
+                    .is_ok()
+                {
                     drop(tx);
-                    stream_loop(capture, encoder, fps, stop_task, input_cancel_task, worker_route, worker_refresh);
+                    stream_loop(
+                        capture,
+                        encoder,
+                        fps,
+                        stop_task,
+                        input_cancel_task,
+                        worker_route,
+                        worker_refresh,
+                    );
                 }
             }
             Err(err) => {
@@ -642,7 +682,9 @@ struct InputJob {
 
 impl InputJob {
     async fn pause(&self) -> bool {
-        if !self.ready.load(Ordering::Acquire) { return false; }
+        if !self.ready.load(Ordering::Acquire) {
+            return false;
+        }
         self.suspension.store(1, Ordering::Release);
         let deadline = Instant::now() + Duration::from_secs(1);
         while Instant::now() < deadline {
@@ -655,10 +697,13 @@ impl InputJob {
         false
     }
     fn paused(&self) -> bool {
-        self.ready.load(Ordering::Acquire) && !self.cancel.load(Ordering::Acquire)
+        self.ready.load(Ordering::Acquire)
+            && !self.cancel.load(Ordering::Acquire)
             && self.suspension.load(Ordering::Acquire) == 2
     }
-    fn resume(&self) { self.suspension.store(0, Ordering::Release); }
+    fn resume(&self) {
+        self.suspension.store(0, Ordering::Release);
+    }
 }
 
 impl Drop for InputJob {
@@ -728,7 +773,9 @@ fn start_input_worker_with(
                 }
                 2 => {
                     while receiver.try_recv().is_ok() {}
-                    if injector.poll().is_err() { break; }
+                    if injector.poll().is_err() {
+                        break;
+                    }
                     std::thread::sleep(Duration::from_millis(10));
                     continue;
                 }
@@ -739,7 +786,9 @@ fn start_input_worker_with(
                     if worker_cancel.load(Ordering::Acquire) {
                         break;
                     }
-                    if worker_suspension.load(Ordering::Acquire) != 0 { continue; }
+                    if worker_suspension.load(Ordering::Acquire) != 0 {
+                        continue;
+                    }
                     if let Err(err) = injector.inject(&event) {
                         warn!("input injection failed; disabling input for this stream: {err}");
                         break;
@@ -822,7 +871,10 @@ fn stream_loop(
         metrics.admission.observe(reservation_at.elapsed());
         let Ok(permit) = reserved else {
             let current = route.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if current.as_ref().is_none_or(|current| !current.same_channel(&tx)) {
+            if current
+                .as_ref()
+                .is_none_or(|current| !current.same_channel(&tx))
+            {
                 continue;
             }
             break;
@@ -1118,7 +1170,9 @@ mod tests {
         releases: Arc<AtomicUsize>,
     }
     impl InputInjector for RetainableInput {
-        fn backend_name(&self) -> &'static str { "retention-test" }
+        fn backend_name(&self) -> &'static str {
+            "retention-test"
+        }
         fn inject(&mut self, _: &InputEvent) -> Result<(), InputError> {
             self.injected.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -1139,7 +1193,10 @@ mod tests {
         let releases_worker = Arc::clone(&releases);
         let worker = start_input_worker_with(Arc::new(AtomicBool::new(false)), move |_| {
             approvals_worker.fetch_add(1, Ordering::SeqCst);
-            Ok(Box::new(RetainableInput { injected: injected_worker, releases: releases_worker }))
+            Ok(Box::new(RetainableInput {
+                injected: injected_worker,
+                releases: releases_worker,
+            }))
         });
         let event = InputEvent::PointerMove { x: 0.2, y: 0.3 };
         worker.sender.try_send(event).unwrap();
@@ -1152,7 +1209,11 @@ mod tests {
             assert_eq!(releases.load(Ordering::SeqCst), cycle + 1);
             worker.sender.try_send(event).unwrap();
             tokio::time::sleep(Duration::from_millis(40)).await;
-            assert_eq!(injected.load(Ordering::SeqCst), cycle + 1, "offline input replayed");
+            assert_eq!(
+                injected.load(Ordering::SeqCst),
+                cycle + 1,
+                "offline input replayed"
+            );
             worker.resume();
         }
         assert_eq!(approvals.load(Ordering::SeqCst), 1);
@@ -1163,9 +1224,15 @@ mod tests {
     async fn unsupported_non_destructive_release_refuses_retention() {
         let calls = Arc::new(AtomicUsize::new(0));
         let worker = start_input_worker_with(Arc::new(AtomicBool::new(false)), move |_| {
-            Ok(Box::new(RuntimeInput { runtime: tokio::runtime::Runtime::new().unwrap(), calls }))
+            Ok(Box::new(RuntimeInput {
+                runtime: tokio::runtime::Runtime::new().unwrap(),
+                calls,
+            }))
         });
-        worker.sender.try_send(InputEvent::PointerMove { x: 0.0, y: 0.0 }).unwrap();
+        worker
+            .sender
+            .try_send(InputEvent::PointerMove { x: 0.0, y: 0.0 })
+            .unwrap();
         wait_until(|| worker.ready.load(Ordering::Acquire)).await;
         assert!(!worker.pause().await);
         assert!(!worker.paused());
@@ -1184,40 +1251,92 @@ mod tests {
                 loop {
                     let (socket, _) = listener.accept().await.unwrap();
                     let cli::Action::Run(config) = cli::parse_args(
-                        ["--fps", "10", "--no-input"].into_iter().map(str::to_owned), |_| None,
-                    ).unwrap() else { panic!("expected config") };
+                        ["--fps", "10", "--no-input"].into_iter().map(str::to_owned),
+                        |_| None,
+                    )
+                    .unwrap() else {
+                        panic!("expected config")
+                    };
                     let leases = Arc::clone(&server_leases);
-                    tokio::spawn(async move { let _ = handle_client_with_leases(socket, Arc::new(config), leases).await; });
+                    tokio::spawn(async move {
+                        let _ = handle_client_with_leases(socket, Arc::new(config), leases).await;
+                    });
                 }
             });
             async fn hello(address: &str) -> (FramedConnection, String) {
                 let mut connection = FramedConnection::connect(address).await.unwrap();
-                connection.send(&ClientMessage::Hello { version: PROTOCOL_VERSION, client_name: "lease-test".into() }).await.unwrap();
-                let Some(ServerMessage::Hello { resumption: Some(token), .. }) = connection.recv_message::<ServerMessage>().await.unwrap() else { panic!("missing capability") };
+                connection
+                    .send(&ClientMessage::Hello {
+                        version: PROTOCOL_VERSION,
+                        client_name: "lease-test".into(),
+                    })
+                    .await
+                    .unwrap();
+                let Some(ServerMessage::Hello {
+                    resumption: Some(token),
+                    ..
+                }) = connection.recv_message::<ServerMessage>().await.unwrap()
+                else {
+                    panic!("missing capability")
+                };
                 (connection, token)
             }
             async fn started(connection: &mut FramedConnection) -> String {
-                let Some(ServerMessage::StreamStarted { session_id, .. }) = connection.recv_message::<ServerMessage>().await.unwrap() else { panic!("missing stream parameters") };
-                let Some(ServerMessage::VideoFrame { key_frame: true, data, pts_us }) = connection.recv_message::<ServerMessage>().await.unwrap() else { panic!("resume must start with a fresh IDR") };
+                let Some(ServerMessage::StreamStarted { session_id, .. }) =
+                    connection.recv_message::<ServerMessage>().await.unwrap()
+                else {
+                    panic!("missing stream parameters")
+                };
+                let Some(ServerMessage::VideoFrame {
+                    key_frame: true,
+                    data,
+                    pts_us,
+                }) = connection.recv_message::<ServerMessage>().await.unwrap()
+                else {
+                    panic!("resume must start with a fresh IDR")
+                };
                 use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
                 let mut decoder = OpenH264Decoder::new().unwrap();
-                decoder.decode(&EncodedFrame { codec: CodecId::H264, data, key_frame: true, pts_us }).unwrap().sanity_check().unwrap();
+                decoder
+                    .decode(&EncodedFrame {
+                        codec: CodecId::H264,
+                        data,
+                        key_frame: true,
+                        pts_us,
+                    })
+                    .unwrap()
+                    .sanity_check()
+                    .unwrap();
                 session_id
             }
             let (mut connection, mut token) = hello(&address).await;
-            connection.send(&ClientMessage::StartResumableStream { display: 0 }).await.unwrap();
+            connection
+                .send(&ClientMessage::StartResumableStream { display: 0 })
+                .await
+                .unwrap();
             let original = started(&mut connection).await;
             for _ in 0..3 {
                 // Keep the old socket open: recovery must safely detach even
                 // when the server TCP stack has not detected a black hole.
                 let (mut next, next_token) = hello(&address).await;
-                next.send(&ClientMessage::ResumeStream { token: token.clone(), display: 0 }).await.unwrap();
+                next.send(&ClientMessage::ResumeStream {
+                    token: token.clone(),
+                    display: 0,
+                })
+                .await
+                .unwrap();
                 assert_eq!(started(&mut next).await, original, "capture was recreated");
                 drop(connection);
                 connection = next;
                 let (mut replay, _) = hello(&address).await;
-                replay.send(&ClientMessage::ResumeStream { token, display: 0 }).await.unwrap();
-                assert!(matches!(replay.recv_message::<ServerMessage>().await.unwrap(), Some(ServerMessage::ResumeRejected)));
+                replay
+                    .send(&ClientMessage::ResumeStream { token, display: 0 })
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    replay.recv_message::<ServerMessage>().await.unwrap(),
+                    Some(ServerMessage::ResumeRejected)
+                ));
                 token = next_token;
             }
             // Stop/revocation must never leave an authorization to resume.
@@ -1225,16 +1344,24 @@ mod tests {
             loop {
                 match connection.recv_message::<ServerMessage>().await.unwrap() {
                     Some(ServerMessage::StreamStopped) => break,
-                    Some(ServerMessage::VideoFrame { .. }) => {},
+                    Some(ServerMessage::VideoFrame { .. }) => {}
                     other => panic!("unexpected stop reply: {other:?}"),
                 }
             }
             let (mut rejected, _) = hello(&address).await;
-            rejected.send(&ClientMessage::ResumeStream { token, display: 0 }).await.unwrap();
-            assert!(matches!(rejected.recv_message::<ServerMessage>().await.unwrap(), Some(ServerMessage::ResumeRejected)));
+            rejected
+                .send(&ClientMessage::ResumeStream { token, display: 0 })
+                .await
+                .unwrap();
+            assert!(matches!(
+                rejected.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::ResumeRejected)
+            ));
             rejected.send(&ClientMessage::Bye).await.unwrap();
             server.abort();
-        }).await.expect("resumption acceptance timed out");
+        })
+        .await
+        .expect("resumption acceptance timed out");
     }
 
     // Run under Xvfb and, separately, headless sway/portal in CI. Unlike a

@@ -150,7 +150,7 @@ jobs:
 
       - name: Test
         if: runner.os != 'Linux'
-        run: cargo test --workspace
+        run: python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json
 
       # Release binaries ship only from main (i.e. after each PR merge).
       - name: Package release binaries
@@ -444,6 +444,20 @@ jobs:
           cat /tmp/viewer-reconnect.log
           if [ "$code" -ne 0 ]; then
             scripts/ci-failure-tail.sh /tmp/viewer-reconnect.log
+            exit "$code"
+          fi
+
+      - name: Verify retained consent in actual Rust and Flutter viewers
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: |
+          set +e
+          timeout -k 10s 120s python3 -u scripts/test-client-reconnect.py --retain > /tmp/viewer-retained.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/viewer-retained.log
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/viewer-retained.log
             exit "$code"
           fi
 

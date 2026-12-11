@@ -41,20 +41,27 @@ impl PortalWatch {
                     let _ = ready.send(Ok(()));
                     let _ = stream.next().await;
                 }
-                Err(error) => { let _ = ready.send(Err(error.to_string())); }
+                Err(error) => {
+                    let _ = ready.send(Err(error.to_string()));
+                }
             }
             flag.store(true, std::sync::atomic::Ordering::Release);
         });
         let watch = Self { closed, task };
-        subscribed.await.map_err(|_| "portal closure subscription ended".to_owned())??;
+        subscribed
+            .await
+            .map_err(|_| "portal closure subscription ended".to_owned())??;
         Ok(watch)
     }
-    fn closed(&self) -> bool { self.closed.load(std::sync::atomic::Ordering::Acquire) }
+    fn closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 impl Drop for PortalWatch {
-    fn drop(&mut self) { self.task.abort(); }
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
-
 
 // ashpd/zbus may share a session-bus connection across portal proxies. Its
 // background tasks must outlive individual capture/input sessions; dropping a
@@ -75,11 +82,15 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
         tokio::time::timeout(Duration::from_secs(30), async {
             let portal = Screencast::new().await.map_err(failed)?;
             phase = "creating ScreenCast session";
-            let session = Arc::new(portal
-                .create_session(Default::default())
+            let session = Arc::new(
+                portal
+                    .create_session(Default::default())
+                    .await
+                    .map_err(failed)?,
+            );
+            let watch = PortalWatch::new(runtime, Arc::clone(&session))
                 .await
-                .map_err(failed)?);
-            let watch = PortalWatch::new(runtime, Arc::clone(&session)).await.map_err(failed)?;
+                .map_err(failed)?;
             phase = "selecting screen sources";
             portal
                 .select_sources(
@@ -496,7 +507,9 @@ impl Capture for WaylandCapture {
     }
 
     fn capture(&mut self) -> Result<Frame, CaptureError> {
-        if self.watch.closed() { return Err(failed("screen-sharing permission revoked")); }
+        if self.watch.closed() {
+            return Err(failed("screen-sharing permission revoked"));
+        }
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return Err(CaptureError::Failed("PipeWire worker stopped".into()));
         }
@@ -555,11 +568,15 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
             .await
             .map_err(remote_desktop_init_failed)?;
         let screencast = Screencast::new().await.map_err(input_failed)?;
-        let session = Arc::new(portal
-            .create_session(Default::default())
+        let session = Arc::new(
+            portal
+                .create_session(Default::default())
+                .await
+                .map_err(input_failed)?,
+        );
+        let watch = PortalWatch::new(runtime, Arc::clone(&session))
             .await
-            .map_err(input_failed)?);
-        let watch = PortalWatch::new(runtime, Arc::clone(&session)).await.map_err(input_failed)?;
+            .map_err(input_failed)?;
         portal
             .select_devices(
                 &session,
@@ -623,7 +640,9 @@ struct PortalInput {
 
 impl InputInjector for PortalInput {
     fn poll(&mut self) -> Result<(), InputError> {
-        if self.watch.closed() { return Err(input_failed("control permission revoked")); }
+        if self.watch.closed() {
+            return Err(input_failed("control permission revoked"));
+        }
         Ok(())
     }
     fn release_all(&mut self) -> Result<(), InputError> {
@@ -632,16 +651,24 @@ impl InputInjector for PortalInput {
         for event in held.into_iter().rev() {
             let release = match event {
                 InputEvent::Key { keysym, .. } => InputEvent::Key {
-                    keysym, pressed: false, modifiers: 0,
+                    keysym,
+                    pressed: false,
+                    modifiers: 0,
                 },
                 InputEvent::PointerButton { button, .. } => InputEvent::PointerButton {
-                    button, pressed: false,
+                    button,
+                    pressed: false,
                 },
                 _ => continue,
             };
-            if let Err(error) = self.inject(&release) { failure = Some(error); }
+            if let Err(error) = self.inject(&release) {
+                failure = Some(error);
+            }
         }
-        match failure { Some(error) => Err(error), None => Ok(()) }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     fn backend_name(&self) -> &'static str {
@@ -654,11 +681,17 @@ impl InputInjector for PortalInput {
         // mean the event was applied. Failed releases remain eligible to retry.
         let identity = |a: &InputEvent, b: &InputEvent| match (a, b) {
             (InputEvent::Key { keysym: a, .. }, InputEvent::Key { keysym: b, .. }) => a == b,
-            (InputEvent::PointerButton { button: a, .. }, InputEvent::PointerButton { button: b, .. }) => a == b,
+            (
+                InputEvent::PointerButton { button: a, .. },
+                InputEvent::PointerButton { button: b, .. },
+            ) => a == b,
             _ => false,
         };
-        if matches!(event, InputEvent::Key { pressed: true, .. } | InputEvent::PointerButton { pressed: true, .. })
-            && !self.held.iter().any(|held| identity(held, event)) {
+        if matches!(
+            event,
+            InputEvent::Key { pressed: true, .. } | InputEvent::PointerButton { pressed: true, .. }
+        ) && !self.held.iter().any(|held| identity(held, event))
+        {
             self.held.push(*event);
         }
         use ashpd::desktop::remote_desktop::{KeyState, NotifyPointerAxisOptions};
@@ -722,7 +755,13 @@ impl InputInjector for PortalInput {
                     .map_err(input_failed),
             }
         });
-        if result.is_ok() && matches!(event, InputEvent::Key { pressed: false, .. } | InputEvent::PointerButton { pressed: false, .. }) {
+        if result.is_ok()
+            && matches!(
+                event,
+                InputEvent::Key { pressed: false, .. }
+                    | InputEvent::PointerButton { pressed: false, .. }
+            )
+        {
             self.held.retain(|held| !identity(held, event));
         }
         result
