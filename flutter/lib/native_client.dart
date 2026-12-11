@@ -203,8 +203,8 @@ final class NativeSession {
 
   final _NativeApi _api;
   final ffi.Pointer<_NativeSession> _handle;
-  final int width;
-  final int height;
+  int width;
+  int height;
   final int fps;
   bool _closed = false;
   final timings = ClientTimings();
@@ -271,6 +271,8 @@ final class NativeSession {
           frame.ref.data.asTypedList(frame.ref.len),
         );
         timings.rgbaCopy.observeMicroseconds(copyWatch.elapsedMicroseconds);
+        width = frame.ref.width;
+        height = frame.ref.height;
         return NativeVideoFrame(
           width: frame.ref.width,
           height: frame.ref.height,
@@ -286,6 +288,12 @@ final class NativeSession {
       calloc.free(frameOut);
       timings.pollAndCopy.observeMicroseconds(pollWatch.elapsedMicroseconds);
     }
+  }
+
+  Map<String, dynamic> get connectionStatus {
+    final native = diagnostics()['native'] as Map<String, dynamic>?;
+    return native?['connection'] as Map<String, dynamic>? ??
+        <String, dynamic>{};
   }
 
   Map<String, dynamic> get audioStatus {

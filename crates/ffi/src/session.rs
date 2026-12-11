@@ -1,22 +1,18 @@
 //! Streaming session API exported to the Flutter client through C ABI.
 
+use crate::write_error;
+use foss_rdp_client::{
+    live::{mailbox::Poll, LiveSession, Options},
+    Client,
+};
+use foss_rdp_protocol::InputEvent;
+#[cfg(test)]
+use foss_rdp_protocol::{ClientMessage, ServerMessage};
 use std::ffi::CStr;
 use std::os::raw::c_char;
+use std::time::Duration;
 #[cfg(test)]
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
-
-use foss_rdp_client::Client;
-use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
-use foss_rdp_protocol::{ClientMessage, InputEvent, ServerMessage};
-use tokio::sync::{mpsc as tokio_mpsc, oneshot};
-use tokio::task::JoinHandle as TokioJoinHandle;
-
-use crate::mailbox::{FrameMailbox, Poll};
-use crate::metrics::ClientMetrics;
-use crate::write_error;
+use std::{sync::mpsc, thread, time::Instant};
 
 macro_rules! report_error {
     ($out:expr, $message:expr) => {{
@@ -30,13 +26,7 @@ macro_rules! report_error {
 /// Calls that access a session handle must be externally synchronized with
 /// `frdp_session_poll_frame` and `frdp_session_disconnect`.
 pub struct FrdpSession {
-    info: FrdpStreamInfo,
-    outbound: Option<tokio_mpsc::Sender<ClientMessage>>,
-    frames: Arc<FrameMailbox>,
-    metrics: Arc<Mutex<ClientMetrics>>,
-    audio: Arc<Mutex<crate::audio::AudioStatus>>,
-    cancel: Option<oneshot::Sender<()>>,
-    worker: Option<JoinHandle<()>>,
+    live: LiveSession,
 }
 
 /// Stream metadata returned after the server accepts a stream request.
@@ -56,21 +46,6 @@ pub struct FrdpFrame {
     pub stride: usize,
     pub len: usize,
     pub data: *mut u8,
-}
-
-impl Drop for FrdpSession {
-    fn drop(&mut self) {
-        if let Some(outbound) = self.outbound.take() {
-            let _ = outbound.try_send(ClientMessage::Bye);
-            drop(outbound);
-        }
-        if let Some(cancel) = self.cancel.take() {
-            let _ = cancel.send(());
-        }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
 }
 
 /// Connect, negotiate a stream, and start receiving decoded frames.
@@ -148,166 +123,26 @@ pub unsafe extern "C" fn frdp_session_connect(
         height: stream_info.height,
         fps: stream_info.fps,
     };
-    let audio_available = cfg!(target_os = "linux")
-        && client.audio_format.as_deref() == Some(foss_rdp_protocol::audio::AUDIO_FORMAT);
-    let audio = Arc::new(Mutex::new(crate::audio::AudioStatus {
-        available: audio_available,
-        requested: audio_available,
-        ..Default::default()
-    }));
-    let worker_audio = Arc::clone(&audio);
-    let (reader, writer) = client.split();
-    let (outbound, outbound_rx) = tokio_mpsc::channel(256);
-    if audio_available {
-        let _ = outbound.try_send(ClientMessage::StartAudio {
-            format: foss_rdp_protocol::audio::AUDIO_FORMAT.into(),
-        });
-    }
-    let frames = Arc::new(FrameMailbox::default());
-    let frame_tx = Arc::clone(&frames);
-    let metrics = Arc::new(Mutex::new(ClientMetrics::default()));
-    let worker_metrics = Arc::clone(&metrics);
-    let (cancel, cancel_rx) = oneshot::channel();
-    let worker_outbound = outbound.clone();
-    let worker = match thread::Builder::new()
-        .name("foss-rdp-flutter-session".into())
-        .spawn(move || {
-            run_session_worker(
-                runtime,
-                reader,
-                writer,
-                outbound_rx,
-                frame_tx,
-                cancel_rx,
-                worker_metrics,
-                worker_audio,
-                worker_outbound,
-            );
-        }) {
-        Ok(worker) => worker,
+    let live = match LiveSession::start(
+        runtime,
+        client,
+        stream_info,
+        Options {
+            address: addr,
+            name: "foss-rdp-flutter".into(),
+            display,
+            timeout: Duration::from_secs(45),
+        },
+    ) {
+        Ok(live) => live,
         Err(error) => {
-            report_error!(err_out, &format!("failed to start session worker: {error}"));
+            report_error!(err_out, &error.to_string());
             return std::ptr::null_mut();
         }
     };
-
-    // SAFETY: `info_out` was checked non-null and is caller-owned writable memory.
+    // SAFETY: caller provides writable output storage.
     unsafe { *info_out = info };
-    Box::into_raw(Box::new(FrdpSession {
-        info,
-        outbound: Some(outbound),
-        frames,
-        metrics,
-        audio,
-        cancel: Some(cancel),
-        worker: Some(worker),
-    }))
-}
-
-#[allow(clippy::too_many_arguments)] // owns the split session resources on a dedicated runtime
-fn run_session_worker(
-    runtime: tokio::runtime::Runtime,
-    mut reader: foss_rdp_transport::FramedReader,
-    mut writer: foss_rdp_transport::FramedWriter,
-    mut outbound_rx: tokio_mpsc::Receiver<ClientMessage>,
-    frame_tx: Arc<FrameMailbox>,
-    mut cancel_rx: oneshot::Receiver<()>,
-    metrics: Arc<Mutex<ClientMetrics>>,
-    audio: Arc<Mutex<crate::audio::AudioStatus>>,
-    outbound: tokio_mpsc::Sender<ClientMessage>,
-) {
-    struct CloseMailbox(Arc<FrameMailbox>);
-    impl Drop for CloseMailbox {
-        fn drop(&mut self) {
-            self.0.close();
-        }
-    }
-    let _close_mailbox = CloseMailbox(Arc::clone(&frame_tx));
-    let decoder = match OpenH264Decoder::new() {
-        Ok(decoder) => decoder,
-        Err(error) => {
-            let _ = frame_tx.publish(Err(format!("failed to initialize H.264 decoder: {error}")));
-            return;
-        }
-    };
-
-    runtime.block_on(async move {
-        let mut playback = crate::audio::Playback::new(audio);
-        let mut audio_tick = tokio::time::interval(Duration::from_millis(5));
-        audio_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut decoder = decoder;
-        let writer_task: TokioJoinHandle<()> = tokio::spawn(async move {
-            while let Some(message) = outbound_rx.recv().await {
-                let goodbye = matches!(&message, &ClientMessage::Bye);
-                if writer.send(&message).await.is_err() || goodbye {
-                    break;
-                }
-            }
-        });
-
-        loop {
-            tokio::select! {
-                _ = &mut cancel_rx => break,
-                _ = audio_tick.tick(), if playback.active() => {
-                    if let Err(error) = playback.tick() { playback.fail(error, &outbound); }
-                }
-                incoming = reader.recv_message::<ServerMessage>() => {
-                    match incoming {
-                        Ok(Some(ServerMessage::AudioStarted { format })) => {
-                            if let Err(error) = playback.start(&format) { playback.fail(error, &outbound); }
-                        }
-                        Ok(Some(ServerMessage::AudioPacket { packet })) => {
-                            if let Err(error) = playback.packet(packet) { playback.fail(error, &outbound); }
-                        }
-                        Ok(Some(ServerMessage::AudioStopped)) => playback.stop(),
-                        Ok(Some(ServerMessage::AudioError { message })) => playback.fail(message, &outbound),
-                        Ok(Some(ServerMessage::VideoFrame { pts_us, key_frame, data })) => {
-                            let encoded = EncodedFrame {
-                                codec: CodecId::H264,
-                                data,
-                                key_frame,
-                                pts_us,
-                            };
-                            let decode_at = Instant::now();
-                            let decoded = decoder.decode(&encoded);
-                            {
-                                let mut stats = metrics.lock().unwrap_or_else(|e| e.into_inner());
-                                stats.decode.observe(decode_at.elapsed());
-                                if decoded.is_ok() { stats.decoded += 1; } else { stats.decode_errors += 1; }
-                            }
-                            match decoded {
-                                Ok(frame) => {
-                                    if let Err(error) = frame.sanity_check() {
-                                        let _ = frame_tx.publish(Err(error.to_string()));
-                                        break;
-                                    }
-                                    if frame_tx.publish(Ok(frame)) {
-                                        metrics.lock().unwrap_or_else(|e| e.into_inner()).superseded += 1;
-                                    }
-                                }
-                                Err(error) => {
-                                    let _ = frame_tx.publish(Err(error.to_string()));
-                                    break;
-                                }
-                            }
-                        }
-                        Ok(Some(ServerMessage::Error { message })) => {
-                            let _ = frame_tx.publish(Err(message));
-                            break;
-                        }
-                        Ok(Some(ServerMessage::StreamStopped | ServerMessage::Bye))
-                        | Ok(None) => break,
-                        Ok(Some(_)) => {}
-                        Err(error) => {
-                            let _ = frame_tx.publish(Err(error.to_string()));
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        writer_task.abort();
-    });
+    Box::into_raw(Box::new(FrdpSession { live }))
 }
 
 /// Copy stream metadata into caller-owned storage.
@@ -323,7 +158,20 @@ pub unsafe extern "C" fn frdp_session_get_info(
         return -1;
     }
     // SAFETY: non-null pointers are guaranteed by the caller's contract.
-    unsafe { *info_out = (*session).info };
+    let info = unsafe { &*session }
+        .live
+        .status
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .info
+        .clone();
+    unsafe {
+        *info_out = FrdpStreamInfo {
+            width: info.width,
+            height: info.height,
+            fps: info.fps,
+        }
+    };
     0
 }
 
@@ -357,12 +205,17 @@ pub unsafe extern "C" fn frdp_session_poll_frame(
     // SAFETY: the caller guarantees the session handle is live and synchronized.
     let session = unsafe { &mut *session };
     match session
+        .live
         .frames
         .poll(Duration::from_millis(u64::from(timeout_ms)))
     {
         Poll::Frame(queued) => {
             {
-                let mut stats = session.metrics.lock().unwrap_or_else(|e| e.into_inner());
+                let mut stats = session
+                    .live
+                    .metrics
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 stats.polled += 1;
                 stats.queue_residence.observe(queued.queued_at.elapsed());
             }
@@ -406,16 +259,7 @@ pub unsafe extern "C" fn frdp_session_metrics_json(session: *const FrdpSession) 
     }
     // SAFETY: caller guarantees a live synchronized handle.
     let session = unsafe { &*session };
-    let mut value = session
-        .metrics
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .json();
-    value["audio"] = session
-        .audio
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .json();
+    let value = session.live.snapshot();
     std::ffi::CString::new(value.to_string())
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
@@ -432,27 +276,11 @@ pub unsafe extern "C" fn frdp_session_set_audio(session: *mut FrdpSession, enabl
     }
     // SAFETY: caller guarantees a live synchronized session.
     let session = unsafe { &*session };
-    let mut state = session.audio.lock().unwrap_or_else(|e| e.into_inner());
-    if !state.available {
-        return -1;
-    }
-    let message = if enabled != 0 {
-        ClientMessage::StartAudio {
-            format: foss_rdp_protocol::audio::AUDIO_FORMAT.into(),
-        }
+    if session.live.set_audio(enabled != 0) {
+        0
     } else {
-        ClientMessage::StopAudio
-    };
-    if session
-        .outbound
-        .as_ref()
-        .is_none_or(|tx| tx.try_send(message).is_err())
-    {
-        return -1;
+        -1
     }
-    state.requested = enabled != 0;
-    state.error = None;
-    0
 }
 
 /// Release a decoded frame returned by `frdp_session_poll_frame`.
@@ -562,12 +390,10 @@ unsafe fn send_input(session: *mut FrdpSession, event: InputEvent) -> i32 {
     }
     // SAFETY: caller guarantees a live session handle.
     let session = unsafe { &*session };
-    match session.outbound.as_ref() {
-        Some(outbound) => outbound
-            .try_send(ClientMessage::Input { event })
-            .map(|()| 0)
-            .unwrap_or(-1),
-        None => -1,
+    if session.live.input(event) {
+        0
+    } else {
+        -1
     }
 }
 
@@ -696,7 +522,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let done = {
-                let stats = unsafe { &*session }.metrics.lock().unwrap();
+                let stats = unsafe { &*session }.live.metrics.lock().unwrap();
                 stats.decoded == 16 && stats.superseded == 15
             };
             if done {

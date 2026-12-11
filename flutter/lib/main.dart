@@ -230,6 +230,7 @@ class _ViewerPageState extends State<ViewerPage> {
   Timer? _timer;
   Timer? _audioTimer;
   Map<String, dynamic> _audio = {};
+  Map<String, dynamic> _connection = {};
   late final FrameTimingsSubscription _frameTimings;
   ui.Image? _image;
   bool _creatingImage = false;
@@ -245,7 +246,12 @@ class _ViewerPageState extends State<ViewerPage> {
     _audio = _session.audioStatus;
     _audioTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       final status = _session.audioStatus;
-      if (mounted) setState(() => _audio = status);
+      final connection = _session.connectionStatus;
+      if (mounted)
+        setState(() {
+          _audio = status;
+          _connection = connection;
+        });
     });
     _frameTimings = FrameTimingsSubscription(
       _session.timings,
@@ -428,7 +434,10 @@ class _ViewerPageState extends State<ViewerPage> {
       onKeyEvent: _onKey,
       child: Scaffold(
         appBar: AppBar(
-          title: Text('${_session.width} × ${_session.height}'),
+          title: Text(
+            '${_session.width} × ${_session.height}'
+            '${_connection['state'] == 'reconnecting' ? ' — Reconnecting…' : ''}',
+          ),
           actions: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),

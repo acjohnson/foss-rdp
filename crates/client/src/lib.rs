@@ -137,3 +137,6 @@ impl Client {
         self.conn.split()
     }
 }
+
+/// Shared interactive session engine for native and Flutter viewers.
+pub mod live;
