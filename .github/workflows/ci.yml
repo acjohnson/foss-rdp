@@ -58,7 +58,19 @@ jobs:
 
       - name: Format
         if: runner.os == 'Linux'
-        run: cargo fmt --all -- --check
+        run: |
+          if ! cargo fmt --all -- --check; then
+            # Keep the gate strict, but make the exact fix retrievable even
+            # when the Actions log/artifact download endpoint is unavailable.
+            cargo fmt --all
+            python3 - <<'PYFMT'
+          import base64, gzip, subprocess
+          patch = base64.b64encode(gzip.compress(subprocess.check_output(['git', 'diff']))).decode()
+          for index, offset in enumerate(range(0, len(patch), 3000)):
+              print(f'::notice title=formatter-patch-{index:03}::' + patch[offset:offset+3000])
+          PYFMT
+            exit 1
+          fi
 
       - name: Clippy
         if: runner.os == 'Linux'
