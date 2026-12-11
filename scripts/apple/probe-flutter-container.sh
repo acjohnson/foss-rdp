@@ -13,6 +13,7 @@ DARLING_INSTALL_TOOLS=0 bash scripts/apple/install-darling.sh /tmp/darling-insta
 unset GH_TOKEN GITHUB_TOKEN
 export LLVM_BIN="$(llvm-config --bindir)"
 bash scripts/apple/extend-metal.sh "$PWD/experiment-results"
+bash scripts/apple/extend-mps.sh "$PWD/experiment-results"
 # Darling runs as an unprivileged user inside the disposable container.
 useradd --create-home --uid 1001 darling-runner
 chown -R darling-runner:darling-runner experiment-results
