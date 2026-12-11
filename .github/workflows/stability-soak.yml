@@ -1,13 +1,16 @@
 name: M4 scheduled stability soak
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/stability-soak.yml'
   schedule:
     - cron: '23 4 * * *'
 permissions:
   contents: read
 concurrency:
   group: stability-soak-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   soak:
     runs-on: ubuntu-24.04
