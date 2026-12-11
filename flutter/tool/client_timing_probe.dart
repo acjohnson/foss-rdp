@@ -9,13 +9,15 @@ import 'package:flutter/widgets.dart';
 import 'package:foss_rdp_client/main.dart';
 import 'package:foss_rdp_client/native_client.dart';
 
-Future<ui.Image?> currentImage() async {
+ui.Image? currentImage() {
   ui.Image? result;
   void visit(Element element) {
     final widget = element.widget;
-    if (widget is RawImage && widget.image != null) result = widget.image!.clone();
+    if (widget is RawImage && widget.image != null)
+      result = widget.image!.clone();
     element.visitChildren(visit);
   }
+
   WidgetsBinding.instance.rootElement?.visitChildren(visit);
   return result;
 }
@@ -33,24 +35,36 @@ Future<void> main() async {
       await Future<void>.delayed(const Duration(milliseconds: 200));
       final report = session.diagnostics();
       final dart = report['dart_flutter']! as Map<String, Object?>;
-      final raster = dart['viewer_active_flutter_raster']! as Map<String, Object?>;
-      if (session.timings.imageCallbacks < 3 || (raster['samples']! as int) < 1) continue;
-      final image = await currentImage();
+      final raster =
+          dart['viewer_active_flutter_raster']! as Map<String, Object?>;
+      if (session.timings.imageCallbacks < 3 || (raster['samples']! as int) < 1)
+        continue;
+      final image = currentImage();
       if (image == null) continue;
       try {
-        final pixels = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-        if (pixels == null) throw StateError('UI image readback returned no pixels');
-        final index = ((image.height ~/ 2) * image.width + image.width ~/ 2) * 4;
-        final rgb = [pixels.getUint8(index), pixels.getUint8(index + 1), pixels.getUint8(index + 2)];
+        final pixels = await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        );
+        if (pixels == null)
+          throw StateError('UI image readback returned no pixels');
+        final index =
+            ((image.height ~/ 2) * image.width + image.width ~/ 2) * 4;
+        final rgb = [
+          pixels.getUint8(index),
+          pixels.getUint8(index + 1),
+          pixels.getUint8(index + 2),
+        ];
         final expected = [0x22, 0x66, 0xaa];
         for (var i = 0; i < 3; i++) {
-          if ((rgb[i] - expected[i]).abs() > 35) throw StateError('UI image does not match synthetic source: $rgb');
+          if ((rgb[i] - expected[i]).abs() > 35)
+            throw StateError('UI image does not match synthetic source: $rgb');
         }
         final native = report['native']! as Map<String, dynamic>;
         if ((native['decode']['samples'] as int) < 3 ||
             (native['decoded_queue_residence']['samples'] as int) < 3 ||
             ((dart['rgba_copy'] as Map)['samples'] as int) < 3 ||
-            ((dart['rgba_to_ui_image_callback'] as Map)['samples'] as int) < 3) {
+            ((dart['rgba_to_ui_image_callback'] as Map)['samples'] as int) <
+                3) {
           throw StateError('missing client stage samples');
         }
         report['synthetic_ui_image_rgb'] = rgb;
@@ -62,7 +76,9 @@ Future<void> main() async {
         image.dispose();
       }
     }
-    throw StateError('timed out waiting for real decoded images and raster timing');
+    throw StateError(
+      'timed out waiting for real decoded images and raster timing',
+    );
   } catch (error, stack) {
     print('FRDP_CLIENT_TIMING_FAILURE $error\n$stack');
     session.disconnect();

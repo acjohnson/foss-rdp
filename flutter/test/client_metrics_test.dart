@@ -28,28 +28,43 @@ void main() {
   test('viewer sessions own separate timing distributions', () {
     final first = ClientTimings();
     first.rgbaCopy.observeMicroseconds(1);
-    expect(ClientTimings().snapshot()['rgba_copy'], TimingDistribution().snapshot());
+    expect(
+      ClientTimings().snapshot()['rgba_copy'],
+      TimingDistribution().snapshot(),
+    );
     expect((first.snapshot()['rgba_copy'] as Map)['samples'], 1);
   });
-  test('viewer timing subscription records engine durations and detaches once', () {
-    final metrics = ClientTimings();
-    late FrameReportCallback callback;
-    var removed = 0;
-    final subscription = FrameTimingsSubscription(metrics,
-      add: (value) => callback = value,
-      remove: (value) { expect(value, callback); removed++; },
-    );
-    final frame = ui.FrameTiming(vsyncStart: 0, buildStart: 10, buildFinish: 35,
-      rasterStart: 100, rasterFinish: 200);
-    callback([frame]);
-    expect(metrics.flutterBuild.snapshot()['max_us'], 25);
-    expect(metrics.flutterRaster.snapshot()['max_us'], 100);
-    expect(metrics.flutterTotalSpan.snapshot()['max_us'], 200);
-    subscription.dispose();
-    subscription.dispose();
-    callback([frame]);
-    expect(removed, 1);
-    expect(metrics.flutterBuild.snapshot()['samples'], 1);
-  });
-
+  test(
+    'viewer timing subscription records engine durations and detaches once',
+    () {
+      final metrics = ClientTimings();
+      late FrameReportCallback callback;
+      var removed = 0;
+      final subscription = FrameTimingsSubscription(
+        metrics,
+        add: (value) => callback = value,
+        remove: (value) {
+          expect(value, callback);
+          removed++;
+        },
+      );
+      final frame = ui.FrameTiming(
+        vsyncStart: 0,
+        buildStart: 10,
+        buildFinish: 35,
+        rasterStart: 100,
+        rasterFinish: 200,
+        rasterFinishWallTime: 200,
+      );
+      callback([frame]);
+      expect(metrics.flutterBuild.snapshot()['max_us'], 25);
+      expect(metrics.flutterRaster.snapshot()['max_us'], 100);
+      expect(metrics.flutterTotalSpan.snapshot()['max_us'], 200);
+      subscription.dispose();
+      subscription.dispose();
+      callback([frame]);
+      expect(removed, 1);
+      expect(metrics.flutterBuild.snapshot()['samples'], 1);
+    },
+  );
 }

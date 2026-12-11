@@ -3,8 +3,20 @@ import 'dart:ui' as ui;
 /// Fixed-space client-local observations, not cross-host or photon latency.
 class TimingDistribution {
   static const _bounds = <int>[
-    100, 250, 500, 1000, 2000, 5000, 10000, 20000,
-    50000, 100000, 250000, 500000, 1000000, 5000000,
+    100,
+    250,
+    500,
+    1000,
+    2000,
+    5000,
+    10000,
+    20000,
+    50000,
+    100000,
+    250000,
+    500000,
+    1000000,
+    5000000,
   ];
   final _buckets = List<int>.filled(_bounds.length + 1, 0);
   int _samples = 0;
@@ -12,7 +24,8 @@ class TimingDistribution {
   int _max = 0;
 
   void observeMicroseconds(int value) {
-    if (value < 0) throw ArgumentError.value(value, 'value', 'must be nonnegative');
+    if (value < 0)
+      throw ArgumentError.value(value, 'value', 'must be nonnegative');
     _samples++;
     _total += value;
     if (value > _max) _max = value;
@@ -35,12 +48,12 @@ class TimingDistribution {
   }
 
   Map<String, Object?> snapshot() => {
-        'samples': _samples,
-        'mean_us': _samples == 0 ? null : _total / _samples,
-        'max_us': _samples == 0 ? null : _max,
-        'p50_upper_us': _percentile(50),
-        'p95_upper_us': _percentile(95),
-      };
+    'samples': _samples,
+    'mean_us': _samples == 0 ? null : _total / _samples,
+    'max_us': _samples == 0 ? null : _max,
+    'p50_upper_us': _percentile(50),
+    'p95_upper_us': _percentile(95),
+  };
 }
 
 class ClientTimings {
@@ -62,24 +75,24 @@ class ClientTimings {
   }
 
   Map<String, Object?> snapshot() => {
-        'schema_version': 1,
-        'image_callbacks': imageCallbacks,
-        'poll_ticks_while_image_pending': pollTicksWhileImagePending,
-        'poll_and_copy': pollAndCopy.snapshot(),
-        'rgba_copy': rgbaCopy.snapshot(),
-        'rgba_to_ui_image_callback': rgbaToImageCallback.snapshot(),
-        'viewer_active_flutter_build': flutterBuild.snapshot(),
-        'viewer_active_flutter_raster': flutterRaster.snapshot(),
-        'viewer_active_flutter_total_span': flutterTotalSpan.snapshot(),
-      };
+    'schema_version': 1,
+    'image_callbacks': imageCallbacks,
+    'poll_ticks_while_image_pending': pollTicksWhileImagePending,
+    'poll_and_copy': pollAndCopy.snapshot(),
+    'rgba_copy': rgbaCopy.snapshot(),
+    'rgba_to_ui_image_callback': rgbaToImageCallback.snapshot(),
+    'viewer_active_flutter_build': flutterBuild.snapshot(),
+    'viewer_active_flutter_raster': flutterRaster.snapshot(),
+    'viewer_active_flutter_total_span': flutterTotalSpan.snapshot(),
+  };
 }
-
 
 typedef FrameReportCallback = void Function(List<ui.FrameTiming>);
 
 /// One viewer subscription. Late batched reports after disposal are ignored.
 class FrameTimingsSubscription {
-  FrameTimingsSubscription(ClientTimings metrics, {
+  FrameTimingsSubscription(
+    ClientTimings metrics, {
     required void Function(FrameReportCallback) add,
     required void Function(FrameReportCallback) remove,
   }) : _remove = remove {

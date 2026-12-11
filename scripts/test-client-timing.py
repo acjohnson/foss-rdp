@@ -26,7 +26,7 @@ def run():
         for name in ('source', 'viewer'):
             log = (output / f'{name}-xvfb.log').open('w')
             streams.append(log)
-            process = subprocess.Popen(['Xvfb', '-displayfd', '1', '-screen', '0', '1280x720x24', '-nolisten', 'tcp'],
+            process = subprocess.Popen(['Xvfb', '-displayfd', '1', '-screen', '0', '1280x720x24', '-noreset', '-nolisten', 'tcp'],
                                        stdout=subprocess.PIPE, stderr=log, text=True)
             processes.append(process)
             display = line_with_timeout(process.stdout)
