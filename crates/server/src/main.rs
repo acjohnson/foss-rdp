@@ -465,6 +465,10 @@ async fn handle_client_with_leases(
 static ACTIVE_STREAM_WORKERS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
+#[cfg(test)]
+static INPUT_WORKER_READY_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 struct StreamWorkerLifetime;
 
 impl StreamWorkerLifetime {
@@ -763,6 +767,8 @@ fn start_input_worker_with(
             return;
         }
         info!(backend = injector.backend_name(), "input backend ready");
+        #[cfg(test)]
+        INPUT_WORKER_READY_COUNT.fetch_add(1, Ordering::SeqCst);
         worker_ready.store(true, Ordering::Release);
         loop {
             if worker_cancel.load(Ordering::Acquire) {
@@ -1250,6 +1256,8 @@ mod tests {
     #[ignore = "requires isolated X11 or Wayland desktop"]
     async fn server_resumption_with_desktop() {
         tokio::time::timeout(Duration::from_secs(60), async {
+            let with_input = std::env::var_os("FOSS_RDP_RESUME_INPUT_TEST").is_some();
+            let ready_before = INPUT_WORKER_READY_COUNT.load(Ordering::SeqCst);
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap().to_string();
             let leases = Arc::new(SessionLeases::default());
@@ -1257,8 +1265,9 @@ mod tests {
             let server = tokio::spawn(async move {
                 loop {
                     let (socket, _) = listener.accept().await.unwrap();
+                    let args = if with_input { vec!["--fps", "10"] } else { vec!["--fps", "10", "--no-input"] };
                     let cli::Action::Run(config) = cli::parse_args(
-                        ["--fps", "10", "--no-input"].into_iter().map(str::to_owned),
+                        args.into_iter().map(str::to_owned),
                         |_| None,
                     )
                     .unwrap() else {
@@ -1323,6 +1332,10 @@ mod tests {
                 .await
                 .unwrap();
             let original = started(&mut connection).await;
+            if with_input {
+                connection.send(&ClientMessage::Input { event: InputEvent::PointerMove { x: 0.5, y: 0.5 } }).await.unwrap();
+                wait_until(|| INPUT_WORKER_READY_COUNT.load(Ordering::SeqCst) == ready_before + 1).await;
+            }
             for _ in 0..3 {
                 // Keep the old socket open: recovery must safely detach even
                 // when the server TCP stack has not detected a black hole.
@@ -1334,6 +1347,10 @@ mod tests {
                 .await
                 .unwrap();
                 assert_eq!(started(&mut next).await, original, "capture was recreated");
+                if with_input {
+                    assert_eq!(INPUT_WORKER_READY_COUNT.load(Ordering::SeqCst), ready_before + 1, "control approval repeated");
+                    next.send(&ClientMessage::Input { event: InputEvent::PointerMove { x: 0.6, y: 0.6 } }).await.unwrap();
+                }
                 drop(connection);
                 connection = next;
                 let (mut replay, _) = hello(&address).await;
@@ -1365,6 +1382,12 @@ mod tests {
                 rejected.recv_message::<ServerMessage>().await.unwrap(),
                 Some(ServerMessage::ResumeRejected)
             ));
+            if with_input {
+                rejected.send(&ClientMessage::StartResumableStream { display: 0 }).await.unwrap();
+                assert_ne!(started(&mut rejected).await, original);
+                rejected.send(&ClientMessage::Input { event: InputEvent::PointerMove { x: 0.5, y: 0.5 } }).await.unwrap();
+                wait_until(|| INPUT_WORKER_READY_COUNT.load(Ordering::SeqCst) == ready_before + 2).await;
+            }
             rejected.send(&ClientMessage::Bye).await.unwrap();
             server.abort();
         })

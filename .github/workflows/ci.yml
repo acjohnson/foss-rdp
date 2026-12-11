@@ -49,7 +49,7 @@ jobs:
             set -e
             sudo apt-get update
             sudo apt-get install -y xvfb x11-xserver-utils xwayland libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev \
-              sway labwc xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
+              libwayland-dev libwayland-bin sway labwc xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
               pipewire wireplumber dbus-x11 wayland-utils wev
           ) 2>&1 | tee /tmp/linux-apt.log || {
             scripts/ci-failure-tail.sh /tmp/linux-apt.log

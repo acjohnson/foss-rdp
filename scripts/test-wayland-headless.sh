@@ -190,6 +190,10 @@ ZENITY
         TEST_STATUS=$?
     fi
     if [[ "$TEST_STATUS" -eq 0 ]]; then
+        timeout --signal=TERM --kill-after=5s 90s bash scripts/test-wayland-resumption.sh >>"$TEST_LOG" 2>&1
+        TEST_STATUS=$?
+    fi
+    if [[ "$TEST_STATUS" -eq 0 ]]; then
         if ! grep -Fxq -- '--default-cancel' "$XDG_RUNTIME_DIR/zenity-args" ||
            ! grep -Fq '127.0.0.1:1234' "$XDG_RUNTIME_DIR/zenity-args" ||
            ! grep -Fq 'not authenticated or encrypted' "$XDG_RUNTIME_DIR/zenity-args"; then

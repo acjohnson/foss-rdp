@@ -120,8 +120,10 @@ def run():
             port = sock.getsockname()[1]
         def server(name, color):
             S.run(['xsetroot', '-solid', color], env=source, check=True, timeout=5)
-            args = ['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', str(port), '--capture-backend', 'x11', '--input-backend', 'x11', '--no-audio']
-            if not retain:
+            args = ['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', str(port), '--capture-backend', 'x11', '--no-audio']
+            if retain:
+                args.extend(['--input-backend', 'x11'])
+            else:
                 args.append('--no-input')
             child = launch(args, name, env=source)
             wait(lambda: 'listening on' in (out / (name + '.log')).read_text())
