@@ -60,7 +60,7 @@ void main() {
       final recorder = ui.PictureRecorder();
       ui.Canvas(recorder).drawColor(Colors.blue, ui.BlendMode.src);
       final picture = recorder.endRecording();
-      final image = await picture.toImage(400, 200);
+      final image = picture.toImageSync(400, 200);
       addTearDown(image.dispose);
       addTearDown(picture.dispose);
       final key = GlobalKey();
