@@ -1,12 +1,20 @@
 //! Nonblocking native libpulse backend, including PipeWire-Pulse. No helper processes.
 use foss_rdp_protocol::audio::AUDIO_PACKET_BYTES;
-use std::{collections::VecDeque, io, time::{Duration, Instant}};
+use std::{
+    collections::VecDeque,
+    io,
+    time::{Duration, Instant},
+};
 mod native;
 
 pub fn valid_monitor(name: &str) -> bool {
     name == "@DEFAULT_MONITOR@"
-        || (name.ends_with(".monitor") && name.len() <= 256 && !name.starts_with('-')
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+        || (name.ends_with(".monitor")
+            && name.len() <= 256
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
 }
 pub struct PulseCapture {
     device: native::Stream,
@@ -15,16 +23,26 @@ pub struct PulseCapture {
 impl PulseCapture {
     pub fn open(monitor: &str) -> io::Result<Self> {
         if !valid_monitor(monitor) {
-            return Err(io::Error::other("an explicit output .monitor source is required"));
+            return Err(io::Error::other(
+                "an explicit output .monitor source is required",
+            ));
         }
-        Ok(Self { device: native::Stream::open(Some(monitor))?, partial: Vec::with_capacity(AUDIO_PACKET_BYTES) })
+        Ok(Self {
+            device: native::Stream::open(Some(monitor))?,
+            partial: Vec::with_capacity(AUDIO_PACKET_BYTES),
+        })
     }
     pub fn read_packet(&mut self) -> io::Result<Option<Vec<u8>>> {
         self.device.poll()?;
         self.device.read(&mut self.partial)?;
         if self.partial.len() == AUDIO_PACKET_BYTES {
-            Ok(Some(std::mem::replace(&mut self.partial, Vec::with_capacity(AUDIO_PACKET_BYTES))))
-        } else { Ok(None) }
+            Ok(Some(std::mem::replace(
+                &mut self.partial,
+                Vec::with_capacity(AUDIO_PACKET_BYTES),
+            )))
+        } else {
+            Ok(None)
+        }
     }
 }
 struct Pending {
@@ -117,7 +135,11 @@ mod tests {
     }
     #[test]
     fn playback_queue_is_bounded_and_stale_unstarted_audio_is_removed() {
-        let mut playback = PulsePlayback { device: None, queue: VecDeque::new(), dropped: 0 };
+        let mut playback = PulsePlayback {
+            device: None,
+            queue: VecDeque::new(),
+            dropped: 0,
+        };
         for _ in 0..20 {
             playback.enqueue(vec![0; AUDIO_PACKET_BYTES]).unwrap();
         }
@@ -133,7 +155,11 @@ mod tests {
     }
     #[test]
     fn overflow_preserves_partially_written_packet_alignment() {
-        let mut playback = PulsePlayback { device: None, queue: VecDeque::new(), dropped: 0 };
+        let mut playback = PulsePlayback {
+            device: None,
+            queue: VecDeque::new(),
+            dropped: 0,
+        };
         playback.enqueue(vec![1; AUDIO_PACKET_BYTES]).unwrap();
         playback.queue.front_mut().unwrap().offset = 2;
         for _ in 0..10 {

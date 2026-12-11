@@ -60,7 +60,9 @@ def run():
     faulthandler.dump_traceback_later(60)
     def progress(label):
         print('Audio probe ' + label, flush=True)
-    output = Path('linux-audio-results')
+    backend = os.environ.get('FRDP_AUDIO_BACKEND', 'pulse')
+    assert backend in ('pulse', 'pipewire')
+    output = Path('linux-audio-results') / backend
     output.mkdir(exist_ok=True)
     children = []
     logs = []
@@ -79,7 +81,7 @@ def run():
             helper.write_text('#!/bin/sh\necho forbidden >> "' + str(marker) + '"\nexit 127\n')
             helper.chmod(0o755)
         os.environ['PATH'] = str(denied) + os.pathsep + os.environ['PATH']
-        env = dict(os.environ, PULSE_SERVER='unix:' + temp + '/pulse.sock', XDG_RUNTIME_DIR=temp)
+        env = dict(os.environ, PULSE_SERVER='unix:' + temp + ('/pulse/native' if backend == 'pipewire' else '/pulse.sock'), XDG_RUNTIME_DIR=temp)
         os.environ.update(PULSE_SERVER=env['PULSE_SERVER'], XDG_RUNTIME_DIR=temp)
         def launch(args, name, **kwargs):
             log = (output / (name + '.log')).open('wb')
@@ -90,13 +92,27 @@ def run():
         def pactl(*args):
             return S.run(['pactl', *args], env=env, capture_output=True, text=True, timeout=5)
         try:
-            pulse = launch(['pulseaudio', '-n', '--daemonize=no', '--use-pid-file=no', '--exit-idle-time=-1',
-                            '--load=module-native-protocol-unix socket=' + temp + '/pulse.sock auth-anonymous=1',
-                            '--load=module-null-sink sink_name=frdp_source rate=48000 channels=2',
-                            '--load=module-null-sink sink_name=frdp_playback rate=48000 channels=2'],
-                           'pulse', env=env, stdout=S.DEVNULL)
-            wait_for(lambda: pactl('info').returncode == 0)
-            progress('private Pulse daemon ready')
+            if backend == 'pipewire':
+                bus = launch(['dbus-daemon', '--session', '--nofork', '--print-address=1'],
+                             'dbus', stdout=S.PIPE, text=True)
+                env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().strip()
+                assert env['DBUS_SESSION_BUS_ADDRESS']
+                launch(['pipewire'], 'pipewire', env=env, stdout=S.DEVNULL)
+                launch(['wireplumber'], 'wireplumber', env=env, stdout=S.DEVNULL)
+                pulse = launch(['pipewire-pulse'], 'pipewire-pulse', env=env, stdout=S.DEVNULL)
+                wait_for(lambda: pactl('info').returncode == 0)
+                for sink in ('frdp_source', 'frdp_playback'):
+                    result = pactl('load-module', 'module-null-sink', 'sink_name=' + sink,
+                                   'rate=48000', 'channels=2')
+                    assert result.returncode == 0, result.stderr
+            else:
+                pulse = launch(['pulseaudio', '-n', '--daemonize=no', '--use-pid-file=no', '--exit-idle-time=-1',
+                                '--load=module-native-protocol-unix socket=' + temp + '/pulse.sock auth-anonymous=1',
+                                '--load=module-null-sink sink_name=frdp_source rate=48000 channels=2',
+                                '--load=module-null-sink sink_name=frdp_playback rate=48000 channels=2'],
+                               'pulse', env=env, stdout=S.DEVNULL)
+                wait_for(lambda: pactl('info').returncode == 0)
+            progress('private ' + backend + ' daemon ready')
             assert pactl('set-default-sink', 'frdp_source').returncode == 0
             os.environ['PULSE_SINK'] = 'frdp_playback'
             env.pop('PULSE_SINK', None)
@@ -233,9 +249,9 @@ def run():
                 api.frdp_session_disconnect(session)
                 session = None
             assert not marker.exists(), 'application invoked a forbidden audio helper'
-            print('::notice::Native audio passed with paplay/parec forbidden on application PATH')
+            print('::notice::Native audio ' + backend + ' passed with paplay/parec forbidden on application PATH')
             (output / 'acceptance.json').write_text(json.dumps(reports, indent=2) + '\n')
-            print('::notice::Linux audio accepted ' + json.dumps([{'signal': r['signal'], 'audio': r['audio'],
+            print('::notice::Linux audio ' + backend + ' accepted ' + json.dumps([{'signal': r['signal'], 'audio': r['audio'],
                   'media_timing': r['media_timing'], 'video_frames_polled': r['video_frames_polled'],
                   'mute_tail_rms': r['mute_tail_rms']} for r in reports], separators=(',', ':')))
         finally:

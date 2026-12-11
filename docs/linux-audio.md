@@ -34,7 +34,7 @@ foss-rdp-server --audio-monitor YOUR_OUTPUT.monitor # specific output monitor
 The server's audio setting applies to all connections to that instance. System
 output may contain private notifications or conversations. Explicit monitor
 names must end in `.monitor`; there is no microphone/default-source fallback.
-Unavailable devices or missing utilities report an audio error rather than
+Unavailable devices or a missing runtime library report an audio error rather than
 selecting a recording source. Default monitor selection happens when capture
 starts; an already running stream does not automatically switch output devices.
 Use ordinary desktop audio settings to choose the client's output device;
@@ -85,17 +85,17 @@ this is not a 3840-byte total deserialization-memory limit. Uncompressed PCM cos
 0.8 MB/s before framing), per enabled viewer. Compressed audio is future work.
 
 Server capture uses a nonblocking native stream and bounded drain work (at most
-32 packets/tick). Complete packets are admitted in order, including bursts from native backend pipe
+32 packets/tick). Complete packets are admitted in order, including bursts from native backend
 buffering; a full shared eight-message transport queue drops audio, **not H.264
-video deltas**. Discarding all but one packet per normal pipe burst would create
+video deltas**. Discarding all but one packet per normal backend burst would create
 unnecessary audible gaps and is deliberately avoided.
 Client playback has at most five packets (100 ms) queued in application memory.
 Unstarted packets older than 100 ms are discarded; overflow removes the oldest
 unstarted packet. A partially written packet is retained to preserve channel /
 sample alignment. Nonblocking writes cannot hold the receive loop waiting for
-an audio device. Utility/OS pipes and the Pulse backend have their own buffers:
-100 ms is **not a global audio latency bound**. Utility requested latency is
-40 ms, not a guaranteed hardware latency. Closing playback discards the native backend
+an audio device. The Pulse backend and hardware have their own buffers:
+100 ms is **not a global audio latency bound**. Native playback requests a
+40 ms target and 100 ms maximum server buffer, not guaranteed hardware latency. Closing playback discards the native backend
 and its pending application queue rather than draining old sound indefinitely.
 
 Sequence numbers detect backwards/repeated packets and count gaps. Timestamps
@@ -109,7 +109,9 @@ load are preferable to unbounded stale-audio accumulation, but may be audible.
 ## Automated acceptance and remaining work
 
 `python3 scripts/test-linux-audio.py` requires built release server/FFI, Xvfb,
-PulseAudio and its utilities. It starts a **private** Pulse daemon with two
+PulseAudio and its utilities **for independent fixtures only**. Application PATH
+contains forbidden helper stubs, and the test fails if the production server or
+shared Rust/Flutter engine invokes them. It starts a **private** Pulse daemon with two
 virtual sinks. Distinct 440/660 Hz left/right tones go to the source sink; the
 production Rust server captures only its monitor, transmits PCM over the real
 transport, and the production native FFI receives/plays into a separate sink.
