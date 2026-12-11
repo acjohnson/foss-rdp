@@ -283,4 +283,6 @@ if [[ "$TEST_STATUS" -ne 0 ]]; then
     done
     exit 1
 fi
+# Surface (and require) the prompt-count acceptance from the nested fixture.
+grep '^::notice::Wayland resumption:' "$TEST_LOG"
 SESSION

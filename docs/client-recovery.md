@@ -77,13 +77,14 @@ release assets. Existing loaded-video, stereo virtual-sink, resource and
 platform build gates remain enabled. These controlled tests are not a claim
 that every real LAN failure or physical platform has been reproduced.
 
-## Consent-preserving resumption (PR24; validation in progress)
+## Consent-preserving resumption (PR24)
 
 The shared client engine now negotiates bounded resumption with supporting
 servers. A valid in-grace reconnect retains the capture and approved input
 objects rather than recreating the screen picker or control approval. Both Rust
 and Flutter use this path; old peers without the optional Hello capability keep
-the fresh-session behavior. This implementation is **not yet merge-validated**.
+the fresh-session behavior. Both server and viewer must include this feature to
+avoid fresh authorization on a valid reconnect.
 
 ### Ownership and lifetime
 
@@ -91,7 +92,8 @@ the fresh-session behavior. This implementation is **not yet merge-validated**.
   and process. It is not the public stream ID, client name, or peer IP. Tokens
   are kept in memory, omitted from diagnostics, and redacted in message Debug.
 - Only an opted-in stream whose StreamStarted was confirmed by the client can
-  park. Disconnecting during a capture prompt does not create a resumable lease. At most eight detached sessions are held
+  park. Disconnecting during a capture prompt does not create a resumable lease.
+  At most eight detached sessions are held
   for 30 seconds each; a one-second reaper destroys expired resources. A claim
   checks the exact deadline, so reaper scheduling cannot extend authorization.
 - Claiming atomically consumes the old capability and rotates to the newly
@@ -127,7 +129,7 @@ A bearer capability sent over it is not secure against interception. Resumption
 is not authenticated pairing or protection against a hostile network; encrypted
 transport and pairing remain separate work.
 
-### Acceptance under development
+### Automated acceptance
 
 Tests cover bounded/expiring/single-use leases, same-display binding, invalid
 claims, repeated half-open TCP handoff with the same capture session, forced-IDR
@@ -139,6 +141,16 @@ now cut a TCP forwarding connection while the server remains alive, check new
 rendered pixels, count capture/control initializations, and check intentional
 close cleanup. This supplements, not replaces, the existing server-restart test.
 
-CI results and real portal/control prompt-count acceptance must be reviewed
-before declaring the repeated-prompt issue fixed. Physical Linux retesting is
-still necessary; headless fixtures do not certify every portal/compositor UI.
+[CI 48891481360](https://github.com/acjohnson/foss-rdp/actions/runs/48891481360)
+validated the implementation at 6c607ca, including both real viewer windows,
+server restart, independent decoded pixels after resumption, and immediate
+intentional-close cleanup. The isolated Sway/portal fixture keeps the same
+capture session across three TCP handoffs, counts exactly one initial wlroots
+control approval across those handoffs, then requires a second approval after
+explicit stop and fresh stream creation. Only its private test PATH substitutes
+the approval dialog; the production consent flow is unchanged. Native Forky
+keyboard acceptance also passed 119 X11 plus 119 Wayland cases.
+
+Physical Linux retesting remains necessary; headless fixtures do not certify
+every portal/compositor UI. In particular, actual GNOME/KDE RemoteDesktop portal
+dialogs and physical network devices are not certified by the wlroots fixture.

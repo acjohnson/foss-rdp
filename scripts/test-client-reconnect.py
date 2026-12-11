@@ -155,13 +155,18 @@ def run():
                 # GTK's generated shell can exceed this 640x480 Xvfb screen;
                 # its centered image would put fixed test coordinates in the
                 # letterbox (correctly ignored by production pointer mapping).
-                tool('windowsize', window, '640', '480')
+                tool('windowsize', '--sync', window, '640', '480')
                 tool('windowfocus', window)
                 tool('mousemove', '--window', window, '20', '20')
                 # Exercise production input initialization too, not video-only
                 # resumption. The initial motion triggers backend approval.
-                tool('mousemove', '--window', window, '300', '240')
-                wait(lambda: 'input backend ready' in (out / (kind + '-server-1.log')).read_text())
+                def input_ready():
+                    # Repeat native motion while waiting for the resize/layout
+                    # and approval worker, rather than depending on one frame.
+                    tool('mousemove', '--window', window, '300', '240')
+                    tool('mousemove', '--window', window, '310', '245')
+                    return 'input backend ready' in (out / (kind + '-server-1.log')).read_text()
+                wait(input_ready)
                 tool('mousemove', '--window', window, '320', '250')
                 proxy.blip()
                 S.run(['xsetroot', '-solid', '#aa4422'], env=source, check=True, timeout=5)
