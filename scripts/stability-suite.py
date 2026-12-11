@@ -43,8 +43,11 @@ def run(benchmark, port, pid, log_path, soak_seconds=30, churn=12):
                 # Do not read queued frames while the server sees reader EOF.
                 time.sleep(1)
             elif mode == "stalled":
-                healthy = benchmark.measure_connection("127.0.0.1", port, 0, 8, 0.5, 15)
+                healthy = benchmark.measure_connection("127.0.0.1", port, 0, 15, 0.5, 20)
                 faults.require_progress(healthy)
+                # Still-open non-reading socket must have lost its capture
+                # worker to the writer deadline, not just release on RST.
+                wait_workers_released(log_path)
         finally:
             if mode == "reset":
                 faults.reset(sock)

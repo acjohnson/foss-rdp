@@ -83,7 +83,10 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
         while let Some(msg) = out_rx.recv().await {
             // A peer that stops reading must not retain its capture worker
             // indefinitely. Timed-out partial frames cannot be resumed safely.
-            if !matches!(tokio::time::timeout(Duration::from_secs(5), writer.send(&msg)).await, Ok(Ok(()))) {
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(5), writer.send(&msg)).await,
+                Ok(Ok(()))
+            ) {
                 warn!("socket writer failed or exceeded 5s deadline");
                 break;
             }
@@ -94,9 +97,13 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
     let _abort_writer = AbortOnDrop(writer_task.abort_handle());
 
     // --- Handshake -----------------------------------------------------
-    match tokio::time::timeout(Duration::from_secs(10), reader.recv_message::<ClientMessage>())
-        .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "hello deadline"))?? {
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        reader.recv_message::<ClientMessage>(),
+    )
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "hello deadline"))??
+    {
         Some(ClientMessage::Hello {
             version,
             client_name,
@@ -349,13 +356,17 @@ async fn start_stream(
                     .map(|d| d.as_nanos())
                     .unwrap_or(0)
             );
-            enqueue_stream(&tx, ServerMessage::StreamStarted {
-                session_id,
-                width,
-                height,
-                fps,
-                codec: "h264".into(),
-            }, &stop_task)
+            enqueue_stream(
+                &tx,
+                ServerMessage::StreamStarted {
+                    session_id,
+                    width,
+                    height,
+                    fps,
+                    codec: "h264".into(),
+                },
+                &stop_task,
+            )
             .map_err(|_| "connection closed".to_string())?;
             info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps");
             Ok((capture, encoder))
@@ -553,9 +564,13 @@ fn stream_loop(
             Ok(None) => {} // encoder buffered; nothing to send yet
             Err(err) => {
                 warn!("stream stopped: {err}");
-                let _ = enqueue_stream(&tx, ServerMessage::Error {
-                    message: format!("stream aborted: {err}"),
-                }, &stop);
+                let _ = enqueue_stream(
+                    &tx,
+                    ServerMessage::Error {
+                        message: format!("stream aborted: {err}"),
+                    },
+                    &stop,
+                );
                 break;
             }
         }
@@ -601,14 +616,20 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(30)).await;
         stop.store(true, Ordering::Release);
-        assert!(tokio::time::timeout(Duration::from_secs(1), worker).await.unwrap().unwrap().is_err());
+        assert!(tokio::time::timeout(Duration::from_secs(1), worker)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
     }
 
     #[tokio::test]
     async fn closed_stream_queue_releases_worker() {
         let (tx, rx) = mpsc::channel(1);
         drop(rx);
-        assert!(enqueue_stream(&tx, ServerMessage::Pong { seq: 1 }, &AtomicBool::new(false)).is_err());
+        assert!(
+            enqueue_stream(&tx, ServerMessage::Pong { seq: 1 }, &AtomicBool::new(false)).is_err()
+        );
     }
 
     #[tokio::test]

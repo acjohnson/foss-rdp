@@ -87,7 +87,7 @@ jobs:
         timeout-minutes: 8
         run: |
           sudo apt-get update
-          sudo apt-get install -y iproute2
+          sudo apt-get install -y iproute2 python3-tk
           bash scripts/test-network-stability.sh
 
       - name: Upload M4 stream baseline

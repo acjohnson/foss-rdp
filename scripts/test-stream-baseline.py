@@ -41,9 +41,18 @@ def run(server_binary, output, duration, connections, stability=False):
         reader.start()
         stop_animation = threading.Event()
         animator = None
+        workload = None
         animation_errors = queue.Queue()
         try:
             port = ready.get(timeout=15)
+            if stability:
+                workload = subprocess.Popen(["python3", str(Path(__file__).with_name("stability-workload.py"))], stdout=subprocess.PIPE, text=True)
+                workload_ready = queue.Queue()
+                def read_workload():
+                    workload_ready.put(workload.stdout.readline().strip())
+                threading.Thread(target=read_workload, daemon=True).start()
+                if workload_ready.get(timeout=10) != "workload ready":
+                    raise RuntimeError("stability workload failed to start")
             results = []
             for _ in range(connections):
                 results.append(benchmark.measure_connection("127.0.0.1", port, 0, duration, 0.5, 15))
@@ -94,6 +103,14 @@ def run(server_binary, output, duration, connections, stability=False):
             stop_animation.set()
             if animator is not None:
                 animator.join(7)
+            if workload is not None:
+                workload.terminate()
+                try:
+                    workload.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    workload.kill()
+                    workload.wait(timeout=5)
+                workload.stdout.close()
             server.terminate()
             try:
                 server.wait(timeout=10)
