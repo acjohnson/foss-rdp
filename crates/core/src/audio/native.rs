@@ -9,6 +9,9 @@ use std::{
 };
 
 type Ptr = *mut c_void;
+// Apply fragsize/tlength to the device as well as the per-stream queue. Without
+// this flag a source may deliver multi-second bursts into a short record queue.
+const ADJUST_LATENCY: c_int = 0x2000;
 #[repr(C)]
 struct SampleSpec {
     format: c_int,
@@ -165,13 +168,18 @@ impl Stream {
                         fragsize: AUDIO_PACKET_BYTES as u32,
                     };
                     let result = if let Some(monitor) = &self.monitor {
-                        (self.api.pa_stream_connect_record)(self.stream, monitor.as_ptr(), &attr, 0)
+                        (self.api.pa_stream_connect_record)(
+                            self.stream,
+                            monitor.as_ptr(),
+                            &attr,
+                            ADJUST_LATENCY,
+                        )
                     } else {
                         (self.api.pa_stream_connect_playback)(
                             self.stream,
                             ptr::null(),
                             &attr,
-                            0,
+                            ADJUST_LATENCY,
                             ptr::null_mut(),
                             ptr::null_mut(),
                         )
