@@ -388,3 +388,6 @@ async fn run_connected(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

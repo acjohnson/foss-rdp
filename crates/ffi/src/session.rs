@@ -89,6 +89,7 @@ pub unsafe extern "C" fn frdp_session_connect(
         format!("{host}:{port}")
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
     {

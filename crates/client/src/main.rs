@@ -61,6 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Handshake + pings + best-effort stream request. No window.
 fn smoke(config: cli::Config, pings: u32) -> Result<(), Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()?;
     rt.block_on(async move {
@@ -92,6 +93,7 @@ fn smoke(config: cli::Config, pings: u32) -> Result<(), Box<dyn std::error::Erro
 /// Headless: decode `count` frames, report throughput, exit 0 on success.
 fn frames(config: cli::Config, count: usize) -> Result<(), Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()?;
     rt.block_on(async move {
@@ -169,6 +171,7 @@ fn frames(config: cli::Config, count: usize) -> Result<(), Box<dyn std::error::E
 fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     // Phase 1: handshake and stream setup (blocking, before any window).
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()?;
     let (client, info) = rt.block_on(async {
