@@ -104,5 +104,6 @@ Still required for full M4 synchronized-audio acceptance: measured A/V skew with
 generated audiovisual stimuli, an explicit jitter/clock-drift synchronization
 policy, targeted slow-device/network/CPU-contention checks and physical Linux
 device testing. Existing ten-minute-per-profile stability runs are the accepted
-soak-duration budget; longer audio/reconnect soaks are not an additional gate. Virtual-sink tone proof is deliberately not called physical
-speaker, synchronized A/V, or cross-platform certification.
+soak-duration budget; longer audio/reconnect soaks are not an additional gate.
+Virtual-sink tone proof is deliberately not called physical speaker, synchronized
+A/V, or cross-platform certification.

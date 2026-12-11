@@ -1,8 +1,10 @@
 # Linux keyboard functional acceptance
 
-PR21 adds a short deterministic native-window keyboard acceptance gate. Its
-runtime validation is **still in progress**; do not treat the existence of the
-workflow as a passing result.
+PR21 adds a short deterministic native-window keyboard acceptance gate.
+[CI 48848266320](https://github.com/acjohnson/foss-rdp/actions/runs/48848266320)
+passed **119 cases on X11 and 119 on native Wayland**, using actual Debian Forky
+userspace and Budgie 10.10.4. The evidence artifact is `forky-keyboard-evidence`.
+These results have the explicit isolation and hardware limits below.
 
 ## What the gate exercises
 
@@ -36,6 +38,8 @@ small sample. Escape is a local action rather than a remote key. The keypad is
 checked by physical key identity because its logical symbols depend on NumLock.
 Lock-key cases toggle twice to restore their state. Both sides of each modifier
 are tested with A, including the effective modifier mask observed remotely.
+Combined Ctrl+Shift, both Shift keys, modifier-before-key release and paired
+local Ctrl+Alt+M suppression are also checked.
 
 The `wev` observer can acquire multiple `wl_keyboard` resources when seat
 capabilities change. The oracle selects one concrete resource and preserves its
