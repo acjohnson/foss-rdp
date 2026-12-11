@@ -8,6 +8,8 @@ import re
 import shutil
 import subprocess
 import threading
+import sys
+import argparse
 
 
 def line_with_timeout(pipe, timeout=15):
@@ -16,12 +18,14 @@ def line_with_timeout(pipe, timeout=15):
     return lines.get(timeout=timeout).strip()
 
 
-def run():
+def run(load=False):
     output = Path('client-timing-results')
     output.mkdir(exist_ok=True)
     processes = []
     streams = []
     reader_thread = None
+    animation = None
+    stop_animation = threading.Event()
     try:
         displays = []
         for name in ('source', 'viewer'):
@@ -58,31 +62,67 @@ def run():
         # Never publish the diagnostic entrypoint as the real client.
         with (output / 'probe-build.log').open('w') as build_log:
             built = subprocess.run(['flutter', 'build', 'linux', '--release', '--target=tool/client_timing_probe.dart',
-                            '--dart-define=FOSS_RDP_PROBE_PORT=' + port], cwd='flutter', check=False,
+                            ], cwd='flutter', check=False,
                            timeout=300, stdout=build_log, stderr=subprocess.STDOUT)
         if built.returncode:
             raise RuntimeError('Flutter probe build failed: ' + (output / 'probe-build.log').read_text(errors='replace')[-2500:])
         bundle = Path('flutter/build/linux/x64/release/bundle')
         shutil.copy2('target/release/libfoss_rdp_ffi.so', bundle / 'lib/libfoss_rdp_ffi.so')
-        result = subprocess.run([str((bundle / 'foss_rdp_client').resolve())],
-                                env=dict(os.environ, DISPLAY=displays[1], GDK_BACKEND='x11', LIBGL_ALWAYS_SOFTWARE='1'),
-                                capture_output=True, text=True, timeout=40)
-        (output / 'viewer.log').write_text(result.stdout + result.stderr)
-        if result.returncode:
-            raise RuntimeError('native Flutter probe failed: ' + (result.stdout + result.stderr)[-2500:])
-        match = re.search(r'FRDP_CLIENT_TIMING_JSON (\{[^\n]+\})', result.stdout)
-        if not match:
-            raise RuntimeError('native Flutter probe returned no stage report')
-        report = json.loads(match[1])
-        (output / 'client-timing.json').write_text(json.dumps(report, indent=2) + '\n')
-        print('::notice::Client timing accepted ' + json.dumps({
-            'decoded': report['native']['decoded_frames'],
-            'polled': report['native']['polled_frames'],
-            'image_callbacks': report['dart_flutter']['image_callbacks'],
-            'raster_samples': report['dart_flutter']['viewer_active_flutter_raster']['samples'],
-            'synthetic_rgb': report['synthetic_ui_image_rgb'],
-        }, separators=(',', ':')))
+        summaries = {}
+        scenarios = ('idle', 'changing', 'cpu-contention') if load else ('idle',)
+        for scenario in scenarios:
+            stop_animation.clear()
+            stress = []
+            if scenario != 'idle':
+                def animate():
+                    color = 0
+                    while not stop_animation.is_set():
+                        subprocess.run(['xsetroot', '-solid', ('#2266aa', '#aa4422')[color % 2]],
+                                       env=source_env, check=True, timeout=5)
+                        color += 1
+                        stop_animation.wait(1 / 30)
+                animation = threading.Thread(target=animate, daemon=True)
+                animation.start()
+            if scenario == 'cpu-contention':
+                # Fixed count, not host CPU count: predictable bounded contention.
+                for _ in range(2):
+                    stress.append(subprocess.Popen([sys.executable, '-c',
+                        'while True: sum(i*i for i in range(10000))']))
+            try:
+                result = subprocess.run([str((bundle / 'foss_rdp_client').resolve())],
+                                        env=dict(os.environ, DISPLAY=displays[1], GDK_BACKEND='x11', LIBGL_ALWAYS_SOFTWARE='1',
+                                                 FOSS_RDP_PROBE_PORT=port, FOSS_RDP_PROBE_SECONDS='15' if load else '0',
+                                                 FOSS_RDP_PROBE_CHANGING='1' if scenario != 'idle' else '0'),
+                                        capture_output=True, text=True, timeout=60)
+                (output / f'{scenario}-viewer.log').write_text(result.stdout + result.stderr)
+                if result.returncode:
+                    raise RuntimeError('native Flutter probe failed: ' + (result.stdout + result.stderr)[-2500:])
+                match = re.search(r'FRDP_CLIENT_TIMING_JSON (\{[^\n]+\})', result.stdout)
+                if not match:
+                    raise RuntimeError('native Flutter probe returned no stage report')
+                report = json.loads(match[1])
+                (output / f'{scenario}-client-timing.json').write_text(json.dumps(report, indent=2) + '\n')
+                print('::notice::Client timing accepted ' + json.dumps({
+                    'decoded': report['native']['decoded_frames'],
+                    'polled': report['native']['polled_frames'],
+                    'image_callbacks': report['dart_flutter']['image_callbacks'],
+                    'raster_samples': report['dart_flutter']['viewer_active_flutter_raster']['samples'],
+                    'synthetic_rgb': report['synthetic_ui_image_rgb'],
+                }, separators=(',', ':')))
+                summaries[scenario] = report
+            finally:
+                stop_animation.set()
+                if animation is not None:
+                    animation.join(timeout=10)
+                    animation = None
+                for process in stress:
+                    process.terminate()
+                    process.wait(timeout=10)
+        (output / 'load-summary.json').write_text(json.dumps(summaries, indent=2) + '\n')
     finally:
+        stop_animation.set()
+        if animation is not None:
+            animation.join(timeout=10)
         for process in reversed(processes):
             process.terminate()
             try:
@@ -101,7 +141,9 @@ def run():
 
 if __name__ == '__main__':
     try:
-        run()
+        parser = argparse.ArgumentParser()
+        parser.add_argument('--load', action='store_true')
+        run(parser.parse_args().load)
     except Exception as error:
         detail = str(error)[-3000:].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
         print('::error::Client timing gate: ' + detail, flush=True)

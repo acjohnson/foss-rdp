@@ -529,7 +529,8 @@ jobs:
         timeout-minutes: 7
         run: |
           cargo build --release -p foss-rdp-server
-          python3 scripts/test-client-timing.py
+          python3 scripts/test-client-timing.py --load
+          python3 scripts/client-load-report.py client-timing-results/load-summary.json
 
       - name: Upload client timing evidence (not a release asset)
         if: always() && runner.os == 'Linux'
