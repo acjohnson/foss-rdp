@@ -3,8 +3,8 @@
 pub mod audio;
 mod input_gate;
 pub mod mailbox;
-pub mod metrics;
 mod media_timing;
+pub mod metrics;
 
 use crate::{Client, ClientError, StreamInfo};
 use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
@@ -123,7 +123,12 @@ impl LiveSession {
                         .await;
                     }
                 });
-                shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).media_timing.disconnect();
+                shared
+                    .metrics
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .media_timing
+                    .disconnect();
                 shared.frames.close();
             })?;
         Ok(Self {
@@ -204,10 +209,18 @@ struct Shared {
 }
 impl Shared {
     fn clear_audio_timing(&self) {
-        self.metrics.lock().unwrap_or_else(|e| e.into_inner()).media_timing.clear_audio();
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .media_timing
+            .clear_audio();
     }
     fn restart_audio_timing(&self) {
-        self.metrics.lock().unwrap_or_else(|e| e.into_inner()).media_timing.restart_audio();
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .media_timing
+            .restart_audio();
     }
 }
 fn audio_available(client: &Client) -> bool {
@@ -278,11 +291,21 @@ async fn supervise(
             state.reason = None;
             state.generation
         };
-        shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).media_timing.reset(generation);
+        shared
+            .metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .media_timing
+            .reset(generation);
         let resume_token = client.resume_token.clone();
         let started = Instant::now();
         let end = connected(client, &mut commands, shared, generation).await;
-        shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).media_timing.disconnect();
+        shared
+            .metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .media_timing
+            .disconnect();
         shared.frames.clear();
         if started.elapsed() >= Duration::from_secs(30) {
             delay = Duration::from_millis(500);

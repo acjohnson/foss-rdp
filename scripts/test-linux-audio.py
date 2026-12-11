@@ -167,7 +167,12 @@ def run():
                     report = snapshot()
                     if report['audio']['error']:
                         raise AssertionError(report['audio']['error'])
-                    return report if report['audio']['received_packets'] >= 150 and frames >= 3 else None
+                    media = report['media_timing']
+                    ready = (report['audio']['received_packets'] >= 150 and frames >= 3
+                             and media['audio']['observations'] >= 150
+                             and media['video']['observations'] >= 3
+                             and media['latest_server_stamp_gap_video_minus_audio_us'] is not None)
+                    return report if ready else None
                 progress(f'cycle {cycle} playback requested')
                 report = wait_for(enough, 15)
                 progress(f'cycle {cycle} received packets')

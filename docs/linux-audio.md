@@ -133,7 +133,10 @@ it is **not measured lip-sync error**, hardware playout skew or an A/V guarantee
 
 Storage is constant-space; exported signed values saturate at i64 bounds.
 Connection generations reset both histories. Audio restart resets its own
-history/epoch without discarding video diagnostics. No PCM, image contents,
+history/epoch without discarding video diagnostics. Mute/stop/error also clear
+audio observation history; `audio_epoch` advances on each AudioStarted reply.
+These counters are not the lifetime `audio.received_packets` count.
+No PCM, image contents,
 addresses, absolute clock origins, or resume secrets are exported by these new
 fields. This slice does not alter wire timestamps, scheduling, buffers, or
 physical-device coverage. Common-clock playout and drift correction remain next

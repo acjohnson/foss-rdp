@@ -130,9 +130,10 @@ impl MediaTiming {
     }
     fn json_at(&self, now: u64) -> Value {
         let gap = if self.video.fresh(now) && self.audio.fresh(now) {
-            self.video.last.zip(self.audio.last).map(|(video, audio)| {
-                bounded(video.0 as i128 - audio.0 as i128)
-            })
+            self.video
+                .last
+                .zip(self.audio.last)
+                .map(|(video, audio)| bounded(video.0 as i128 - audio.0 as i128))
         } else {
             None
         };
@@ -184,10 +185,22 @@ mod tests {
         assert!(timing.json_at(0)["latest_server_stamp_gap_video_minus_audio_us"].is_null());
         timing.video.observe(1000, 10);
         timing.audio.observe(1200, 20);
-        assert_eq!(timing.json_at(20)["latest_server_stamp_gap_video_minus_audio_us"], -200);
-        assert!(timing.json_at(2_000_011)["latest_server_stamp_gap_video_minus_audio_us"].is_null());
+        assert_eq!(
+            timing.json_at(20)["latest_server_stamp_gap_video_minus_audio_us"],
+            -200
+        );
+        assert!(
+            timing.json_at(2_000_011)["latest_server_stamp_gap_video_minus_audio_us"].is_null()
+        );
         assert!(timing.json_at(0)["latest_server_stamp_gap_video_minus_audio_us"].is_null());
-        assert_eq!(timing.json_at(20)["measurement"], "receiver_observation_not_playout_sync");
+        assert_eq!(
+            timing.json_at(20)["measurement"],
+            "receiver_observation_not_playout_sync"
+        );
+        timing.disconnect();
+        assert!(timing.json_at(20)["latest_server_stamp_gap_video_minus_audio_us"].is_null());
+        assert_eq!(timing.video.observations, 1);
+        assert_eq!(timing.audio.observations, 1);
     }
 
     #[test]
@@ -217,7 +230,9 @@ mod tests {
         track.observe(0, 0);
         track.observe(u64::MAX, 1);
         assert_eq!(track.relative_change, Some(i64::MIN));
-        for n in 0..10_000 { track.observe(n, n); }
+        for n in 0..10_000 {
+            track.observe(n, n);
+        }
         assert_eq!(track.observations, 10_002);
     }
 }

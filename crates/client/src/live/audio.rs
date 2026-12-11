@@ -153,3 +153,25 @@ impl Drop for Playback {
         self.stop();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use foss_rdp_protocol::audio::AUDIO_PACKET_BYTES;
+
+    #[test]
+    fn muted_and_device_less_packets_are_not_reported_as_queue_admissions() {
+        let status = Arc::new(Mutex::new(AudioStatus::default()));
+        let mut playback = Playback::new(Arc::clone(&status));
+        let packet = || AudioPacket {
+            sequence: 0,
+            pts_us: 1,
+            data: vec![0; AUDIO_PACKET_BYTES],
+        };
+        assert!(!playback.packet(packet()).unwrap());
+        assert!(playback.sequence.is_none());
+        status.lock().unwrap().requested = true;
+        assert!(!playback.packet(packet()).unwrap());
+        assert_eq!(status.lock().unwrap().packets, 0);
+    }
+}
