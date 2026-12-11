@@ -128,6 +128,13 @@ timeout --signal=TERM --kill-after=5s 180s env \
     -- --ignored --nocapture >"$TEST_LOG" 2>&1
 TEST_STATUS=$?
 if [[ "$TEST_STATUS" -eq 0 ]]; then
+    timeout --signal=TERM --kill-after=5s 90s env \
+        CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+        cargo test -j3 -p foss-rdp-server server_resumption_with_desktop \
+        -- --ignored --nocapture >>"$TEST_LOG" 2>&1
+    TEST_STATUS=$?
+fi
+if [[ "$TEST_STATUS" -eq 0 ]]; then
     timeout --signal=TERM --kill-after=5s 180s env \
         CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
         FOSS_RDP_RUN_WAYLAND_TESTS=1 cargo test -j3 -p foss-rdp-core \
@@ -180,6 +187,10 @@ ZENITY
             FOSS_RDP_RUN_WLROOTS_INPUT_TESTS=1 cargo test -j3 -p foss-rdp-core \
             wlroots_injects_events_in_headless_sway -- --ignored --nocapture \
             >>"$TEST_LOG" 2>&1
+        TEST_STATUS=$?
+    fi
+    if [[ "$TEST_STATUS" -eq 0 ]]; then
+        timeout --signal=TERM --kill-after=5s 90s bash scripts/test-wayland-resumption.sh >>"$TEST_LOG" 2>&1
         TEST_STATUS=$?
     fi
     if [[ "$TEST_STATUS" -eq 0 ]]; then
@@ -272,4 +283,6 @@ if [[ "$TEST_STATUS" -ne 0 ]]; then
     done
     exit 1
 fi
+# Surface (and require) the prompt-count acceptance from the nested fixture.
+grep '^::notice::Wayland resumption:' "$TEST_LOG"
 SESSION

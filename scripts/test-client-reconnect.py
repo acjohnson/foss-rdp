@@ -8,6 +8,8 @@ import re
 import socket
 import subprocess as S
 import threading
+import sys
+import traceback
 import time
 
 
@@ -21,10 +23,70 @@ def wait(check, seconds=20):
     raise AssertionError('frontend reconnect condition timed out')
 
 
+class BlipProxy:
+    """Loopback forwarding with a controllable real TCP interruption."""
+    def __init__(self, target_port):
+        self.target_port = target_port
+        self.lock = threading.Lock()
+        self.sockets = []
+        self.listener = socket.socket()
+        self.listener.bind(('127.0.0.1', 0))
+        self.port = self.listener.getsockname()[1]
+        self.listener.listen()
+        self.closed = threading.Event()
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while not self.closed.is_set():
+            try:
+                client, _ = self.listener.accept()
+                server = socket.create_connection(('127.0.0.1', self.target_port), timeout=5)
+                server.settimeout(None)
+            except OSError:
+                if not self.closed.is_set():
+                    continue
+                return
+            with self.lock:
+                self.sockets.extend((client, server))
+            for source, target in ((client, server), (server, client)):
+                threading.Thread(target=self.forward, args=(source, target), daemon=True).start()
+
+    @staticmethod
+    def forward(source, target):
+        try:
+            while data := source.recv(65536):
+                target.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for sock in (source, target):
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                sock.close()
+
+    def blip(self):
+        with self.lock:
+            sockets, self.sockets = self.sockets, []
+        for sock in sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sock.close()
+
+    def close(self):
+        self.closed.set()
+        self.listener.close()
+        self.blip()
+
+
 def run():
-    out = Path('client-reconnect-results')
-    out.mkdir(exist_ok=True)
-    children, files = [], []
+    retain = '--retain' in sys.argv[1:]
+    out = Path('client-reconnect-results') / ('retained' if retain else 'restart')
+    out.mkdir(exist_ok=True, parents=True)
+    children, files, proxies = [], [], []
     def launch(args, name, **kwargs):
         log = (out / (name + '.log')).open('w')
         files.append(log)
@@ -59,7 +121,12 @@ def run():
             port = sock.getsockname()[1]
         def server(name, color):
             S.run(['xsetroot', '-solid', color], env=source, check=True, timeout=5)
-            child = launch(['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', str(port), '--capture-backend', 'x11', '--no-input', '--no-audio'], name, env=source)
+            args = ['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', str(port), '--capture-backend', 'x11', '--no-audio']
+            if retain:
+                args.extend(['--input-backend', 'x11'])
+            else:
+                args.append('--no-input')
+            child = launch(args, name, env=source)
             wait(lambda: 'listening on' in (out / (name + '.log')).read_text())
             return child
         def tool(*args):
@@ -67,19 +134,50 @@ def run():
         cli = None
         for kind in ('rust', 'flutter'):
             current = server(kind + '-server-1', '#2266aa')
+            proxy = BlipProxy(port) if retain else None
+            if proxy:
+                proxies.append(proxy)
+            connect_port = proxy.port if proxy else port
             if kind == 'rust':
-                cli = launch(['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', str(port), '--view-only'], kind + '-viewer', env=viewer)
+                args = ['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', str(connect_port)]
+                if not retain:
+                    args.append('--view-only')
+                cli = launch(args, kind + '-viewer', env=viewer)
                 wait(lambda: 'session connected generation 1' in (out / 'rust-viewer.log').read_text())
             else:
-                cli = launch([str(Path('flutter/build/linux/x64/release/bundle/foss_rdp_client').resolve())], kind + '-viewer', env=dict(viewer, FOSS_RDP_PROBE_PORT=str(port), FOSS_RDP_PROBE_RECONNECT='1'))
+                cli = launch([str(Path('flutter/build/linux/x64/release/bundle/foss_rdp_client').resolve())], kind + '-viewer', env=dict(viewer, FOSS_RDP_PROBE_PORT=str(connect_port), FOSS_RDP_PROBE_RECONNECT='1'))
                 wait(lambda: 'FRDP_PROBE_FIRST_IMAGE' in (out / 'flutter-viewer.log').read_text())
-            stop(current)
-            time.sleep(1)
-            assert cli.poll() is None, f'{kind} viewer exited on drop'
-            current = server(kind + '-server-2', '#aa4422')
+            if retain:
+                if kind == 'rust':
+                    window = wait(lambda: tool('search', '--name', 'foss-rdp.*127.0.0.1:' + str(connect_port)).stdout.strip().splitlines())[-1]
+                else:
+                    window = wait(lambda: tool('search', '--onlyvisible', '--pid', str(cli.pid)).stdout.strip().splitlines())[-1]
+                # GTK's generated shell can exceed this 640x480 Xvfb screen;
+                # its centered image would put fixed test coordinates in the
+                # letterbox (correctly ignored by production pointer mapping).
+                tool('windowsize', '--sync', window, '640', '480')
+                tool('windowfocus', window)
+                tool('mousemove', '--window', window, '20', '20')
+                # Exercise production input initialization too, not video-only
+                # resumption. The initial motion triggers backend approval.
+                def input_ready():
+                    # Repeat native motion while waiting for the resize/layout
+                    # and approval worker, rather than depending on one frame.
+                    tool('mousemove', '--window', window, '300', '240')
+                    tool('mousemove', '--window', window, '310', '245')
+                    return 'input backend ready' in (out / (kind + '-server-1.log')).read_text()
+                wait(input_ready)
+                tool('mousemove', '--window', window, '320', '250')
+                proxy.blip()
+                S.run(['xsetroot', '-solid', '#aa4422'], env=source, check=True, timeout=5)
+            else:
+                stop(current)
+                time.sleep(1)
+                assert cli.poll() is None, f'{kind} viewer exited on drop'
+                current = server(kind + '-server-2', '#aa4422')
             if kind == 'rust':
                 wait(lambda: 'session connected generation 2' in (out / 'rust-viewer.log').read_text())
-                window = wait(lambda: tool('search', '--name', 'foss-rdp.*127.0.0.1:' + str(port)).stdout.strip().splitlines())[-1]
+                window = wait(lambda: tool('search', '--name', 'foss-rdp.*127.0.0.1:' + str(connect_port)).stdout.strip().splitlines())[-1]
                 def new_pixels():
                     pixels = S.run(['import', '-window', window, '-depth', '8', 'rgba:-'], env=viewer, capture_output=True, timeout=5, check=True).stdout
                     # Last row center lies inside the image, away from any WM border.
@@ -88,8 +186,9 @@ def run():
                     pixel = pixels[(240 * 640 + 320) * 4:][:3]
                     return list(pixel) if len(pixel) == 3 and pixel[0] > 150 and pixel[2] < 80 else False
                 rgb = wait(new_pixels)
-                stop(current)
-                wait(lambda: 'reconnecting' in tool('getwindowname', window).stdout)
+                if not retain:
+                    stop(current)
+                    wait(lambda: 'reconnecting' in tool('getwindowname', window).stdout)
                 # Hold across UI ticks; a synthetic press+release shorter than
                 # one minifb update can be missed by its is_key_down polling.
                 tool('keydown', '--window', window, 'Escape')
@@ -105,8 +204,22 @@ def run():
                 assert report['native']['connection']['generation'] >= 2
                 (out / 'flutter-reconnect.json').write_text(json.dumps(report, indent=2) + '\n')
                 print('::notice::Flutter viewer reconnect accepted ' + json.dumps({'connection': report['native']['connection'], 'rendered_rgb': report['synthetic_ui_image_rgb']}))
+                if not retain:
+                    stop(current)
+            if retain:
+                log_path = out / (kind + '-server-1.log')
+                wait(lambda: 'stream worker released' in log_path.read_text())
+                log = log_path.read_text()
+                assert log.count('stream started: display') == 1, 'capture selection repeated'
+                assert log.count('input backend ready') == 1, 'control backend recreated'
+                assert log.count('resumed retained capture/control session') == 1
+                assert current.poll() is None, 'server restarted during retention acceptance'
+                print('::notice::Retained consent resources accepted ' + json.dumps({'client': kind, 'capture_initializations': 1, 'control_initializations': 1, 'resumes': 1, 'explicit_close_cleanup': 'pass'}))
                 stop(current)
+                proxy.close()
     finally:
+        for proxy in proxies:
+            proxy.close()
         for child in reversed(children):
             stop(child)
         for file in files:
@@ -117,7 +230,8 @@ if __name__ == '__main__':
     try:
         run()
     except Exception as error:
-        logs = '\n'.join(path.name + ': ' + path.read_text(errors='replace')[-1800:] for path in Path('client-reconnect-results').glob('*viewer.log'))
-        detail = (str(error) + '\n' + logs)[-5000:].replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D')
+        mode = 'retained' if '--retain' in sys.argv[1:] else 'restart'
+        logs = '\n'.join(path.name + ': ' + path.read_text(errors='replace')[-700:] for path in (Path('client-reconnect-results') / mode).glob('*.log'))
+        detail = (traceback.format_exc(limit=3)[:1500] + '\n' + logs[-2000:]).replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D')
         print('::error::Viewer reconnect: ' + detail, flush=True)
         raise

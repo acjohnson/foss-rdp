@@ -312,6 +312,7 @@ version = "0.0.1"
 dependencies = [
  "ashpd",
  "foss-rdp-protocol",
+ "futures-util",
  "libc",
  "openh264",
  "pipewire",
@@ -354,6 +355,7 @@ dependencies = [
  "foss-rdp-core",
  "foss-rdp-protocol",
  "foss-rdp-transport",
+ "getrandom",
  "serde_json",
  "tokio",
  "tracing",

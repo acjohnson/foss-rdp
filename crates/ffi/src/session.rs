@@ -456,6 +456,7 @@ mod tests {
                         server_name: "ffi-test".into(),
                         auth_required: false,
                         audio: None,
+                        resumption: None,
                     })
                     .await
                     .unwrap();

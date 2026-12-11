@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Messages sent from client to server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     /// First message on every connection; declares the protocol version.
@@ -26,6 +26,22 @@ pub enum ClientMessage {
     /// Request a video stream for the given display index.
     StartStream {
         display: u32,
+    },
+    /// Opt into bounded trusted-network resumption, only when Hello offers a
+    /// resumption token. Older clients continue using StartStream unchanged.
+    StartResumableStream {
+        display: u32,
+    },
+    /// Confirm receipt of StreamStarted before a stream may be retained.
+    ConfirmResumption,
+    /// Consume a detached session's single-use token for the same display.
+    ResumeStream {
+        token: String,
+        display: u32,
+    },
+    /// Invalidate an outstanding lease on intentional viewer shutdown.
+    RevokeResume {
+        token: String,
     },
     /// Stop the current stream; connection remains open.
     StopStream,
@@ -47,7 +63,7 @@ pub enum ClientMessage {
 }
 
 /// Messages sent from server to client.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
     /// Handshake reply; declares the server's protocol version.
@@ -58,6 +74,10 @@ pub enum ServerMessage {
         auth_required: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         audio: Option<String>,
+        /// Unpredictable single-use capability; never log it. This does not
+        /// authenticate/encrypt the transport. Advertised only by supporting servers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resumption: Option<String>,
     },
     /// Authentication accepted; carries the session id.
     AuthOk {
@@ -67,6 +87,8 @@ pub enum ServerMessage {
     AuthDenied {
         reason: String,
     },
+    /// Resume unavailable/expired/revoked: a new stream needs fresh consent.
+    ResumeRejected,
     /// Stream parameters once encoding has started.
     StreamStarted {
         session_id: String,
@@ -111,6 +133,33 @@ pub enum ServerMessage {
     Bye,
 }
 
+// Never expose bearer capabilities through Unexpected-message errors or
+// ordinary Debug logging. Wire serialization remains unchanged.
+fn redacted_debug(value: &impl Serialize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let mut value = serde_json::to_value(value).map_err(|_| std::fmt::Error)?;
+    if let Some(object) = value.as_object_mut() {
+        for key in ["token", "resumption"] {
+            if object.contains_key(key) {
+                object.insert(key.into(), "[redacted]".into());
+            }
+        }
+        if object.contains_key("data") {
+            object.insert("data".into(), "[payload]".into());
+        }
+    }
+    write!(f, "{value}")
+}
+impl std::fmt::Debug for ClientMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        redacted_debug(self, f)
+    }
+}
+impl std::fmt::Debug for ServerMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        redacted_debug(self, f)
+    }
+}
+
 /// Input events, resolution-independent.
 ///
 /// Pointer coordinates are normalized to `0.0..=1.0` relative to the
@@ -148,4 +197,36 @@ pub enum InputEvent {
         dx: f32,
         dy: f32,
     },
+}
+
+#[cfg(test)]
+mod resumption_tests {
+    use super::*;
+    #[test]
+    fn capabilities_serialize_but_are_redacted_from_debug() {
+        let secret = "never-log-this-secret";
+        let resume = ClientMessage::ResumeStream {
+            token: secret.into(),
+            display: 0,
+        };
+        assert!(!format!("{resume:?}").contains(secret));
+        assert!(serde_json::to_string(&resume).unwrap().contains(secret));
+        let hello = ServerMessage::Hello {
+            version: 1,
+            server_name: "test".into(),
+            auth_required: false,
+            audio: None,
+            resumption: Some(secret.into()),
+        };
+        assert!(!format!("{hello:?}").contains(secret));
+        assert!(serde_json::to_string(&hello).unwrap().contains(secret));
+        let old = r#"{"type":"hello","version":1,"server_name":"old","auth_required":false}"#;
+        assert!(matches!(
+            serde_json::from_str::<ServerMessage>(old).unwrap(),
+            ServerMessage::Hello {
+                resumption: None,
+                ..
+            }
+        ));
+    }
 }

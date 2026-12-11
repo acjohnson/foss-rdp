@@ -18,9 +18,10 @@ their finite, non-retrying behavior.
   of connected operation, not a single frame, to avoid rapid flapping. Retry
   count/reason and successful-session generation appear in diagnostics. Failed
   connection attempts also take their configured connect/handshake timeout.
-- Every attempt repeats Hello and StartStream for the original address, client
-  name and display. It gets a fresh socket, framing state, decoder and media
-  queue. Changed stream dimensions are accepted and the view buffer/image
+- Every attempt repeats Hello for the original address, client name and
+  display. Supporting peers attempt bounded ResumeStream first; unavailable
+  leases or older peers use a fresh StartStream/StartResumableStream. Every
+  attempt gets a fresh socket, framing state, decoder and media queue. Changed stream dimensions are accepted and the view buffer/image
   follows the new decoded frame size. The C stream-info getter returns current
   negotiated metadata; no existing frame/C layout is changed.
 - Heartbeats are sent every 2 seconds with at most one pending ping; a missing
@@ -33,10 +34,10 @@ their finite, non-retrying behavior.
   session generation and discarded if obsolete. Held keys/buttons and keydowns
   made while offline must be released before reuse. Blocked modifier bits are
   masked too. No offline input is replayed into a newly authorized session.
-  Server-side input authorization still applies anew after reconnect. XTEST
-  tracks its own held physical keycodes/buttons and releases them when its
-  injector drops, so a lost release does not leave that session's input held.
-  An isolated Xvfb test verifies the actual server key/button state after drop.
+  Server-side authorization is either resumed under the original bounded
+  consent lease or requested anew. XTEST tracks physical keys/buttons and
+  releases them on reset and Drop. An isolated Xvfb test verifies the actual
+  server key/button state after reset, reinjection and Drop.
 - Closing the viewer cancels connection setup, retries, reads and in-flight
   writes by dropping the whole transport; partial framed writes are never
   resumed. Escape cancels the Rust viewer. OS DNS/native codec calls remain
@@ -76,40 +77,80 @@ release assets. Existing loaded-video, stereo virtual-sink, resource and
 platform build gates remain enabled. These controlled tests are not a claim
 that every real LAN failure or physical platform has been reproduced.
 
-## Consent-preserving resumption follow-up
+## Consent-preserving resumption (PR24)
 
-Real-machine feedback after PR21 confirms that both Linux clients can ask for
-screen selection/focus interaction and Allow Control again after a network blip.
-The current retry engine creates a new server streaming/input session; it does
-**not** preserve the old capture portal or control approval. Automatic transport
-recovery is therefore not yet seamless consent-preserving session resumption.
-The Flutter pointer-geometry correction does not change this behavior.
+The shared client engine now negotiates bounded resumption with supporting
+servers. A valid in-grace reconnect retains the capture and approved input
+objects rather than recreating the screen picker or control approval. Both Rust
+and Flutter use this path; old peers without the optional Hello capability keep
+the fresh-session behavior. Both server and viewer must include this feature to
+avoid fresh authorization on a valid reconnect.
 
-A follow-up should retain the already approved capture/control resources for a
-short, bounded disconnection grace period and allow only the original approved
-viewer to resume them. Required properties before enabling that behavior:
+### Ownership and lifetime
 
-- An unpredictable, server-issued resumption secret bound to that approved
-  session, server instance and display. Peer IP, client name or the existing
-  stream identifier alone must never stand in for authorization.
-- One active transport per lease, rotation/replay handling, bounded retained
-  workers/resources and expiry. New/unrecognized clients must still prompt.
-- Immediate release of held keys/buttons on transport loss, with offline input
-  discarded, without destroying the retained consent resources. Existing
-  injectors largely release on Drop; resumption needs an explicit release seam.
-- Explicit disconnect/stop, local revocation, denial, expiry, server restart or
-  unsafe output/seat/keymap changes must invalidate the lease and close retained
-  resources. A new connection after those events requires fresh authorization.
-- Keep Rust and Flutter on the same negotiated resumption implementation.
-  Test a real network interruption while the server remains alive; restarting
-  the server is a distinct test and must not silently recover old approval.
-- Count capture/control prompts in acceptance: one initial approval, no new
-  prompt for a valid in-grace resume, and fresh approval after invalidation.
-  Include unknown/replayed tokens, revocation, expiry and repeated-blip cleanup.
+- The server issues an OS-random 256-bit bearer capability, private to the viewer
+  and process. It is not the public stream ID, client name, or peer IP. Tokens
+  are kept in memory, omitted from diagnostics, and redacted in message Debug.
+- Only an opted-in stream whose StreamStarted was confirmed by the client can
+  park. Disconnecting during a capture prompt does not create a resumable lease.
+  At most eight detached sessions are held
+  for 30 seconds each; a one-second reaper destroys expired resources. A claim
+  checks the exact deadline, so reaper scheduling cannot extend authorization.
+- Claiming atomically consumes the old capability and rotates to the newly
+  connected transport's capability. Unknown, replayed, expired, revoked, or
+  wrong-display capabilities cannot recover retained consent. A rejected resume
+  falls back to a fresh stream and normal local authorization.
+- A half-open old TCP connection is explicitly asked to detach. Only after its
+  input worker has released held keys/buttons and discarded its queue can the
+  new transport claim the resources. Unsupported or failed non-destructive
+  release refuses retention. No offline input or old encoded frames are replayed;
+  the new decoder receives a forced independent keyframe.
+- Capture is observed without encoding while detached. Capture geometry changes,
+  capture errors and portal closure invalidate retention. The wlroots input
+  worker continues watching output/seat/keymap changes during the grace period.
+  A closed control portal also fails closed. Audio stops and renegotiates; mute
+  preference and the existing generation-based input gate remain shared.
+- Explicit StopStream/Bye and revocation destroy the session. Viewer shutdown
+  makes a bounded best-effort revocation over a fresh connection, including
+  shutdown while retrying. If the server is unreachable, local capabilities are
+  discarded and server-side grace expiry bounds remaining resources. Server
+  restart loses all leases and requires fresh authorization.
 
-This is a design/acceptance boundary, **not implemented resumption**. The current
-transport is unauthenticated and unencrypted: a bearer secret sent over it is
-not secure against interception. Any initial implementation remains explicitly
-trusted-network-only, and must not market resumption tokens as a replacement
-for encrypted transport and authenticated pairing. Do not “fix” repeated prompts
-by blanket auto-approval or by suppressing OS permission errors.
+### Platform and security boundaries
+
+XTEST, wlroots virtual input and the RemoteDesktop portal have non-destructive
+release implementations. Other input backends fail closed until they implement
+that seam; they do not silently retain possibly held input. View-only sessions
+can retain their capture without an input worker. Pending/denied approval is not
+retained. No compositor or OS permission prompt is bypassed.
+
+Transport is still **unauthenticated and unencrypted, trusted-network-only**.
+A bearer capability sent over it is not secure against interception. Resumption
+is not authenticated pairing or protection against a hostile network; encrypted
+transport and pairing remain separate work.
+
+### Automated acceptance
+
+Tests cover bounded/expiring/single-use leases, same-display binding, invalid
+claims, repeated half-open TCP handoff with the same capture session, forced-IDR
+fresh decoder startup, explicit-stop invalidation, one input initialization over
+three reset/resume cycles, offline suppression, and shared-client negotiation,
+rotation and fresh-authorization fallback. The existing isolated Wayland capture
+fixture also runs server resumption acceptance. Real Rust/Flutter window probes
+now cut a TCP forwarding connection while the server remains alive, check new
+rendered pixels, count capture/control initializations, and check intentional
+close cleanup. This supplements, not replaces, the existing server-restart test.
+
+[CI 48891481360](https://github.com/acjohnson/foss-rdp/actions/runs/48891481360)
+validated the implementation at 6c607ca, including both real viewer windows,
+server restart, independent decoded pixels after resumption, and immediate
+intentional-close cleanup. The isolated Sway/portal fixture keeps the same
+capture session across three TCP handoffs, counts exactly one initial wlroots
+control approval across those handoffs, then requires a second approval after
+explicit stop and fresh stream creation. Only its private test PATH substitutes
+the approval dialog; the production consent flow is unchanged. Native Forky
+keyboard acceptance also passed 119 X11 plus 119 Wayland cases.
+
+Physical Linux retesting remains necessary; headless fixtures do not certify
+every portal/compositor UI. In particular, actual GNOME/KDE RemoteDesktop portal
+dialogs and physical network devices are not certified by the wlroots fixture.

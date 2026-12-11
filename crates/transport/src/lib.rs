@@ -33,6 +33,10 @@ pub enum TransportError {
 pub struct FramedReader {
     stream: ReadHalf<TcpStream>,
     decoder: FrameDecoder,
+    // Keep the scratch allocation out of nested reconnect/handshake futures.
+    // A stack-resident 64 KiB array multiplies through async state machines
+    // and can overflow the default native thread stack in debug builds.
+    read_buffer: Box<[u8]>,
 }
 
 /// The send half of a split connection.
@@ -50,8 +54,7 @@ impl FramedReader {
             if let Some(payload) = self.decoder.next_frame()? {
                 return Ok(Some(decode_message(&payload)?));
             }
-            let mut buf = [0u8; 64 * 1024];
-            let n = self.stream.read(&mut buf).await?;
+            let n = self.stream.read(&mut self.read_buffer).await?;
             if n == 0 {
                 // EOF: clean only if no partial frame was in flight.
                 let pending = self.decoder.pending_bytes();
@@ -60,7 +63,7 @@ impl FramedReader {
                 }
                 return Ok(None);
             }
-            self.decoder.push(&buf[..n]);
+            self.decoder.push(&self.read_buffer[..n]);
         }
     }
 }
@@ -93,6 +96,7 @@ impl FramedConnection {
             reader: FramedReader {
                 stream: rx,
                 decoder: FrameDecoder::new(),
+                read_buffer: vec![0u8; 64 * 1024].into_boxed_slice(),
             },
             writer: FramedWriter { stream: wx },
         }
@@ -142,6 +146,7 @@ mod tests {
                 server_name: "test-server".into(),
                 auth_required: false,
                 audio: None,
+                resumption: None,
             })
             .await
             .unwrap();
@@ -192,6 +197,7 @@ mod tests {
                     server_name: "split-server".into(),
                     auth_required: false,
                     audio: None,
+                    resumption: None,
                 })
                 .await
                 .unwrap();
@@ -224,5 +230,20 @@ mod tests {
         let msg: Option<ServerMessage> = conn.recv_message().await.unwrap();
         assert!(msg.is_none());
         server.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod future_size_tests {
+    use super::*;
+    #[tokio::test]
+    async fn receive_future_does_not_embed_the_socket_scratch_buffer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let mut connection = FramedConnection::from_stream(socket);
+        let receive = connection.recv_message::<foss_rdp_protocol::ServerMessage>();
+        assert!(std::mem::size_of_val(&receive) < 4096);
     }
 }

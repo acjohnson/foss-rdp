@@ -90,6 +90,7 @@ impl LiveSession {
             status: status.clone(),
             desired_audio: desired_audio.clone(),
             congested: congested.clone(),
+            resume_tokens: Mutex::new(client.resume_token.iter().cloned().collect()),
         };
         let worker = std::thread::Builder::new()
             .name("foss-rdp-live-session".into())
@@ -99,7 +100,26 @@ impl LiveSession {
                     // send, rather than ever reusing a half-written framed transport.
                     tokio::select! {
                         _ = cancelled.changed() => {},
-                        _ = supervise(client, info, options, rx, &shared) => {},
+                        _ = supervise(client, info, options.clone(), rx, &shared) => {},
+                    }
+                    // This also handles intentional close while disconnected or
+                    // during a handshake. Revocation can race parking safely.
+                    let tokens = shared
+                        .resume_tokens
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    if !tokens.is_empty() {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                            if let Ok(mut cleanup) =
+                                Client::connect(&options.address, &options.name).await
+                            {
+                                for token in tokens {
+                                    let _ = cleanup.revoke_resume(token).await;
+                                }
+                            }
+                        })
+                        .await;
                     }
                 });
                 shared.frames.close();
@@ -178,6 +198,7 @@ struct Shared {
     status: Arc<Mutex<Status>>,
     desired_audio: Arc<AtomicBool>,
     congested: Arc<AtomicBool>,
+    resume_tokens: Mutex<Vec<String>>,
 }
 fn audio_available(client: &Client) -> bool {
     cfg!(target_os = "linux") && client.audio_format.as_deref() == Some(AUDIO_FORMAT)
@@ -198,10 +219,29 @@ async fn send(writer: &mut FramedWriter, message: ClientMessage) -> Result<(), E
         .map_err(|_| End::Retry("socket write deadline".into()))?
         .map_err(|e| End::Retry(e.to_string()))
 }
-async fn connect(options: &Options) -> Result<(Client, StreamInfo), End> {
+async fn connect(
+    options: &Options,
+    resume: Option<&str>,
+    shared: &Shared,
+) -> Result<(Client, StreamInfo), End> {
     let result = tokio::time::timeout(options.timeout, async {
         let mut client = Client::connect(&options.address, &options.name).await?;
-        let info = client.request_stream(options.display).await?;
+        if let Some(token) = &client.resume_token {
+            let mut tokens = shared
+                .resume_tokens
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            tokens.truncate(1);
+            tokens.push(token.clone());
+        }
+        let info = if client.resume_token.is_some() {
+            match resume {
+                Some(token) => client.resume_stream(token, options.display).await?,
+                None => client.request_stream(options.display).await?,
+            }
+        } else {
+            client.request_stream(options.display).await?
+        };
         Ok::<_, ClientError>((client, info))
     })
     .await
@@ -228,6 +268,7 @@ async fn supervise(
             state.reason = None;
             state.generation
         };
+        let resume_token = client.resume_token.clone();
         let started = Instant::now();
         let end = connected(client, &mut commands, shared, generation).await;
         shared.frames.clear();
@@ -260,8 +301,13 @@ async fn supervise(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .reconnect_attempts += 1;
-            match connect(&options).await {
+            match connect(&options, resume_token.as_deref(), shared).await {
                 Ok((next, next_info)) => {
+                    *shared
+                        .resume_tokens
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) =
+                        next.resume_token.iter().cloned().collect();
                     client = next;
                     info = next_info;
                     break;
