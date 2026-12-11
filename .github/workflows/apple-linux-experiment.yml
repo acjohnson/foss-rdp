@@ -1,0 +1,230 @@
+name: Apple on Linux experiment
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/apple-linux-experiment.yml'
+      - 'scripts/apple/**'
+      - 'scripts/test_apple_experiment.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-linux-experiment-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  darling:
+    name: SDK-free Darling runtime probe (not Apple release validation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Test experiment helpers
+        run: python3 -m unittest discover -s scripts -p 'test_apple_experiment.py'
+
+      - name: Install pinned Darling CLI release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p experiment-results
+          set -o pipefail
+          bash scripts/apple/install-darling.sh "$RUNNER_TEMP/darling-install" 2>&1 | tee experiment-results/install.log || {
+            scripts/ci-failure-tail.sh experiment-results/install.log
+            exit 1
+          }
+
+      - name: Compile and execute Mach-O runtime probe on Linux
+        timeout-minutes: 5
+        run: |
+          set -o pipefail
+          bash scripts/apple/probe-darling.sh "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/probe.log || {
+            scripts/ci-failure-tail.sh experiment-results/probe.log
+            exit 1
+          }
+
+      - name: Record scope and results
+        if: always()
+        run: |
+          {
+            echo '## Apple-on-Linux experiment'
+            echo 'This job does not build the Flutter app or validate an Apple release.'
+            echo 'The probe targets x86_64 Darwin libc and loader behavior using Darling libraries, without an Apple SDK.'
+            echo 'Inspect install.log, probe.log and runtime.log for the failing boundary or success markers.'
+            echo 'Next gates: actual Rust dylib build/ABI test, Flutter toolchain, GUI/Metal, ARM64, and iOS packaging.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload experiment evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-linux-experiment
+          path: experiment-results/
+          if-no-files-found: error
+
+  project-dylib:
+    name: Actual foss-rdp dylib cross-build and ABI probe (experimental)
+    needs: darling
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: darling-cross-ffi
+
+      - name: Install pinned Darling and cross-compiler headers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p experiment-results
+          set -o pipefail
+          bash scripts/apple/install-darling.sh "$RUNNER_TEMP/darling-install" 2>&1 | tee experiment-results/install.log
+          sudo apt-get install -y libc++-18-dev libc++abi-18-dev llvm-18
+          python3 -m venv "$RUNNER_TEMP/zig-headers"
+          "$RUNNER_TEMP/zig-headers/bin/pip" install --require-hashes -r scripts/apple/requirements.txt
+
+      - name: Cross-build actual project library and load it under Darling
+        env:
+          ZIG_PYTHON: ${{ runner.temp }}/zig-headers/bin/python
+        timeout-minutes: 13
+        run: |
+          set -o pipefail
+          bash scripts/apple/cross-build-ffi.sh "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/cross-build.log || {
+            scripts/ci-failure-tail.sh experiment-results/cross-build.log
+            if test -f experiment-results/linker.log; then
+              scripts/ci-failure-tail.sh experiment-results/linker.log
+            fi
+            exit 1
+          }
+
+      - name: Build real Linux server and control library
+        run: |
+          sudo apt-get install -y xvfb x11-xserver-utils libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev
+          cargo build --locked --release -p foss-rdp-server -p foss-rdp-ffi
+          cc -Wall -Wextra -Werror -I crates/ffi/include scripts/apple/stream-probe.c -ldl -o experiment-results/stream-probe-native
+
+      - name: Native Linux streaming control
+        timeout-minutes: 4
+        run: xvfb-run -a -s '-screen 0 640x480x24 -noreset' python3 scripts/apple/test-darwin-stream.py --native --output experiment-results/native-control
+
+      - name: Real network, H.264 decode, and reconnect through Darwin dylib
+        timeout-minutes: 4
+        run: |
+          set -o pipefail
+          xvfb-run -a -s '-screen 0 640x480x24 -noreset' python3 scripts/apple/test-darwin-stream.py 2>&1 | tee experiment-results/stream.log || {
+            scripts/ci-failure-tail.sh experiment-results/stream.log
+            scripts/ci-failure-tail.sh experiment-results/stream-runtime.log
+            exit 1
+          }
+
+      - name: Upload project cross-build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-linux-project-dylib
+          path: experiment-results/
+          if-no-files-found: error
+
+  arm-objects:
+    name: ARM64 static objects (${{ matrix.target }}, not app validation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, aarch64-apple-ios]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: darling-arm-${{ matrix.target }}
+      - name: Install cross-compile tools and open Darwin headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 libc++-18-dev
+          python3 -m venv "$RUNNER_TEMP/zig-headers"
+          "$RUNNER_TEMP/zig-headers/bin/pip" install --require-hashes -r scripts/apple/requirements.txt
+      - name: Build actual ARM64 static library and audit object platform
+        env:
+          ZIG_PYTHON: ${{ runner.temp }}/zig-headers/bin/python
+          APPLE_TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p experiment-results
+          set -o pipefail
+          bash scripts/apple/cross-build-arm.sh "$APPLE_TARGET" "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/arm-build.log || {
+            scripts/ci-failure-tail.sh experiment-results/arm-build.log
+            exit 1
+          }
+      - name: Upload ARM64 evidence (not a release archive)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-linux-${{ matrix.target }}-objects
+          path: |
+            experiment-results/*.json
+            experiment-results/*.log
+          if-no-files-found: error
+
+  flutter-engine:
+    name: Actual Flutter macOS engine loader boundary (not GUI validation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Test newer upstream Darling in a compatible disposable Linux container
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p experiment-results
+          set -o pipefail
+          docker pull ubuntu:26.04
+          docker image inspect ubuntu:26.04 --format '{{json .RepoDigests}}' > experiment-results/container-image.txt
+          # Darling needs nested namespace/mount access. The privileged container
+          # is restricted to this disposable hosted runner, with read-only token.
+          docker run --rm --privileged \
+            -v "$GITHUB_WORKSPACE:/workspace" -v "$FLUTTER_ROOT:/flutter" \
+            -e GH_TOKEN -e FLUTTER_ROOT=/flutter -w /workspace ubuntu:26.04 \
+            bash scripts/apple/probe-flutter-container.sh 2>&1 | tee experiment-results/flutter-container.log || {
+            scripts/ci-failure-tail.sh experiment-results/flutter-container.log
+            if test -f experiment-results/engine-load.log; then
+              scripts/ci-failure-tail.sh experiment-results/engine-load.log
+            fi
+            exit 1
+          }
+
+      - name: Upload Flutter boundary evidence (no screenshots)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-linux-flutter-engine-boundary
+          path: |
+            experiment-results/*.json
+            experiment-results/*.txt
+            experiment-results/*.log
+            experiment-results/*.sha256
+          if-no-files-found: error

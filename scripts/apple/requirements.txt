@@ -1,0 +1,3 @@
+# Only the open-source Darwin C headers bundled by Zig are used, not an Apple SDK.
+# Hash pins the Linux x86_64 wheel used by this experiment.
+ziglang==0.14.1 --hash=sha256:6eb9d4d759b292c83810dbee2e9e8e3fbfbf01d864e6e9811bae711fd74e1c2f

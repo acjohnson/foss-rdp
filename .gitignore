@@ -25,3 +25,7 @@ Thumbs.db
 
 # Local development tool environment
 .venv/
+
+# Apple/Linux proof-of-concept downloads and evidence
+.cache/
+/experiment-results/

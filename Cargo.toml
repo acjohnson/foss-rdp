@@ -21,7 +21,7 @@ authors = ["foss-rdp contributors"]
 foss-rdp-protocol = { path = "crates/protocol" }
 foss-rdp-core = { path = "crates/core" }
 foss-rdp-transport = { path = "crates/transport" }
-foss-rdp-client = { path = "crates/client" }
+foss-rdp-client = { path = "crates/client", default-features = false }
 
 # External dependencies
 serde = { version = "1", features = ["derive"] }

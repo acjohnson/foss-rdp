@@ -306,4 +306,17 @@ icon; native Wayland CLI app-ID matching remains follow-up work. These additions
 are available only in builds containing the icon changes, not older edge bundles.
 
 See [icon design and platform limits](assets/icons/README.md). Actual Flutter
-screenshots are still pending capture; the artwork above is not a UI screenshot.
+screenshots are on hold; the artwork above is not a UI screenshot.
+
+## Apple-on-Linux build experiment
+
+We are investigating a Linux-only replacement for scarce hosted Mac runners.
+Darling now runs the actual cross-built x86_64 Rust FFI dylib through ping,
+streaming, H.264 decoding, pixel validation, and reconnect checks in Linux CI.
+ARM64 macOS and iOS-device static-library object builds also pass. The official
+Flutter macOS engine now loads with isolated compatibility additions, including
+a real MPS bilinear compute resize checked against CPU reference pixels in 48
+shared/private-texture cases. **Flutter app launch, presentation, and input are
+not yet established**, nor are complete ARM64 apps or iOS packaging/runtime, so
+production Mac jobs remain. See [evidence, reproduction, and remaining gates](docs/apple-builds.md).
+Flutter screenshots are on hold while this experiment is prioritized.
