@@ -572,6 +572,39 @@ fn keysym_to_entry(map: &mut HashMap<u32, u8>, keysym: u32, keycode: u8) {
 }
 
 impl InputInjector for X11Input {
+    fn release_all(&mut self) -> Result<(), InputError> {
+        // Preserve physical codes: a layout change must not strand keys. Try
+        // every release even after an error; retain failures for Drop/retry.
+        let mut failure = None;
+        for code in self.held_keys.clone() {
+            match self.fake(3, code, 0, 0) {
+                Ok(()) => {
+                    self.held_keys.remove(&code);
+                }
+                Err(error) => {
+                    failure = Some(error);
+                }
+            }
+        }
+        for button in self.held_buttons.clone() {
+            match self.fake(5, button, 0, 0) {
+                Ok(()) => {
+                    self.held_buttons.remove(&button);
+                }
+                Err(error) => {
+                    failure = Some(error);
+                }
+            }
+        }
+        self.conn
+            .flush()
+            .map_err(|error| InputError::Failed(error.to_string()))?;
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     fn backend_name(&self) -> &'static str {
         "x11-xtest"
     }
@@ -640,15 +673,7 @@ impl InputInjector for X11Input {
 
 impl Drop for X11Input {
     fn drop(&mut self) {
-        // XTEST state must not outlive a lost control connection. Use the
-        // original physical keycodes, not a potentially changed keymap.
-        for code in &self.held_keys {
-            let _ = self.fake(3, *code, 0, 0);
-        }
-        for button in &self.held_buttons {
-            let _ = self.fake(5, *button, 0, 0);
-        }
-        let _ = self.conn.flush();
+        let _ = self.release_all();
     }
 }
 
@@ -684,6 +709,33 @@ mod tests {
             u16::from(observer.query_pointer(root).unwrap().reply().unwrap().mask) & 256,
             0
         );
+        // Retain the injector: releasing input must not destroy consent or
+        // prevent later input. This is the transport-loss resumption seam.
+        input.release_all().unwrap();
+        input.release_all().unwrap(); // idempotent
+        let keys = observer.query_keymap().unwrap().reply().unwrap().keys;
+        assert_eq!(keys[code as usize / 8] & (1 << (code % 8)), 0);
+        assert_eq!(
+            u16::from(observer.query_pointer(root).unwrap().reply().unwrap().mask) & 256,
+            0
+        );
+        // A subsequent generation can inject through the same object, and
+        // final teardown still releases input if no explicit reset occurred.
+        input
+            .inject(&InputEvent::Key {
+                keysym: 0x61,
+                pressed: true,
+                modifiers: 0,
+            })
+            .unwrap();
+        input
+            .inject(&InputEvent::PointerButton {
+                button: 1,
+                pressed: true,
+            })
+            .unwrap();
+        let keys = observer.query_keymap().unwrap().reply().unwrap().keys;
+        assert_ne!(keys[code as usize / 8] & (1 << (code % 8)), 0);
         drop(input);
         let keys = observer.query_keymap().unwrap().reply().unwrap().keys;
         assert_eq!(keys[code as usize / 8] & (1 << (code % 8)), 0);

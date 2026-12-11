@@ -43,6 +43,14 @@ pub trait InputInjector: Send {
 
     fn inject(&mut self, event: &InputEvent) -> Result<(), InputError>;
 
+    /// Release this injector's held keys/buttons without dropping its consent
+    /// resources. A retained session must not accept another transport until
+    /// this succeeds. Unsupported backends fail closed: dropping/re-authorizing
+    /// is safer than resuming with potentially held input.
+    fn release_all(&mut self) -> Result<(), InputError> {
+        Err(InputError::NotImplemented("non-destructive input release"))
+    }
+
     /// Observe backend lifecycle changes while no input events are arriving.
     /// A failure disables input for the current stream.
     fn poll(&mut self) -> Result<(), InputError> {
@@ -65,4 +73,30 @@ pub enum InputError {
     /// denied consent, a timeout, or a temporary D-Bus failure.
     #[error("RemoteDesktop portal unavailable: {0}")]
     RemoteDesktopUnavailable(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Unsupported;
+
+    impl InputInjector for Unsupported {
+        fn backend_name(&self) -> &'static str {
+            "unsupported"
+        }
+
+        fn inject(&mut self, _: &InputEvent) -> Result<(), InputError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn retention_requires_explicit_backend_release_support() {
+        let mut input: Box<dyn InputInjector> = Box::new(Unsupported);
+        assert!(matches!(
+            input.release_all(),
+            Err(InputError::NotImplemented(_))
+        ));
+    }
 }

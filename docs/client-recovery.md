@@ -113,3 +113,16 @@ not secure against interception. Any initial implementation remains explicitly
 trusted-network-only, and must not market resumption tokens as a replacement
 for encrypted transport and authenticated pairing. Do not “fix” repeated prompts
 by blanket auto-approval or by suppressing OS permission errors.
+
+### Implementation in progress: release before retention
+
+The first prerequisite is an explicit `InputInjector::release_all` seam. Its
+fallback fails closed, so a backend without non-destructive release support
+cannot be assumed safe to retain. XTEST implements it using original physical
+keycodes/buttons, attempts all releases, and keeps failed entries for teardown
+or retry. Its isolated Xvfb regression now checks reset without dropping the
+injector, idempotence, reinjection, and final Drop cleanup.
+
+This prerequisite does not yet change reconnect behavior. Portal/wlroots reset,
+bounded session ownership, negotiated resumption and real-blip prompt-count
+acceptance still need implementation and validation before this issue is fixed.
