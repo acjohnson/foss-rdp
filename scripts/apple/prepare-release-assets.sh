@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Production Dart entrypoint, optimized release kernel and assets; no probe code.
-set -euo pipefail
+set -Eeuxo pipefail
+trap 'echo "::error::Release assets failed at line $LINENO (exit $?)"; find "$output/dart-build" -maxdepth 3 -type f | head -60' ERR
 output="${1:?output directory}"
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"
