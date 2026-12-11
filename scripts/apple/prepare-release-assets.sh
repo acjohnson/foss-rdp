@@ -11,10 +11,14 @@ printf '%s\n' "$engine" > "$output/release-engine-revision.txt"
 (
   cd flutter
   flutter pub get --enforce-lockfile
+  flutter build bundle --release --target-platform=darwin --target=lib/main.dart \
+    --asset-dir="$output/dart-build"
   flutter assemble --output="$output/dart-build" -dBuildMode=release \
     -dTargetPlatform=darwin -dDarwinArchs=arm64 -dTargetFile=lib/main.dart \
-    kernel_snapshot_program release_flutter_bundle
+    kernel_snapshot_program
 )
+test -s "$output/dart-build/AssetManifest.bin"
+find "$output/dart-build" -type f | sort > "$output/release-assets-files.txt"
 mapfile -t kernels < <(find flutter/.dart_tool/flutter_build -type f -name app.dill)
 test "${#kernels[@]}" -eq 1 || { echo "Use a clean Flutter build directory; kernel selection must be unambiguous" >&2; exit 1; }
 kernel="${kernels[0]}"

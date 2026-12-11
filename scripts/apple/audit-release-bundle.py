@@ -163,7 +163,10 @@ def audit(app):
                         for key, digest in (('hash2', hashlib.sha256), ('hash', hashlib.sha1)):
                             if key in entry and digest(content).digest() != entry[key]:
                                 raise ValueError('sealed resource hash mismatch')
-            record = macho(data, special_files)
+            try:
+                record = macho(data, special_files)
+            except ValueError as error:
+                raise ValueError(f'{path.relative_to(app)}: {error}') from error
             for dependency in record['dependencies']:
                 if dependency.startswith(('/System/Library/', '/usr/lib/')) and '/darling/' not in dependency:
                     continue
