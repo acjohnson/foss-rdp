@@ -99,6 +99,16 @@ def run(server_binary, output, duration, connections, stability=False, soak_seco
             }
             (output / "baseline.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             print(json.dumps(report, indent=2))
+            if stability_result is not None:
+                summary = {
+                    "profile": output.name,
+                    "resources_before": stability_result["baseline"],
+                    "resources_after": stability_result["final"],
+                    "workers": stability_result["workers"],
+                    "churn_connections": stability_result["churn_connections"],
+                    "soak_video_frames": stability_result["soak"]["video_frames"],
+                }
+                print("::notice::M4 stability accepted " + json.dumps(summary, separators=(",", ":")))
         finally:
             stop_animation.set()
             if animator is not None:
