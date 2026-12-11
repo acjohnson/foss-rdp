@@ -44,10 +44,11 @@ jobs:
           mkdir -p keyboard-results
           chmod 777 keyboard-results
           set -o pipefail
+          for source in x11 wayland; do
           timeout -k 10s 180s docker run --rm --init --shm-size=256m \
-            -v "$PWD:/work" foss-rdp-keyboard 2>&1 | tee /tmp/keyboard.log || {
+            -e KEYBOARD_SOURCE="$source" -v "$PWD:/work" foss-rdp-keyboard 2>&1 | tee /tmp/keyboard.log || {
             scripts/ci-failure-tail.sh /tmp/keyboard.log
-            for log in keyboard-results/*.log; do
+            for log in keyboard-results/*/*.log; do
               echo "::group::$log"
               tail -60 "$log"
               echo '::endgroup::'
@@ -56,6 +57,7 @@ jobs:
             done
             exit 1
           }
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

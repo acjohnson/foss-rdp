@@ -10,13 +10,16 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import socket
 import subprocess as S
 import tempfile
 import time
 
-OUT = Path('keyboard-results')
-OUT.mkdir(exist_ok=True)
+SOURCE = os.environ.get('KEYBOARD_SOURCE', 'x11')
+assert SOURCE in ('x11', 'wayland')
+OUT = Path('keyboard-results') / ('rust-' + SOURCE)
+OUT.mkdir(parents=True, exist_ok=True)
 children = []
 files = []
 
@@ -82,7 +85,7 @@ def main():
     # Fail rather than silently calling a compositor-only run "Budgie".
     wait(lambda: S.run(['pgrep', '-x', 'budgie-panel'], capture_output=True).returncode == 0, 'full Budgie panel')
     wait(lambda: S.run(['pgrep', '-f', '/budgie-session-binary|^budgie-session'], capture_output=True).returncode == 0, 'Budgie session manager')
-    checked(['wtype', '-k', 'space'])  # establish the headless seat's US keymap
+    native_driver('seat-keymap', dict(os.environ))  # keep headless seat keyboard alive
     launch('receiver', ['stdbuf', '-oL', '-eL', 'wev'])
     wait(lambda: 'configure' in text('receiver'), 'Wayland receiver window')
     launch('xvfb', ['Xvfb', ':91', '-screen', '0', '1280x720x24', '-noreset', '-nolisten', 'tcp'])
@@ -93,15 +96,39 @@ def main():
         sock.bind(('127.0.0.1', 0))
         port = str(sock.getsockname()[1])
     launch('server', ['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', port,
-                      '--capture-backend', 'wayland', '--input-backend', 'wayland', '--no-audio'])
+                      '--capture-backend', 'wayland', '--no-audio'])
     wait(lambda: 'listening on' in text('server'), 'production server listen')
+    source_driver = None
+    if SOURCE == 'wayland':
+        source_config = config / 'source-labwc'
+        source_config.mkdir()
+        (source_config / 'rc.xml').write_text('<labwc_config><keyboard><keybind key="W-F24"><action name="None"/></keybind></keyboard></labwc_config>')
+        before = set(Path(runtime).glob('wayland-*'))
+        launch('source-compositor', ['labwc', '-C', str(source_config)])
+        source_socket = wait(lambda: next((p for p in Path(runtime).glob('wayland-*') if p.is_socket() and p not in before), None), 'source Wayland socket')
+        viewer_env = dict(os.environ, WAYLAND_DISPLAY=source_socket.name)
+        viewer_env.pop('DISPLAY', None)
+        source_driver = native_driver('source-keyboard', viewer_env)
     launch('viewer', ['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', port], viewer_env)
     wait(lambda: 'input backend ready' in text('server'), 'production Wayland input ready', 45)
-    checked(['xdotool', 'search', '--sync', '--name', 'foss-rdp', 'windowfocus'], env=viewer_env)
-    exercise(viewer_env)
+    if SOURCE == 'x11':
+        checked(['xdotool', 'search', '--sync', '--name', 'foss-rdp', 'windowfocus'], env=viewer_env)
+    checked(['wlrctl', 'toplevel', 'focus', 'app_id:wev'])
+    time.sleep(.2)
+    exercise(viewer_env, source_driver)
 
 
-def exercise(env):
+def native_driver(name, env):
+    log = (OUT / (name + '.log')).open('w')
+    files.append(log)
+    child = S.Popen(['/opt/keyboard/driver'], stdin=S.PIPE, stdout=S.PIPE, stderr=log, text=True, env=env)
+    children.append(child)
+    assert select.select([child.stdout], [], [], 10)[0], name + ' did not initialize'
+    assert child.stdout.readline().strip() == 'READY', name + ' failed'
+    return child
+
+
+def exercise(env, source_driver):
     # Independent XKB resolution gives expected physical remote keycodes.
     xkb = C.CDLL('libxkbcommon.so.0')
     xkb.xkb_context_new.restype = C.c_void_p
@@ -118,17 +145,24 @@ def exercise(env):
             count = xkb.xkb_keymap_key_get_syms_by_level(keymap, code, 0, level, C.byref(syms))
             for i in range(count):
                 codes.setdefault(syms[i], code)
-    x11 = C.CDLL('libX11.so.6')
-    xtst = C.CDLL('libXtst.so.6')
-    x11.XOpenDisplay.argtypes = [C.c_char_p]
-    x11.XOpenDisplay.restype = C.c_void_p
-    x11.XSync.argtypes = [C.c_void_p, C.c_int]
-    xtst.XTestFakeKeyEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
-    display = x11.XOpenDisplay(env['DISPLAY'].encode())
-    assert display
+    if source_driver is None:
+        x11 = C.CDLL('libX11.so.6')
+        xtst = C.CDLL('libXtst.so.6')
+        x11.XOpenDisplay.argtypes = [C.c_char_p]
+        x11.XOpenDisplay.restype = C.c_void_p
+        x11.XSync.argtypes = [C.c_void_p, C.c_int]
+        xtst.XTestFakeKeyEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
+        display = x11.XOpenDisplay(env['DISPLAY'].encode())
+        assert display
     def edge(code, down):
-        assert xtst.XTestFakeKeyEvent(display, code, down, 0)
-        x11.XSync(display, 0)
+        if source_driver is None:
+            assert xtst.XTestFakeKeyEvent(display, code, down, 0)
+            x11.XSync(display, 0)
+        else:
+            source_driver.stdin.write(f'{code} {down}\n')
+            source_driver.stdin.flush()
+            assert select.select([source_driver.stdout], [], [], 3)[0], 'native driver stalled'
+            assert source_driver.stdout.readline().strip() == 'OK'
     def observed():
         return [(int(code), int(down)) for code, down in re.findall(r'key: (\d+); state: ([01])', text('receiver'))]
     rows = re.findall(r'Key::(\w+) => (0x[0-9a-f]+)', Path('crates/client/src/input_map.rs').read_text())

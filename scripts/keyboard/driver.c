@@ -1,0 +1,61 @@
+// Native Wayland keyboard fixture/driver, isolated test sessions only.
+// stdin lines: XKB-keycode pressed (0/1). stdout: READY, then OK per edge.
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
+#include "virtual-keyboard-client.h"
+
+static struct wl_seat *seat;
+static struct zwp_virtual_keyboard_manager_v1 *manager;
+static void global(void *data, struct wl_registry *registry, uint32_t name,
+                   const char *interface, uint32_t version) {
+    (void)data; (void)version;
+    if (!strcmp(interface, "wl_seat"))
+        seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
+    if (!strcmp(interface, "zwp_virtual_keyboard_manager_v1"))
+        manager = wl_registry_bind(registry, name,
+            &zwp_virtual_keyboard_manager_v1_interface, 1);
+}
+static void removed(void *data, struct wl_registry *registry, uint32_t name) {
+    (void)data; (void)registry; (void)name;
+}
+int main(void) {
+    setbuf(stdout, NULL);
+    struct wl_display *display = wl_display_connect(NULL);
+    if (!display) return 1;
+    struct wl_registry *registry = wl_display_get_registry(display);
+    const struct wl_registry_listener listener = {global, removed};
+    wl_registry_add_listener(registry, &listener, NULL);
+    if (wl_display_roundtrip(display) < 0 || !seat || !manager) return 2;
+    struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, NULL, 0);
+    if (!keymap) return 3;
+    char *map = xkb_keymap_get_as_string(keymap, XKB_KEYMAP_FORMAT_TEXT_V1);
+    size_t size = strlen(map) + 1;
+    int fd = memfd_create("keyboard-test-map", MFD_CLOEXEC);
+    if (fd < 0 || write(fd, map, size) != (ssize_t)size) return 4;
+    struct zwp_virtual_keyboard_v1 *keyboard =
+        zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(manager, seat);
+    zwp_virtual_keyboard_v1_keymap(keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, size);
+    if (wl_display_roundtrip(display) < 0) return 5;
+    close(fd); free(map);
+    puts("READY");
+    unsigned code, pressed;
+    while (scanf("%u %u", &code, &pressed) == 2) {
+        if (code < 8 || pressed > 1) return 6;
+        zwp_virtual_keyboard_v1_key(keyboard, 0, code - 8, pressed);
+        if (wl_display_roundtrip(display) < 0) return 7;
+        puts("OK");
+    }
+    zwp_virtual_keyboard_v1_destroy(keyboard);
+    wl_display_roundtrip(display);
+    wl_display_disconnect(display);
+    xkb_keymap_unref(keymap);
+    xkb_context_unref(context);
+    return 0;
+}
