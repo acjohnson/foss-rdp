@@ -20,3 +20,7 @@ bash scripts/apple/probe-flutter-engine.sh "$output"
 # Explicit evidence in the GitHub check, also available when artifact redirects
 # cannot be downloaded from a restricted development sandbox.
 printf '::notice::Real MPS bilinear compute readback passed 48 shared/private texture cases and 5 rejection tests; official Flutter engine dlopen passed. No app launch/render claim.\n'
+
+if [ "${FOSS_FLUTTER_APP_PROBE:-0}" = 1 ]; then
+  bash scripts/apple/probe-flutter-app.sh "$output"
+fi

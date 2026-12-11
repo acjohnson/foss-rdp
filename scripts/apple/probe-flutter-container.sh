@@ -19,5 +19,6 @@ useradd --create-home --uid 1001 darling-runner
 chown -R darling-runner:darling-runner experiment-results
 runuser -u darling-runner -- git config --global --add safe.directory "$FLUTTER_ROOT"
 runuser -u darling-runner -- env "FLUTTER_ROOT=$FLUTTER_ROOT" "LLVM_BIN=$LLVM_BIN" \
+  "FOSS_FLUTTER_APP_PROBE=${FOSS_FLUTTER_APP_PROBE:-0}" \
   "PATH=$FLUTTER_ROOT/bin:$PATH" dbus-run-session -- xvfb-run -a \
   bash scripts/apple/probe-flutter-guest.sh "$PWD/experiment-results"

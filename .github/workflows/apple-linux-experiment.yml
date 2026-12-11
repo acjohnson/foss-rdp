@@ -228,3 +228,60 @@ jobs:
             experiment-results/*.log
             experiment-results/*.sha256
           if-no-files-found: error
+
+  flutter-app:
+    name: Actual macOS Flutter app startup (experimental, not presentation validation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build real project Dart kernel and assets on Linux
+        run: |
+          mkdir -p experiment-results
+          set -o pipefail
+          bash scripts/apple/build-flutter-assets.sh "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/app-assets-build.log || {
+            scripts/ci-failure-tail.sh experiment-results/app-assets-build.log
+            exit 1
+          }
+      - name: Test newer upstream Darling in a compatible disposable Linux container
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p experiment-results
+          set -o pipefail
+          docker pull ubuntu:26.04
+          docker image inspect ubuntu:26.04 --format '{{json .RepoDigests}}' > experiment-results/container-image.txt
+          # Darling needs nested namespace/mount access. The privileged container
+          # is restricted to this disposable hosted runner, with read-only token.
+          docker run --rm --privileged \
+            -v "$GITHUB_WORKSPACE:/workspace" -v "$FLUTTER_ROOT:/flutter" \
+            -e GH_TOKEN -e FLUTTER_ROOT=/flutter -e FOSS_FLUTTER_APP_PROBE=1 -w /workspace ubuntu:26.04 \
+            bash scripts/apple/probe-flutter-container.sh 2>&1 | tee experiment-results/flutter-container.log || {
+            scripts/ci-failure-tail.sh experiment-results/flutter-container.log
+            if test -f experiment-results/engine-load.log; then
+              scripts/ci-failure-tail.sh experiment-results/engine-load.log
+            fi
+            if test -f experiment-results/app-runtime.log; then
+              scripts/ci-failure-tail.sh experiment-results/app-runtime.log
+            fi
+            exit 1
+          }
+
+      - name: Upload Flutter boundary evidence (no screenshots)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-linux-flutter-app-startup
+          path: |
+            experiment-results/*.json
+            experiment-results/*.txt
+            experiment-results/*.log
+            experiment-results/*.sha256
+          if-no-files-found: error
