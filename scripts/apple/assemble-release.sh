@@ -5,6 +5,8 @@ output="${1:?output directory}"
 output="$(cd "$output" && pwd)"
 llvm_bin="${LLVM_BIN:?}"
 sysroot=/usr/libexec/darling
+commit="$(git -c safe.directory="$PWD" rev-parse HEAD)"
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]]
 app="$output/foss_rdp_client.app"
 frameworks="$app/Contents/Frameworks"
 mkdir -p "$frameworks" "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -38,14 +40,18 @@ cp assets/icons/foss-rdp-client.icns "$app/Contents/Resources/AppIcon.icns"
 python3 - "$app" <<'PY'
 from pathlib import Path
 import plistlib
+import re
 import sys
 app = Path(sys.argv[1])
+version = re.search(r'^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$', Path('flutter/pubspec.yaml').read_text(), re.M)
+if not version:
+    raise SystemExit('Invalid Flutter app version')
 plist = {
     'CFBundleExecutable': 'foss_rdp_client',
     'CFBundleIdentifier': 'io.github.acjohnson.foss_rdp_client',
     'CFBundleName': 'foss-rdp', 'CFBundleDisplayName': 'foss-rdp',
-    'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1',
-    'CFBundleShortVersionString': '0.0.1', 'CFBundleIconFile': 'AppIcon',
+    'CFBundlePackageType': 'APPL', 'CFBundleVersion': version[2],
+    'CFBundleShortVersionString': version[1], 'CFBundleIconFile': 'AppIcon',
     'LSMinimumSystemVersion': '13.0', 'NSHighResolutionCapable': True,
     'NSPrincipalClass': 'NSApplication',
     'NSLocalNetworkUsageDescription': 'Connect to foss-rdp servers on your local network.',
@@ -64,12 +70,23 @@ PY
   -install_name @rpath/libfoss_rdp_ffi.dylib -compatibility_version 1.0 -current_version 1.0 \
   -o "$frameworks/libfoss_rdp_ffi.dylib" -force_load "$output/libfoss_rdp_ffi.a" \
   -lSystem -lc++ -liconv -lresolv -framework Security
+"$llvm_bin/llvm-nm" --defined-only --extern-only "$frameworks/libfoss_rdp_ffi.dylib" > "$output/release-ffi-exports.txt"
+python3 - "$output/release-ffi-exports.txt" <<'PYEXPORT'
+from pathlib import Path
+import re
+import sys
+exports = {line.split()[-1] for line in Path(sys.argv[1]).read_text().splitlines() if line.split()}
+expected = {'_' + name for name in re.findall(r'\b(frdp_\w+)\s*\(', Path('crates/ffi/include/foss_rdp.h').read_text())}
+missing = expected - exports
+if missing:
+    raise SystemExit('Missing public FFI exports: ' + ', '.join(sorted(missing)))
+PYEXPORT
 cp LICENSE "$app/Contents/Resources/LICENSE"
 
 cat > "$app/Contents/Resources/BUILD-VALIDATION.md" <<EOF
 # Linux-built macOS ARM64 release
 
-Source commit: $(git rev-parse HEAD)
+Source commit: $commit
 Flutter engine: $(cat "$output/release-engine-revision.txt")
 
 Production lib/main.dart; release AOT (not JIT/debug); actual Rust/OpenH264 FFI.

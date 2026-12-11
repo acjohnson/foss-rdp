@@ -7,9 +7,7 @@ tool_archive=apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
 base=https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0
 mkdir -p "$output/signing-tool"
 curl --fail --location --retry 2 --max-time 120 "$base/$tool_archive" -o "$output/signing-tool/$tool_archive"
-curl --fail --location --retry 2 --max-time 120 "$base/$tool_archive.sha256" -o "$output/signing-tool/upstream.sha256"
-expected="$(awk 'NR==1 {print $1}' "$output/signing-tool/upstream.sha256")"
-[[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+expected=dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
 printf '%s  %s\n' "$expected" "$output/signing-tool/$tool_archive" | sha256sum --check
 sha256sum "$output/signing-tool/$tool_archive" > "$output/release-signing-tool.sha256"
 printf '::notice::Pinned-version rcodesign 0.29.0 archive SHA256 %s\n' "$expected"
