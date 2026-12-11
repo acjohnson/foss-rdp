@@ -289,6 +289,12 @@ fn enqueue_stream(
     mut message: ServerMessage,
     stop: &AtomicBool,
 ) -> Result<(), ()> {
+    // 8 queued video messages, each at most 2 MiB encoded. JSON expansion
+    // and one in-flight writer buffer are additional bounded transport work.
+    if matches!(&message, ServerMessage::VideoFrame { data, .. } if data.len() > 2 * 1024 * 1024) {
+        warn!("encoded frame exceeds 2 MiB admission limit; ending stream");
+        return Err(());
+    }
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
@@ -617,6 +623,32 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
         stop.store(true, Ordering::Release);
         assert!(tokio::time::timeout(Duration::from_secs(1), worker)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn oversized_video_is_not_queued() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let message = ServerMessage::VideoFrame {
+            pts_us: 0,
+            key_frame: true,
+            data: vec![0; 2 * 1024 * 1024 + 1],
+        };
+        assert!(enqueue_stream(&tx, message, &AtomicBool::new(false)).is_err());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn full_stream_queue_expires_without_cancel() {
+        let (tx, _rx) = mpsc::channel(1);
+        tx.send(ServerMessage::Pong { seq: 1 }).await.unwrap();
+        let worker = tokio::task::spawn_blocking(move || {
+            enqueue_stream(&tx, ServerMessage::Pong { seq: 2 }, &AtomicBool::new(false))
+        });
+        assert!(tokio::time::timeout(Duration::from_secs(7), worker)
             .await
             .unwrap()
             .unwrap()

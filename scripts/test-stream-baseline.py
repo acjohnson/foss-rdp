@@ -20,7 +20,7 @@ resilience = importlib.util.module_from_spec(fault_spec)
 fault_spec.loader.exec_module(resilience)
 
 
-def run(server_binary, output, duration, connections, stability=False):
+def run(server_binary, output, duration, connections, stability=False, soak_seconds=30, churn=12):
     output.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment["NO_COLOR"] = "1"
@@ -82,7 +82,7 @@ def run(server_binary, output, duration, connections, stability=False):
                 suite_spec = importlib.util.spec_from_file_location("suite", Path(__file__).with_name("stability-suite.py"))
                 suite = importlib.util.module_from_spec(suite_spec)
                 suite_spec.loader.exec_module(suite)
-                stability_result = suite.run(benchmark, port, server.pid, output / "server.log")
+                stability_result = suite.run(benchmark, port, server.pid, output / "server.log", soak_seconds, churn)
             report = {
                 "schema_version": 1,
                 "environment": "GitHub Linux runner / Xvfb / loopback / receiver without decoding",
@@ -128,5 +128,7 @@ if __name__ == "__main__":
     parser.add_argument("--duration", type=benchmark.positive_float, default=5)
     parser.add_argument("--connections", type=benchmark.positive_int, default=3)
     parser.add_argument("--stability", action="store_true", help="Linux resource/reclamation, churn and 30s soak gates")
+    parser.add_argument("--soak-seconds", type=benchmark.positive_float, default=30)
+    parser.add_argument("--churn", type=benchmark.positive_int, default=12)
     args = parser.parse_args()
-    run(args.server, args.output, args.duration, args.connections, args.stability)
+    run(args.server, args.output, args.duration, args.connections, args.stability, args.soak_seconds, args.churn)

@@ -1,0 +1,37 @@
+name: M4 scheduled stability soak
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: stability-soak-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install isolated X11 and impairment dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb x11-xserver-utils iproute2 python3-tk libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev
+      - name: Build production release server
+        run: python3 scripts/cargo-diagnostics.py cargo build --release -p foss-rdp-server --message-format=json
+      - name: Ten-minute clean and ten-minute impaired soaks with reconnect churn
+        timeout-minutes: 28
+        env:
+          SOAK_SECONDS: '600'
+          CHURN_CONNECTIONS: '50'
+        run: bash scripts/test-network-stability.sh
+      - name: Preserve reports and server lifecycle logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stability-soak
+          path: baseline-results/
+          if-no-files-found: error
