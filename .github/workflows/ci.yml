@@ -87,7 +87,7 @@ jobs:
       - name: M4 stream baseline (X11 capture, encode, TCP, reconnect)
         if: runner.os == 'Linux'
         timeout-minutes: 3
-        run: xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/test-stream-baseline.py
+        run: xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/test-stream-baseline.py --verify-damage
 
       - name: M4 extended stability (clean and netem impaired TCP)
         if: runner.os == 'Linux'

@@ -20,7 +20,7 @@ resilience = importlib.util.module_from_spec(fault_spec)
 fault_spec.loader.exec_module(resilience)
 
 
-def run(server_binary, output, duration, connections, stability=False, soak_seconds=30, churn=12):
+def run(server_binary, output, duration, connections, stability=False, soak_seconds=30, churn=12, verify_damage=False):
     output.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment["NO_COLOR"] = "1"
@@ -76,6 +76,21 @@ def run(server_binary, output, duration, connections, stability=False, soak_seco
             for result in results + [changing]:
                 if result["video_frames"] < 2 or result["ping_samples"] < 1:
                     raise RuntimeError("baseline did not receive video and ping replies")
+            pipeline_spec = importlib.util.spec_from_file_location("pipeline_report", Path(__file__).with_name("pipeline-report.py"))
+            pipeline = importlib.util.module_from_spec(pipeline_spec)
+            pipeline_spec.loader.exec_module(pipeline)
+            stages = pipeline.wait_for_summaries(output / "server.log", connections + 1)
+            if verify_damage:
+                pipeline.verify_damage(stages[:connections], stages[connections])
+                print("::notice::M4 damage accepted " + json.dumps({
+                    "static_attempts": stages[0]["capture_attempts"],
+                    "static_native_skips": stages[0]["native_damage_skipped"],
+                    "static_pixel_skips": stages[0]["unchanged_skipped"],
+                    "static_encodes": stages[0]["encoded_frames"],
+                    "changing_encodes": stages[connections]["encoded_frames"],
+                    "static_encode_p95_upper_us": stages[0]["encode"]["p95_upper_us"],
+                    "changing_encode_p95_upper_us": stages[connections]["encode"]["p95_upper_us"],
+                }, separators=(",", ":")))
             fault_results = resilience.exercise(benchmark, port)
             stability_result = None
             if stability:
@@ -90,6 +105,8 @@ def run(server_binary, output, duration, connections, stability=False, soak_seco
                 "changing_desktop": changing,
                 "transport_fault_probes": fault_results,
                 "extended_stability": stability_result,
+                "pipeline_stages": {"static": stages[:connections], "changing": stages[connections]},
+                "writer_summaries_unpaired": pipeline.summaries((output / "server.log").read_text(), "M4_WRITER_JSON"),
                 "notes": [
                     "Consecutive connections exercise graceful stream stop and fresh connection startup.",
                     "No hardware-independent FPS or RTT gate: shared runners are noisy.",
@@ -140,5 +157,8 @@ if __name__ == "__main__":
     parser.add_argument("--stability", action="store_true", help="Linux resource/reclamation, churn and 30s soak gates")
     parser.add_argument("--soak-seconds", type=benchmark.positive_float, default=30)
     parser.add_argument("--churn", type=benchmark.positive_int, default=12)
+    parser.add_argument("--verify-damage", action="store_true", help="gate static suppression, keyframe refresh and changing updates")
     args = parser.parse_args()
-    run(args.server, args.output, args.duration, args.connections, args.stability, args.soak_seconds, args.churn)
+    if args.verify_damage and args.stability:
+        parser.error("--verify-damage requires the normal static/changing workload, not --stability")
+    run(args.server, args.output, args.duration, args.connections, args.stability, args.soak_seconds, args.churn, args.verify_damage)
