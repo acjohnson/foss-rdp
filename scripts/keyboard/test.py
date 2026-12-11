@@ -131,6 +131,22 @@ def native_driver(name, env):
 
 
 def exercise(env, source_driver):
+    # wev requests another wl_keyboard on each seat capability update.
+    # Creating the server's virtual pointer can therefore give this observer
+    # multiple keyboard resources. Assert one concrete resource's full stream;
+    # never deduplicate events (which would hide actual transport duplicates).
+    resource = re.search(r'\[\s*(\d+):\s*wl_keyboard\] keymap:', text('receiver'))
+    assert resource, 'receiver did not advertise its keyboard resource'
+    resource_prefix = re.compile(r'\[\s*' + resource.group(1) + r':\s*wl_keyboard\]')
+    def receiver_log():
+        active = False
+        lines = []
+        for line in text('receiver').splitlines(keepends=True):
+            if line.startswith('['):
+                active = bool(resource_prefix.match(line))
+            if active:
+                lines.append(line)
+        return ''.join(lines)
     # Independent XKB resolution gives expected physical remote keycodes.
     xkb = C.CDLL('libxkbcommon.so.0')
     xkb.xkb_context_new.restype = C.c_void_p
@@ -166,7 +182,7 @@ def exercise(env, source_driver):
             assert select.select([source_driver.stdout], [], [], 3)[0], 'native driver stalled'
             assert source_driver.stdout.readline().strip() == 'OK'
     def observed():
-        return [(int(code), int(down)) for code, down in re.findall(r'key: (\d+); state: ([01])[^\n]*\n[^\n]*sym:', text('receiver'))]
+        return [(int(code), int(down)) for code, down in re.findall(r'key: (\d+); state: ([01])[^\n]*\n[^\n]*sym:', receiver_log())]
     rows = re.findall(r'Key::(\w+) => (0x[0-9a-f]+)', Path('crates/client/src/input_map.rs').read_text())
     assert len(rows) == 106, f'update full keyboard contract: {len(rows)} mapped keys'
     results = []
@@ -175,7 +191,7 @@ def exercise(env, source_driver):
         (OUT / 'results.json').write_text(json.dumps({'source': SOURCE, 'passed': results, 'failures': failures}, indent=2))
     def case(name, sequence, modifier_mask=None, expected_sym=None):
         start = len(observed())
-        log_start = len(text('receiver'))
+        log_start = len(receiver_log())
         for code, down in sequence:
             edge(code, down)
         expected = sequence
@@ -184,26 +200,26 @@ def exercise(env, source_driver):
             actual = observed()[start:]
             assert actual == expected, f'expected {expected}, observed {actual}'
             if expected_sym is not None:
-                symbols = [int(sym) for sym in re.findall(r'sym:\s+\S+\s+\((\d+)\)', text('receiver')[log_start:])]
+                symbols = [int(sym) for sym in re.findall(r'sym:\s+\S+\s+\((\d+)\)', receiver_log()[log_start:])]
                 assert symbols == [expected_sym] * len(sequence), f'logical keysyms: {symbols}, expected {expected_sym}'
             if modifier_mask is not None:
                 # Decode receiver-side effective modifier state, not merely
                 # modifier keycodes: the wire mask itself can be wrong.
                 mask = 0
                 a_masks = []
-                for match in re.finditer(r'depressed: ([0-9A-Fa-f]+)|key: (\d+); state: ([01])', text('receiver')[log_start:]):
+                for match in re.finditer(r'depressed: ([0-9A-Fa-f]+)|key: (\d+); state: ([01])', receiver_log()[log_start:]):
                     depressed, key, down = match.groups()
                     if depressed is not None:
                         mask = int(depressed, 16)
                     elif int(key) == codes[0x61]:
                         a_masks.append(mask)
                 assert a_masks == [modifier_mask, modifier_mask], f'A modifier masks: {a_masks}, expected {modifier_mask}'
-                wait(lambda: re.findall(r'depressed: ([0-9A-Fa-f]+)', text('receiver')[log_start:])[-1:] == ['00000000'], name + ' modifier release', 1)
+                wait(lambda: re.findall(r'depressed: ([0-9A-Fa-f]+)', receiver_log()[log_start:])[-1:] == ['00000000'], name + ' modifier release', 1)
             results.append({'key': name, 'result': 'pass', 'events': actual})
         except AssertionError as error:
             failures.append({'key': name, 'error': str(error), 'expected': expected, 'observed': observed()[start:]})
             if len(failures) == 1:
-                print('::error::First failing receiver transcript ' + json.dumps(text('receiver')[log_start:log_start + 2800]), flush=True)
+                print('::error::First failing receiver transcript ' + json.dumps(receiver_log()[log_start:log_start + 2800]), flush=True)
         save()
         time.sleep(.03)
     for name, sym in rows:
