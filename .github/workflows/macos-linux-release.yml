@@ -1,17 +1,14 @@
 name: macOS release packaging on Linux
 
 on:
+  workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - '.github/workflows/macos-linux-release.yml'
-      - 'scripts/apple/**'
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-linux-release-${{ github.ref }}
+  group: macos-linux-release-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -68,7 +65,7 @@ jobs:
             python3 -c 'from pathlib import Path; text=Path("experiment-results/release-container.log").read_text(errors="replace")[-1800:]; print("::error::Release final diagnostics: " + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
             exit 1
           }
-      - name: Upload build evidence (not a release archive yet)
+      - name: Upload static validation evidence (runtime unvalidated)
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -79,9 +76,9 @@ jobs:
             experiment-results/*.log
             experiment-results/*.sha256
           if-no-files-found: error
-      - name: Upload actual release archive (publication not wired yet)
+      - name: Upload macOS release archive
         uses: actions/upload-artifact@v4
         with:
-          name: linux-built-foss-rdp-flutter-macos-arm64
+          name: foss-rdp-flutter-macos-arm64
           path: experiment-results/foss-rdp-flutter-macos-arm64.zip
           if-no-files-found: error

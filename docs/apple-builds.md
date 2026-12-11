@@ -548,10 +548,11 @@ no old assets are relabeled as new builds, and no Apple release gates are remove
 Screenshots remain on hold.
 
 
-### Production release packaging follow-up (PR #13, in progress)
+### Production release packaging follow-up (PR #13)
 
 Shader support is deferred, not a prerequisite for the Linux compilation and
-packaging deliverable. Production publication has **not** been migrated yet.
+packaging deliverable. The production Flutter macOS asset now uses the reusable
+Linux packaging job; its name and the synchronized eight-asset release stay unchanged.
 Run [48697133574](https://github.com/acjohnson/foss-rdp/actions/runs/48697133574)
 proved the official macOS `gen_snapshot_arm64`, hosted as x86_64 under Darling,
 produces a real ARM64 release AOT Mach-O from production `lib/main.dart`.
@@ -576,6 +577,28 @@ of a validation limitation, not proof of compatibility with macOS 13.
 
 **Unvalidated:** ARM64 execution on macOS, visible presentation/rendering, complete
 host input, Gatekeeper/notarization, iOS app packaging, and physical devices.
-The existing synchronized eight-asset production workflow and Mac jobs remain
-unchanged until archive and publication gates are completed. Screenshots remain
+The existing synchronized eight-asset release names remain unchanged. Mac jobs
+remain for native CLI/tests and iOS, as detailed below. Screenshots remain
 on hold; no runtime or production-readiness claim follows from these build gates.
+
+
+#### Signed archive acceptance
+
+Run [48699569725](https://github.com/acjohnson/foss-rdp/actions/runs/48699569725)
+at `4e4f875` passed genuine ARM64 production release AOT, launcher/Rust linking,
+public FFI exports, recursive ad-hoc signing, independent code-page/metadata/
+resource checks, dependency/rpath/architecture checks, and ZIP extraction plus
+repeat audit. The official engine's `/usr/local/lib/.` developer search path is
+removed before signing. The app includes `BUILD-VALIDATION.md` with source and
+engine provenance and explicit unvalidated runtime/trust boundaries.
+
+CI now calls this workflow and waits for it before publishing the same
+`foss-rdp-flutter-macos-arm64.zip`, alongside the seven other existing assets.
+The old Mac-hosted Flutter app build/smoke-test steps are removed; **that native
+load smoke test is not claimed as preserved by static audits**. The first main
+publication after merge is still needed to establish actual upload integration.
+Mac runners are **not completely eliminated**: native macOS CLI/workspace tests
+and iOS packaging remain on the existing runner to avoid dropping assets or
+claiming unsupported iOS cross-packaging. Those are separate remaining migration
+work, not shader prerequisites. Runtime/presentation, complete input,
+Gatekeeper/notarization, and ARM64 physical-machine validation remain deferred.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable hosted runner only. No GUI compatibility additions are installed.
+# Disposable hosted runner only. Coherent GUI dependencies, no shader overlays.
 set -Eeuo pipefail
 trap 'echo "::error::Release container failed at line $LINENO (exit $?)"' ERR
 export DEBIAN_FRONTEND=noninteractive

@@ -320,7 +320,9 @@ shared/private-texture cases. Linux also builds the actual debug Dart assets and
 a macOS app shell that starts Dart under Darling. **Correct UI rendering and
 presentation are hard blocked by independently reproduced shader compiler/translator
 gaps**. Synthetic native pointer/key delivery now passes with an isolated AppKit
-backing-coordinate correction; complete host input is still unproven. Linux-hosted production ARM64 release AOT generation and native launcher/FFI linking
-now pass, but final bundle/archive validation and publication integration remain
-in progress. ARM64 runtime and iOS packaging/runtime are unproven; production Mac jobs remain. See [evidence, reproduction, and remaining gates](docs/apple-builds.md).
+backing-coordinate correction; complete host input is still unproven. Linux-hosted production ARM64 release AOT, launcher/FFI linking, ad-hoc signing,
+and bundle/ZIP static audits now pass. CI uses that archive for the existing macOS
+Flutter release asset, with partial validation explicitly included in the app.
+ARM64 runtime and iOS packaging/runtime are unproven; Mac runners remain for iOS
+and native CLI/test coverage, not the Flutter macOS archive. See [evidence, reproduction, and remaining gates](docs/apple-builds.md).
 Flutter screenshots are on hold while this experiment is prioritized.
