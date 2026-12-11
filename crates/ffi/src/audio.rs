@@ -1,4 +1,4 @@
-//! Session-local playback, off until explicit client opt-in. Errors are audio-only.
+//! Session-local playback, enabled by default when negotiated. Errors are audio-only.
 use foss_rdp_protocol::{
     audio::{AudioPacket, AUDIO_FORMAT},
     ClientMessage,
