@@ -34,7 +34,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev
-          cargo build --release -p foss-rdp-client -p foss-rdp-server
+          set -o pipefail
+          cargo build --release -p foss-rdp-client -p foss-rdp-server 2>&1 | tee /tmp/keyboard-build.log || {
+            scripts/ci-failure-tail.sh /tmp/keyboard-build.log
+            exit 1
+          }
       - name: Full keyboard through actual viewer and Wayland server
         run: |
           mkdir -p keyboard-results
@@ -43,7 +47,13 @@ jobs:
           timeout -k 10s 180s docker run --rm --init --shm-size=256m \
             -v "$PWD:/work" foss-rdp-keyboard 2>&1 | tee /tmp/keyboard.log || {
             scripts/ci-failure-tail.sh /tmp/keyboard.log
-            for log in keyboard-results/*.log; do scripts/ci-failure-tail.sh "$log"; done
+            for log in keyboard-results/*.log; do
+              echo "::group::$log"
+              tail -60 "$log"
+              echo '::endgroup::'
+              tail -c 3500 "$log" > /tmp/key-tail.log
+              scripts/ci-failure-tail.sh /tmp/key-tail.log
+            done
             exit 1
           }
       - uses: actions/upload-artifact@v4

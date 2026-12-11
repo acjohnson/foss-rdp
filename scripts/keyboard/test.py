@@ -81,7 +81,7 @@ def main():
     checked(['dbus-update-activation-environment', 'WAYLAND_DISPLAY', 'XDG_CURRENT_DESKTOP', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME'])
     # Fail rather than silently calling a compositor-only run "Budgie".
     wait(lambda: S.run(['pgrep', '-x', 'budgie-panel'], capture_output=True).returncode == 0, 'full Budgie panel')
-    wait(lambda: S.run(['pgrep', '-f', '^budgie-session'], capture_output=True).returncode == 0, 'Budgie session manager')
+    wait(lambda: S.run(['pgrep', '-f', '/budgie-session-binary|^budgie-session'], capture_output=True).returncode == 0, 'Budgie session manager')
     checked(['wtype', '-k', 'space'])  # establish the headless seat's US keymap
     launch('receiver', ['stdbuf', '-oL', '-eL', 'wev'])
     wait(lambda: 'configure' in text('receiver'), 'Wayland receiver window')
@@ -135,8 +135,9 @@ def exercise(env):
     assert len(rows) == 106, f'update full keyboard contract: {len(rows)} mapped keys'
     results = []
     failures = []
-    def case(name, sequence):
+    def case(name, sequence, modifier_mask=None):
         start = len(observed())
+        log_start = len(text('receiver'))
         for code, down in sequence:
             edge(code, down)
         expected = sequence
@@ -144,6 +145,19 @@ def exercise(env):
             wait(lambda: len(observed()) >= start + len(expected), name, 2)
             actual = observed()[start:]
             assert actual == expected, f'expected {expected}, observed {actual}'
+            if modifier_mask is not None:
+                # Decode receiver-side effective modifier state, not merely
+                # modifier keycodes: the wire mask itself can be wrong.
+                mask = 0
+                a_masks = []
+                for match in re.finditer(r'depressed: ([0-9A-Fa-f]+)|key: (\d+); state: ([01])', text('receiver')[log_start:]):
+                    depressed, key, down = match.groups()
+                    if depressed is not None:
+                        mask = int(depressed, 16)
+                    elif int(key) == codes[0x61]:
+                        a_masks.append(mask)
+                assert a_masks == [modifier_mask, modifier_mask], f'A modifier masks: {a_masks}, expected {modifier_mask}'
+                wait(lambda: re.findall(r'depressed: ([0-9A-Fa-f]+)', text('receiver')[log_start:])[-1:] == ['00000000'], name + ' modifier release', 1)
             results.append({'key': name, 'result': 'pass', 'events': actual})
         except AssertionError as error:
             failures.append({'key': name, 'error': str(error), 'expected': expected, 'observed': observed()[start:]})
@@ -155,10 +169,14 @@ def exercise(env):
         if code is None:
             failures.append({'key': name, 'error': 'absent from US XKB keymap'})
             continue
-        case(name, [(code, 1), (code, 0)])
+        sequence = [(code, 1), (code, 0)]
+        if name in ('CapsLock', 'NumLock', 'ScrollLock'):
+            sequence *= 2  # restore lock state before the next independent case
+        case(name, sequence)
     for modifier in [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe9, 0xffea, 0xffeb, 0xffec]:
         m, a = codes[modifier], codes[0x61]
-        case(f'modifier-{modifier:x}+A', [(m, 1), (a, 1), (a, 0), (m, 0)])
+        case(f'modifier-{modifier:x}+A', [(m, 1), (a, 1), (a, 0), (m, 0)],
+             modifier_mask={0xffe1: 1, 0xffe2: 1, 0xffe3: 4, 0xffe4: 4, 0xffe9: 8, 0xffea: 8, 0xffeb: 64, 0xffec: 64}[modifier])
     # A burst shorter than a single 10fps video frame must preserve all taps.
     a = codes[0x61]
     case('20-fast-taps', [(a, down) for _ in range(20) for down in (1, 0)])
@@ -180,6 +198,9 @@ def exercise(env):
 
 try:
     main()
+except Exception:
+    (OUT / 'processes.log').write_text(S.run(['ps', '-ef'], capture_output=True, text=True).stdout)
+    raise
 finally:
     for child in reversed(children):
         child.terminate()

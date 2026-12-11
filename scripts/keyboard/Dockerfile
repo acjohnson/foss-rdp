@@ -13,6 +13,5 @@ COPY crates/core/protocols/virtual-keyboard-unstable-v1.xml /opt/keyboard/
 RUN dpkg-query -W budgie-desktop labwc libxkbcommon0 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' budgie-desktop)" ge 10.10 \
     && command -v startbudgielabwc
-USER tester
 WORKDIR /work
-CMD ["dbus-run-session", "--", "python3", "scripts/keyboard/test.py"]
+CMD ["sh", "/opt/keyboard/entrypoint.sh"]
