@@ -107,3 +107,34 @@ device testing. Existing ten-minute-per-profile stability runs are the accepted
 soak-duration budget; longer audio/reconnect soaks are not an additional gate.
 Virtual-sink tone proof is deliberately not called physical speaker, synchronized
 A/V, or cross-platform certification.
+
+## M4 receiver timeline diagnostics (next slice)
+
+The shared client timing JSON adds `media_timing`, available to both Rust and
+Flutter through their existing diagnostics. It records video observations after
+successful decode and audio observations only when PCM is admitted to the
+playback queue. Neither endpoint is a physical presentation/playout timestamp.
+
+Per stream it summarizes the signed difference between successive client
+observation intervals and successive server timestamp intervals, plus relative
+change from a segment's first observation. These compare **clock deltas**, not
+absolute timestamps on unsynchronized hosts. Network/transport buffering,
+decode/queue-admission work and clock-rate differences can all affect them; they
+cannot be uniquely interpreted as network latency or hardware clock drift.
+Equal server timestamps are allowed and counted (collection can be bursty).
+Backwards stamps/observation clocks re-anchor the segment rather than underflow.
+
+`latest_server_stamp_gap_video_minus_audio_us` compares only the latest two
+server-local stamps. It is null unless both observations are at most two seconds
+old, and is invalidated on disconnect, mute/stop/error, and audio restart. A
+negative value means the latest audio collection stamp is newer than the latest
+video capture stamp. Static-video refresh cadence alone can make this gap large:
+it is **not measured lip-sync error**, hardware playout skew or an A/V guarantee.
+
+Storage is constant-space; exported signed values saturate at i64 bounds.
+Connection generations reset both histories. Audio restart resets its own
+history/epoch without discarding video diagnostics. No PCM, image contents,
+addresses, absolute clock origins, or resume secrets are exported by these new
+fields. This slice does not alter wire timestamps, scheduling, buffers, or
+physical-device coverage. Common-clock playout and drift correction remain next
+implementation work, not a completed milestone.

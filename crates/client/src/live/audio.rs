@@ -89,7 +89,7 @@ impl Playback {
         #[cfg(not(target_os = "linux"))]
         Err("audio playback is Linux-only".into())
     }
-    pub fn packet(&mut self, packet: AudioPacket) -> Result<(), String> {
+    pub fn packet(&mut self, packet: AudioPacket) -> Result<bool, String> {
         if !packet.valid() {
             return Err("invalid PCM packet".into());
         }
@@ -99,7 +99,7 @@ impl Playback {
             .unwrap_or_else(|e| e.into_inner())
             .requested
         {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(last) = self.sequence {
             if packet.sequence <= last {
@@ -116,8 +116,9 @@ impl Playback {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .packets += 1;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
     pub fn tick(&mut self) -> Result<(), String> {
         if !self

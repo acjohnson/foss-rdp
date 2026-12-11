@@ -171,9 +171,19 @@ def run():
                 progress(f'cycle {cycle} playback requested')
                 report = wait_for(enough, 15)
                 progress(f'cycle {cycle} received packets')
+                media = report['media_timing']
+                assert media['generation'] == report['connection']['generation']
+                assert media['measurement'] == 'receiver_observation_not_playout_sync'
+                assert media['audio']['observations'] >= 150
+                assert media['audio']['observation_delta_minus_stamp_delta']['samples'] >= 149
+                assert media['video']['observations'] >= 3
+                assert media['latest_server_stamp_gap_video_minus_audio_us'] is not None
+
                 assert api.frdp_session_set_audio(session, 0) == 0
                 wait_for(lambda: not snapshot()['audio']['playing'])
                 progress(f'cycle {cycle} muted')
+                wait_for(lambda: snapshot()['media_timing']['audio']['observations'] == 0)
+
                 # Allow utility/backend/OS buffers to drain, then verify no remote
                 # paplay/parec remains (the test's recorder/source are separate).
                 time.sleep(1)
