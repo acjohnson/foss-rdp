@@ -33,7 +33,10 @@ their finite, non-retrying behavior.
   session generation and discarded if obsolete. Held keys/buttons and keydowns
   made while offline must be released before reuse. Blocked modifier bits are
   masked too. No offline input is replayed into a newly authorized session.
-  Server-side input authorization still applies anew after reconnect.
+  Server-side input authorization still applies anew after reconnect. XTEST
+  tracks its own held physical keycodes/buttons and releases them when its
+  injector drops, so a lost release does not leave that session's input held.
+  An isolated Xvfb test verifies the actual server key/button state after drop.
 - Closing the viewer cancels connection setup, retries, reads and in-flight
   writes by dropping the whole transport; partial framed writes are never
   resumed. Escape cancels the Rust viewer. OS DNS/native codec calls remain
