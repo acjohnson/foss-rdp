@@ -82,6 +82,14 @@ jobs:
         timeout-minutes: 3
         run: xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/test-stream-baseline.py
 
+      - name: M4 extended stability (clean and netem impaired TCP)
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iproute2
+          bash scripts/test-network-stability.sh
+
       - name: Upload M4 stream baseline
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
