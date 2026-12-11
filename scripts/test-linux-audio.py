@@ -63,7 +63,7 @@ def run():
     backend = os.environ.get('FRDP_AUDIO_BACKEND', 'pulse')
     assert backend in ('pulse', 'pipewire')
     output = Path('linux-audio-results') / backend
-    output.mkdir(exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
     children = []
     logs = []
     session = None

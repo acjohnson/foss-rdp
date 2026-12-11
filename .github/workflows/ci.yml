@@ -426,55 +426,11 @@ jobs:
           path: foss-rdp-flutter-linux-x86_64.tar.gz
           if-no-files-found: error
 
-      - name: Validate actual Flutter viewer stage timings (synthetic source)
-        if: runner.os == 'Linux'
-        timeout-minutes: 7
-        run: |
-          cargo build --release -p foss-rdp-server
-          python3 scripts/test-client-timing.py --load
-          python3 scripts/client-load-report.py client-timing-results/load-summary.json
-
-      - name: Verify reconnect in actual Rust and Flutter viewers
-        if: runner.os == 'Linux'
-        timeout-minutes: 5
-        run: |
-          cargo build --release -p foss-rdp-client
-          set +e
-          timeout -k 10s 100s python3 -u scripts/test-client-reconnect.py > /tmp/viewer-reconnect.log 2>&1
-          code=$?
-          set -e
-          cat /tmp/viewer-reconnect.log
-          if [ "$code" -ne 0 ]; then
-            scripts/ci-failure-tail.sh /tmp/viewer-reconnect.log
-            exit "$code"
-          fi
-
-      - name: Verify retained consent in actual Rust and Flutter viewers
-        if: runner.os == 'Linux'
-        timeout-minutes: 4
-        run: |
-          set +e
-          timeout -k 10s 120s python3 -u scripts/test-client-reconnect.py --retain > /tmp/viewer-retained.log 2>&1
-          code=$?
-          set -e
-          cat /tmp/viewer-retained.log
-          if [ "$code" -ne 0 ]; then
-            scripts/ci-failure-tail.sh /tmp/viewer-retained.log
-            exit "$code"
-          fi
-
-      - name: Upload reconnect evidence (not a release asset)
-        if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: client-reconnect-evidence
-          path: client-reconnect-results/
-          if-no-files-found: warn
-
       - name: Verify Linux system audio through private virtual sinks
         if: runner.os == 'Linux'
         timeout-minutes: 8
         run: |
+          cargo build --release -p foss-rdp-server
           set +e
           timeout -k 10s 300s sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o DPkg::Lock::Timeout=60 install -y pulseaudio pulseaudio-utils > /tmp/linux-audio-install.log 2>&1
           code=$?
@@ -526,6 +482,51 @@ jobs:
         with:
           name: linux-audio-evidence
           path: linux-audio-results/
+          if-no-files-found: warn
+
+      - name: Validate actual Flutter viewer stage timings (synthetic source)
+        if: runner.os == 'Linux'
+        timeout-minutes: 7
+        run: |
+          cargo build --release -p foss-rdp-server
+          python3 scripts/test-client-timing.py --load
+          python3 scripts/client-load-report.py client-timing-results/load-summary.json
+
+      - name: Verify reconnect in actual Rust and Flutter viewers
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          cargo build --release -p foss-rdp-client
+          set +e
+          timeout -k 10s 100s python3 -u scripts/test-client-reconnect.py > /tmp/viewer-reconnect.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/viewer-reconnect.log
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/viewer-reconnect.log
+            exit "$code"
+          fi
+
+      - name: Verify retained consent in actual Rust and Flutter viewers
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: |
+          set +e
+          timeout -k 10s 120s python3 -u scripts/test-client-reconnect.py --retain > /tmp/viewer-retained.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/viewer-retained.log
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/viewer-retained.log
+            exit "$code"
+          fi
+
+      - name: Upload reconnect evidence (not a release asset)
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-reconnect-evidence
+          path: client-reconnect-results/
           if-no-files-found: warn
 
       - name: Upload client timing evidence (not a release asset)
