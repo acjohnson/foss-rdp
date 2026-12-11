@@ -14,5 +14,9 @@ if ! timeout --kill-after=10 120 darling shell "/Volumes/SystemRoot$output/mps-r
   exit 1
 fi
 cat "$output/mps-resize-runtime.log"
-grep -Fx MPS_BILINEAR_REAL_PIXELS_24_CASES_OK_NEGATIVES_OK "$output/mps-resize-runtime.log"
+grep -Fx MPS_BILINEAR_REAL_PIXELS_48_CASES_SHARED_PRIVATE_OK_5_NEGATIVES_OK "$output/mps-resize-runtime.log"
 bash scripts/apple/probe-flutter-engine.sh "$output"
+
+# Explicit evidence in the GitHub check, also available when artifact redirects
+# cannot be downloaded from a restricted development sandbox.
+printf '::notice::Real MPS bilinear compute readback passed 48 shared/private texture cases and 5 rejection tests; official Flutter engine dlopen passed. No app launch/render claim.\n'

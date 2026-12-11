@@ -56,9 +56,14 @@ enum { FRDPRGBA8Unorm = 70, FRDPBGRA8Unorm = 80 };
 - (void)dispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)threads;
 - (void)endEncoding;
 @end
+@protocol FRDPBlitEncoder
+- (void)copyFromTexture:(id)source sourceSlice:(NSUInteger)sourceSlice sourceLevel:(NSUInteger)sourceLevel sourceOrigin:(MTLOrigin)sourceOrigin sourceSize:(MTLSize)sourceSize toTexture:(id)destination destinationSlice:(NSUInteger)destinationSlice destinationLevel:(NSUInteger)destinationLevel destinationOrigin:(MTLOrigin)destinationOrigin;
+- (void)endEncoding;
+@end
 @protocol FRDPCommandBuffer
 - (id)device;
 - (id<FRDPComputeEncoder>)computeCommandEncoder;
+- (id<FRDPBlitEncoder>)blitCommandEncoder;
 - (void)commit;
 - (void)waitUntilCompleted;
 - (NSUInteger)status;
