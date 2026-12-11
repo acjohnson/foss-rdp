@@ -15,6 +15,8 @@ use std::os::raw::c_char;
 
 use foss_rdp_client::Client;
 
+mod mailbox;
+mod metrics;
 mod session;
 pub use session::{FrdpFrame, FrdpSession, FrdpStreamInfo};
 

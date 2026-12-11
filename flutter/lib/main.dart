@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -7,12 +8,15 @@ import 'package:material_ui/material_ui.dart';
 
 import 'keysym.dart';
 import 'native_client.dart';
+import 'client_metrics.dart';
 import 'pointer_buttons.dart';
 
 void main() => runApp(const FossRdpApp());
 
 class FossRdpApp extends StatelessWidget {
-  const FossRdpApp({super.key});
+  const FossRdpApp({super.key, this.home = const ConnectPage()});
+
+  final Widget home;
 
   @override
   Widget build(BuildContext context) {
@@ -31,7 +35,7 @@ class FossRdpApp extends StatelessWidget {
           border: OutlineInputBorder(),
         ),
       ),
-      home: const ConnectPage(),
+      home: home,
     );
   }
 }
@@ -226,8 +230,9 @@ class ViewerPage extends StatefulWidget {
 class _ViewerPageState extends State<ViewerPage> {
   final _surfaceKey = GlobalKey();
   Timer? _timer;
+  late final FrameTimingsSubscription _frameTimings;
   ui.Image? _image;
-  bool _decoding = false;
+  bool _creatingImage = false;
   String? _error;
   int _frames = 0;
   int _heldButtons = 0;
@@ -237,6 +242,10 @@ class _ViewerPageState extends State<ViewerPage> {
   @override
   void initState() {
     super.initState();
+    _frameTimings = FrameTimingsSubscription(_session.timings,
+      add: WidgetsBinding.instance.addTimingsCallback,
+      remove: WidgetsBinding.instance.removeTimingsCallback,
+    );
     final interval =
         (1000 ~/ _session.fps.clamp(1, 60)).clamp(16, 1000).toInt();
     _timer = Timer.periodic(Duration(milliseconds: interval), (_) => _poll());
@@ -245,34 +254,38 @@ class _ViewerPageState extends State<ViewerPage> {
   @override
   void dispose() {
     _timer?.cancel();
+    _frameTimings.dispose();
     _image?.dispose();
     _session.disconnect();
     super.dispose();
   }
 
   void _poll() {
-    if (_decoding || _error != null) return;
+    if (_error != null) return;
+    if (_creatingImage) {
+      _session.timings.pollTicksWhileImagePending++;
+      return;
+    }
     try {
-      NativeVideoFrame? newest;
-      NativeVideoFrame? next;
-      do {
-        next = _session.pollFrame();
-        if (next != null) newest = next;
-      } while (next != null);
-      if (newest == null) return;
-      final frame = newest;
-      _decoding = true;
+      // Native retains only the latest DECODED image. Poll once rather than
+      // repeatedly copying queued full-resolution RGBA buffers on the UI thread.
+      final frame = _session.pollFrame();
+      if (frame == null) return;
+      _creatingImage = true;
+      final imageWatch = Stopwatch()..start();
       ui.decodeImageFromPixels(
         frame.rgba,
         frame.width,
         frame.height,
         ui.PixelFormat.rgba8888,
         (image) {
-          _decoding = false;
+          _creatingImage = false;
           if (!mounted) {
             image.dispose();
             return;
           }
+          _session.timings.rgbaToImageCallback.observeMicroseconds(imageWatch.elapsedMicroseconds);
+          _session.timings.imageCallbacks++;
           setState(() {
             _image?.dispose();
             _image = image;
@@ -282,8 +295,26 @@ class _ViewerPageState extends State<ViewerPage> {
         rowBytes: frame.stride,
       );
     } catch (error) {
+      _creatingImage = false;
       setState(() => _error = error.toString().replaceFirst('Bad state: ', ''));
     }
+  }
+
+  void _showTimings() {
+    final snapshot = const JsonEncoder.withIndent('  ').convert(_session.diagnostics());
+    showDialog<void>(context: context, builder: (context) => AlertDialog(
+      title: const Text('Client timing'),
+      content: SizedBox(width: 600, child: SingleChildScrollView(child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('Client-local observations, not input-to-photon latency. Flutter timings cover app frames reported while the viewer is active, not individually matched video frames.'),
+          const SizedBox(height: 16),
+          SelectableText(snapshot),
+        ],
+      ))),
+      actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close'))],
+    ));
   }
 
   void _sendPointer(PointerEvent event) {
@@ -366,6 +397,11 @@ class _ViewerPageState extends State<ViewerPage> {
                   style: Theme.of(context).textTheme.labelMedium,
                 ),
               ),
+            ),
+            IconButton(
+              tooltip: 'Client timing',
+              onPressed: _showTimings,
+              icon: const Icon(Icons.query_stats),
             ),
             IconButton(
               tooltip: 'Disconnect',

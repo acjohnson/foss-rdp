@@ -55,7 +55,9 @@ def main() -> int:
     else:
         tail = (result.stdout + "\n" + result.stderr).splitlines()[-100:]
         print("\n".join(tail))
-        print("::error::Cargo command failed; see the diagnostic tail above.")
+        detail = "\n".join(tail)[-3500:]
+        detail = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print("::error::Cargo command failed; diagnostic tail: " + detail)
     return result.returncode
 
 

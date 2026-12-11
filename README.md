@@ -27,8 +27,10 @@ clients are built for Linux, Windows, macOS, Android, and iOS. Right-click,
 scrolling, arrows, and Shift are user-verified in both Linux clients on
 Budgie 10.10 / Wayland / labwc. Other platform builds do not imply equivalent
 hands-on verification. The [M4 plan](M4.md) tracks repeatable baselines,
-automated stability gates and soaks, server-stage timing and damage-driven
-capture/encode suppression, and audio (not implemented yet).
+automated stability gates and soaks, server/client stage timing and damage-driven
+capture/encode suppression, and audio (not implemented yet). Client-local timing
+snapshots are available from the viewer toolbar; they are not input-to-photon
+measurements.
 
 Wayland capture uses portals/PipeWire. Input prefers the RemoteDesktop portal;
 when that interface is definitely absent, eligible wlroots compositors can use

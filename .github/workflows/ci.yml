@@ -497,7 +497,7 @@ jobs:
         timeout-minutes: 2
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool imagemagick
+          sudo apt-get install -y xvfb xdotool imagemagick x11-xserver-utils
           xvfb-run -a -s '-screen 0 1440x1000x24' python3 scripts/capture-client-screenshots.py
 
       - name: Upload real client screenshots
@@ -523,6 +523,21 @@ jobs:
           name: foss-rdp-flutter-linux-x86_64
           path: foss-rdp-flutter-linux-x86_64.tar.gz
           if-no-files-found: error
+
+      - name: Validate actual Flutter viewer stage timings (synthetic source)
+        if: runner.os == 'Linux'
+        timeout-minutes: 7
+        run: |
+          cargo build --release -p foss-rdp-server
+          python3 scripts/test-client-timing.py
+
+      - name: Upload client timing evidence (not a release asset)
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-timing-evidence
+          path: client-timing-results/
+          if-no-files-found: warn
 
       - name: Generate Windows shell
         if: runner.os == 'Windows'
@@ -606,7 +621,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' ! -path '*/client-screenshots/*' | sort)
+          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' ! -path '*/client-screenshots/*' ! -path '*/client-timing-evidence/*' | sort)
           # Evidence is deliberately not a ninth release asset. Require all
           # synchronized assets before moving the public edge tag.
           test "${#assets[@]}" -eq 8
