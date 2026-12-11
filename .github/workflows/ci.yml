@@ -64,8 +64,8 @@ jobs:
             python3 - <<'PYFMT'
           import base64, subprocess
           patch = base64.b64encode(subprocess.check_output(['git', 'diff'])).decode()
-          for offset in range(0, len(patch), 30000):
-              print('::notice title=formatter-patch::' + patch[offset:offset+30000])
+          for index, offset in enumerate(range(0, len(patch), 3000)):
+              print(f'::notice title=formatter-patch-{index:03}::' + patch[offset:offset+3000])
           PYFMT
             exit 1
           fi

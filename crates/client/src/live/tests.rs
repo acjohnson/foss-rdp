@@ -38,6 +38,9 @@ async fn start(connection: &mut FramedConnection, width: u32, color: [u8; 4], au
         connection.recv_message::<ClientMessage>().await.unwrap(),
         Some(ClientMessage::StartStream { display: 2 })
     ));
+    picture(connection, width, color).await;
+}
+async fn picture(connection: &mut FramedConnection, width: u32, color: [u8; 4]) {
     connection
         .send(&ServerMessage::StreamStarted {
             session_id: "fresh".into(),
@@ -258,6 +261,56 @@ fn explicit_remote_bye_stops_instead_of_retrying() {
         })
     });
     let live = live(port.recv().unwrap());
+    wait(|| live.status.lock().unwrap().phase == "stopped");
+    drop(live);
+    server.join().unwrap();
+}
+
+#[test]
+fn shared_engine_negotiates_rotates_and_falls_back_only_after_rejection() {
+    let (ready, port) = sync::channel();
+    let server = std::thread::spawn(move || {
+        runtime().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            ready.send(listener.local_addr().unwrap().port()).unwrap();
+            for cycle in 0..3 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut connection = FramedConnection::from_stream(socket);
+                assert!(matches!(connection.recv_message::<ClientMessage>().await.unwrap(), Some(ClientMessage::Hello { .. })));
+                connection.send(&ServerMessage::Hello {
+                    version: PROTOCOL_VERSION, server_name: "resumable".into(),
+                    auth_required: false, audio: None, resumption: Some(format!("capability-{cycle}")),
+                }).await.unwrap();
+                let request = connection.recv_message::<ClientMessage>().await.unwrap();
+                if cycle == 0 {
+                    assert!(matches!(request, Some(ClientMessage::StartResumableStream { display: 2 })));
+                } else {
+                    assert!(matches!(request, Some(ClientMessage::ResumeStream { token, display: 2 }) if token == format!("capability-{}", cycle - 1)));
+                    if cycle == 2 {
+                        // Expiry/restart/revocation requires a fresh approval,
+                        // not a silently accepted old capability.
+                        connection.send(&ServerMessage::ResumeRejected).await.unwrap();
+                        assert!(matches!(connection.recv_message::<ClientMessage>().await.unwrap(), Some(ClientMessage::StartResumableStream { display: 2 })));
+                    }
+                }
+                picture(&mut connection, 32, [0, 0, 255, 255]).await;
+                if cycle < 2 {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    continue; // real EOF triggers the shared recovery engine
+                }
+                connection.send(&ServerMessage::Bye).await.unwrap();
+            }
+            // Intentional/terminal shutdown revokes the latest capability over
+            // a fresh transport, even though the streaming socket has closed.
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut connection = FramedConnection::from_stream(socket);
+            assert!(matches!(connection.recv_message::<ClientMessage>().await.unwrap(), Some(ClientMessage::Hello { .. })));
+            connection.send(&ServerMessage::Hello { version: PROTOCOL_VERSION, server_name: "cleanup".into(), auth_required: false, audio: None, resumption: Some("unused".into()) }).await.unwrap();
+            assert!(matches!(connection.recv_message::<ClientMessage>().await.unwrap(), Some(ClientMessage::RevokeResume { token }) if token == "capability-2"));
+        });
+    });
+    let live = live(port.recv().unwrap());
+    wait(|| live.status.lock().unwrap().generation == 3);
     wait(|| live.status.lock().unwrap().phase == "stopped");
     drop(live);
     server.join().unwrap();

@@ -340,6 +340,9 @@ async fn handle_client_with_leases(
                 }
             }
             ClientMessage::StopStream => {
+                if resumable {
+                    if let Some(token) = &resume_token { leases.revoke(token); }
+                }
                 resumable = false;
                 audio.stop();
                 drop(input.take());
@@ -1108,6 +1111,130 @@ mod tests {
         assert!(!worker.ready.load(Ordering::Acquire));
         drop(worker);
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    struct RetainableInput {
+        injected: Arc<AtomicUsize>,
+        releases: Arc<AtomicUsize>,
+    }
+    impl InputInjector for RetainableInput {
+        fn backend_name(&self) -> &'static str { "retention-test" }
+        fn inject(&mut self, _: &InputEvent) -> Result<(), InputError> {
+            self.injected.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn release_all(&mut self) -> Result<(), InputError> {
+            self.releases.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn retained_input_releases_before_resume_and_never_reprompts() {
+        let approvals = Arc::new(AtomicUsize::new(0));
+        let injected = Arc::new(AtomicUsize::new(0));
+        let releases = Arc::new(AtomicUsize::new(0));
+        let approvals_worker = Arc::clone(&approvals);
+        let injected_worker = Arc::clone(&injected);
+        let releases_worker = Arc::clone(&releases);
+        let worker = start_input_worker_with(Arc::new(AtomicBool::new(false)), move |_| {
+            approvals_worker.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(RetainableInput { injected: injected_worker, releases: releases_worker }))
+        });
+        let event = InputEvent::PointerMove { x: 0.2, y: 0.3 };
+        worker.sender.try_send(event).unwrap();
+        wait_until(|| worker.ready.load(Ordering::Acquire)).await;
+        for cycle in 0..3 {
+            worker.sender.try_send(event).unwrap();
+            wait_until(|| injected.load(Ordering::SeqCst) == cycle + 1).await;
+            assert!(worker.pause().await);
+            assert!(worker.paused());
+            assert_eq!(releases.load(Ordering::SeqCst), cycle + 1);
+            worker.sender.try_send(event).unwrap();
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            assert_eq!(injected.load(Ordering::SeqCst), cycle + 1, "offline input replayed");
+            worker.resume();
+        }
+        assert_eq!(approvals.load(Ordering::SeqCst), 1);
+        drop(worker);
+    }
+
+    #[tokio::test]
+    async fn unsupported_non_destructive_release_refuses_retention() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let worker = start_input_worker_with(Arc::new(AtomicBool::new(false)), move |_| {
+            Ok(Box::new(RuntimeInput { runtime: tokio::runtime::Runtime::new().unwrap(), calls }))
+        });
+        worker.sender.try_send(InputEvent::PointerMove { x: 0.0, y: 0.0 }).unwrap();
+        wait_until(|| worker.ready.load(Ordering::Acquire)).await;
+        assert!(!worker.pause().await);
+        assert!(!worker.paused());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires isolated X11 or Wayland desktop"]
+    async fn server_resumption_with_desktop() {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let leases = Arc::new(SessionLeases::default());
+            let server_leases = Arc::clone(&leases);
+            let server = tokio::spawn(async move {
+                loop {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let cli::Action::Run(config) = cli::parse_args(
+                        ["--fps", "10", "--no-input"].into_iter().map(str::to_owned), |_| None,
+                    ).unwrap() else { panic!("expected config") };
+                    let leases = Arc::clone(&server_leases);
+                    tokio::spawn(async move { let _ = handle_client_with_leases(socket, Arc::new(config), leases).await; });
+                }
+            });
+            async fn hello(address: &str) -> (FramedConnection, String) {
+                let mut connection = FramedConnection::connect(address).await.unwrap();
+                connection.send(&ClientMessage::Hello { version: PROTOCOL_VERSION, client_name: "lease-test".into() }).await.unwrap();
+                let Some(ServerMessage::Hello { resumption: Some(token), .. }) = connection.recv_message::<ServerMessage>().await.unwrap() else { panic!("missing capability") };
+                (connection, token)
+            }
+            async fn started(connection: &mut FramedConnection) -> String {
+                let Some(ServerMessage::StreamStarted { session_id, .. }) = connection.recv_message::<ServerMessage>().await.unwrap() else { panic!("missing stream parameters") };
+                let Some(ServerMessage::VideoFrame { key_frame: true, data, pts_us }) = connection.recv_message::<ServerMessage>().await.unwrap() else { panic!("resume must start with a fresh IDR") };
+                use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
+                let mut decoder = OpenH264Decoder::new().unwrap();
+                decoder.decode(&EncodedFrame { codec: CodecId::H264, data, key_frame: true, pts_us }).unwrap().sanity_check().unwrap();
+                session_id
+            }
+            let (mut connection, mut token) = hello(&address).await;
+            connection.send(&ClientMessage::StartResumableStream { display: 0 }).await.unwrap();
+            let original = started(&mut connection).await;
+            for _ in 0..3 {
+                // Keep the old socket open: recovery must safely detach even
+                // when the server TCP stack has not detected a black hole.
+                let (mut next, next_token) = hello(&address).await;
+                next.send(&ClientMessage::ResumeStream { token: token.clone(), display: 0 }).await.unwrap();
+                assert_eq!(started(&mut next).await, original, "capture was recreated");
+                drop(connection);
+                connection = next;
+                let (mut replay, _) = hello(&address).await;
+                replay.send(&ClientMessage::ResumeStream { token, display: 0 }).await.unwrap();
+                assert!(matches!(replay.recv_message::<ServerMessage>().await.unwrap(), Some(ServerMessage::ResumeRejected)));
+                token = next_token;
+            }
+            // Stop/revocation must never leave an authorization to resume.
+            connection.send(&ClientMessage::StopStream).await.unwrap();
+            loop {
+                match connection.recv_message::<ServerMessage>().await.unwrap() {
+                    Some(ServerMessage::StreamStopped) => break,
+                    Some(ServerMessage::VideoFrame { .. }) => {},
+                    other => panic!("unexpected stop reply: {other:?}"),
+                }
+            }
+            let (mut rejected, _) = hello(&address).await;
+            rejected.send(&ClientMessage::ResumeStream { token, display: 0 }).await.unwrap();
+            assert!(matches!(rejected.recv_message::<ServerMessage>().await.unwrap(), Some(ServerMessage::ResumeRejected)));
+            rejected.send(&ClientMessage::Bye).await.unwrap();
+            server.abort();
+        }).await.expect("resumption acceptance timed out");
     }
 
     // Run under Xvfb and, separately, headless sway/portal in CI. Unlike a
