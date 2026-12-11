@@ -73,6 +73,13 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json -- --include-ignored
 
+      - name: XDamage and full-capture fallback (isolated Xvfb)
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          FOSS_RDP_DAMAGE_EXPECT=1 xvfb-run -a cargo test -p foss-rdp-core x11_damage_skips_reads_and_preserves_forced_refresh -- --ignored --test-threads=1
+          FOSS_RDP_DAMAGE_EXPECT=0 xvfb-run -a -s '-screen 0 1280x720x24 -extension DAMAGE' cargo test -p foss-rdp-core x11_damage_skips_reads_and_preserves_forced_refresh -- --ignored --test-threads=1
+
       - name: Build release server for M4 baseline
         if: runner.os == 'Linux'
         run: python3 scripts/cargo-diagnostics.py cargo build --release -p foss-rdp-server --message-format=json

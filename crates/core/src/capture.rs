@@ -34,6 +34,14 @@ pub struct Frame {
 impl Frame {
     /// Validate that the buffer is large enough for its declared geometry.
     pub fn sanity_check(&self) -> Result<(), CaptureError> {
+        let row = (self.width as usize)
+            .checked_mul(4)
+            .ok_or_else(|| CaptureError::Failed("row geometry overflow".into()))?;
+        if self.width == 0 || self.height == 0 || self.stride < row {
+            return Err(CaptureError::Failed(
+                "invalid frame dimensions or stride".into(),
+            ));
+        }
         let needed = self
             .stride
             .checked_mul(self.height as usize)
@@ -85,6 +93,13 @@ pub trait Capture: Send {
     /// Blocking is allowed (backends may wait on vsync/damage); callers run
     /// captures on dedicated threads.
     fn capture(&mut self) -> Result<Frame, CaptureError>;
+
+    /// Optional native damage hint. `None` means no pixels need reading now.
+    /// `force` bypasses the hint for first frames and periodic refreshes.
+    /// Backends without reliable damage notifications retain full capture.
+    fn capture_if_changed(&mut self, _force: bool) -> Result<Option<Frame>, CaptureError> {
+        self.capture().map(Some)
+    }
 }
 
 /// Monotonic microsecond timestamp for frames (process-relative).
