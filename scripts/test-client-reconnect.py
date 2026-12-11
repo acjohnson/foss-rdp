@@ -90,7 +90,9 @@ def run():
                 rgb = wait(new_pixels)
                 stop(current)
                 wait(lambda: 'reconnecting' in tool('getwindowname', window).stdout)
-                tool('key', '--window', window, 'Escape')
+                # Hold across UI ticks; a synthetic press+release shorter than
+                # one minifb update can be missed by its is_key_down polling.
+                tool('keydown', '--window', window, 'Escape')
                 cli.wait(timeout=5)
                 assert cli.returncode == 0
                 print('::notice::Rust viewer reconnect accepted ' + json.dumps({'generation': 2, 'rendered_rgb': rgb, 'exit_during_retry': 'pass'}))
@@ -115,6 +117,7 @@ if __name__ == '__main__':
     try:
         run()
     except Exception as error:
-        detail = str(error)[-3000:].replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D')
+        logs = '\n'.join(path.name + ': ' + path.read_text(errors='replace')[-1800:] for path in Path('client-reconnect-results').glob('*viewer.log'))
+        detail = (str(error) + '\n' + logs)[-5000:].replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D')
         print('::error::Viewer reconnect: ' + detail, flush=True)
         raise
