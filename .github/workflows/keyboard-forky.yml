@@ -60,12 +60,19 @@ jobs:
               echo "::group::$log"
               tail -60 "$log"
               echo '::endgroup::'
-              tail -c 3500 "$log" > /tmp/key-tail.log
-              scripts/ci-failure-tail.sh /tmp/key-tail.log
             done
             status=1
           }
           done
+          python3 - <<'PYREPORT'
+          import json
+          from pathlib import Path
+          for path in Path('keyboard-results').glob('*/results.json'):
+              report = json.loads(path.read_text())
+              summary = {'source': report['source'], 'passed': len(report['passed']), 'failures': report['failures']}
+              level = 'error' if summary['failures'] else 'notice'
+              print(f'::{level}::Keyboard matrix ' + json.dumps(summary)[:5500])
+          PYREPORT
           exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
