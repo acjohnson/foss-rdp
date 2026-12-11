@@ -2,17 +2,20 @@
 
 use std::ffi::CStr;
 use std::os::raw::c_char;
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+#[cfg(test)]
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use foss_rdp_client::Client;
-use foss_rdp_core::capture::Frame;
 use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
 use foss_rdp_protocol::{ClientMessage, InputEvent, ServerMessage};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 use tokio::task::JoinHandle as TokioJoinHandle;
 
+use crate::mailbox::{FrameMailbox, Poll};
+use crate::metrics::ClientMetrics;
 use crate::write_error;
 
 macro_rules! report_error {
@@ -29,7 +32,8 @@ macro_rules! report_error {
 pub struct FrdpSession {
     info: FrdpStreamInfo,
     outbound: Option<tokio_mpsc::Sender<ClientMessage>>,
-    frames: Receiver<Result<Frame, String>>,
+    frames: Arc<FrameMailbox>,
+    metrics: Arc<Mutex<ClientMetrics>>,
     cancel: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -145,12 +149,23 @@ pub unsafe extern "C" fn frdp_session_connect(
     };
     let (reader, writer) = client.split();
     let (outbound, outbound_rx) = tokio_mpsc::channel(256);
-    let (frame_tx, frames) = mpsc::sync_channel(2);
+    let frames = Arc::new(FrameMailbox::default());
+    let frame_tx = Arc::clone(&frames);
+    let metrics = Arc::new(Mutex::new(ClientMetrics::default()));
+    let worker_metrics = Arc::clone(&metrics);
     let (cancel, cancel_rx) = oneshot::channel();
     let worker = match thread::Builder::new()
         .name("foss-rdp-flutter-session".into())
         .spawn(move || {
-            run_session_worker(runtime, reader, writer, outbound_rx, frame_tx, cancel_rx);
+            run_session_worker(
+                runtime,
+                reader,
+                writer,
+                outbound_rx,
+                frame_tx,
+                cancel_rx,
+                worker_metrics,
+            );
         }) {
         Ok(worker) => worker,
         Err(error) => {
@@ -165,6 +180,7 @@ pub unsafe extern "C" fn frdp_session_connect(
         info,
         outbound: Some(outbound),
         frames,
+        metrics,
         cancel: Some(cancel),
         worker: Some(worker),
     }))
@@ -175,13 +191,21 @@ fn run_session_worker(
     mut reader: foss_rdp_transport::FramedReader,
     mut writer: foss_rdp_transport::FramedWriter,
     mut outbound_rx: tokio_mpsc::Receiver<ClientMessage>,
-    frame_tx: SyncSender<Result<Frame, String>>,
+    frame_tx: Arc<FrameMailbox>,
     mut cancel_rx: oneshot::Receiver<()>,
+    metrics: Arc<Mutex<ClientMetrics>>,
 ) {
+    struct CloseMailbox(Arc<FrameMailbox>);
+    impl Drop for CloseMailbox {
+        fn drop(&mut self) {
+            self.0.close();
+        }
+    }
+    let _close_mailbox = CloseMailbox(Arc::clone(&frame_tx));
     let decoder = match OpenH264Decoder::new() {
         Ok(decoder) => decoder,
         Err(error) => {
-            let _ = frame_tx.try_send(Err(format!("failed to initialize H.264 decoder: {error}")));
+            let _ = frame_tx.publish(Err(format!("failed to initialize H.264 decoder: {error}")));
             return;
         }
     };
@@ -209,32 +233,38 @@ fn run_session_worker(
                                 key_frame,
                                 pts_us,
                             };
-                            match decoder.decode(&encoded) {
+                            let decode_at = Instant::now();
+                            let decoded = decoder.decode(&encoded);
+                            {
+                                let mut stats = metrics.lock().unwrap_or_else(|e| e.into_inner());
+                                stats.decode.observe(decode_at.elapsed());
+                                if decoded.is_ok() { stats.decoded += 1; } else { stats.decode_errors += 1; }
+                            }
+                            match decoded {
                                 Ok(frame) => {
                                     if let Err(error) = frame.sanity_check() {
-                                        let _ = frame_tx.try_send(Err(error.to_string()));
+                                        let _ = frame_tx.publish(Err(error.to_string()));
                                         break;
                                     }
-                                    match frame_tx.try_send(Ok(frame)) {
-                                        Ok(()) | Err(TrySendError::Full(_)) => {}
-                                        Err(TrySendError::Disconnected(_)) => break,
+                                    if frame_tx.publish(Ok(frame)) {
+                                        metrics.lock().unwrap_or_else(|e| e.into_inner()).superseded += 1;
                                     }
                                 }
                                 Err(error) => {
-                                    let _ = frame_tx.try_send(Err(error.to_string()));
+                                    let _ = frame_tx.publish(Err(error.to_string()));
                                     break;
                                 }
                             }
                         }
                         Ok(Some(ServerMessage::Error { message })) => {
-                            let _ = frame_tx.try_send(Err(message));
+                            let _ = frame_tx.publish(Err(message));
                             break;
                         }
                         Ok(Some(ServerMessage::StreamStopped | ServerMessage::Bye))
                         | Ok(None) => break,
                         Ok(Some(_)) => {}
                         Err(error) => {
-                            let _ = frame_tx.try_send(Err(error.to_string()));
+                            let _ = frame_tx.publish(Err(error.to_string()));
                             break;
                         }
                     }
@@ -293,9 +323,15 @@ pub unsafe extern "C" fn frdp_session_poll_frame(
     let session = unsafe { &mut *session };
     match session
         .frames
-        .recv_timeout(Duration::from_millis(u64::from(timeout_ms)))
+        .poll(Duration::from_millis(u64::from(timeout_ms)))
     {
-        Ok(Ok(frame)) => {
+        Poll::Frame(queued) => {
+            {
+                let mut stats = session.metrics.lock().unwrap_or_else(|e| e.into_inner());
+                stats.polled += 1;
+                stats.queue_residence.observe(queued.queued_at.elapsed());
+            }
+            let frame = queued.frame;
             let mut pixels = frame.data.into_boxed_slice();
             let len = pixels.len();
             let data = pixels.as_mut_ptr();
@@ -311,16 +347,38 @@ pub unsafe extern "C" fn frdp_session_poll_frame(
             unsafe { *frame_out = Box::into_raw(frame) };
             0
         }
-        Ok(Err(message)) => {
+        Poll::Error(message) => {
             report_error!(err_out, &message);
             -1
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => 1,
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
+        Poll::Timeout => 1,
+        Poll::Closed => {
             report_error!(err_out, "stream ended before another frame arrived");
             -1
         }
     }
+}
+
+/// Return an owned JSON snapshot of client-local timing/counters, or null.
+/// Free it with `frdp_string_free`. No server-clock or screen data is included.
+///
+/// # Safety
+/// `session` must be null or a live synchronized session, never raced with disconnect.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_metrics_json(session: *const FrdpSession) -> *mut c_char {
+    if session.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: caller guarantees a live synchronized handle.
+    let session = unsafe { &*session };
+    let value = session
+        .metrics
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .json();
+    std::ffi::CString::new(value.to_string())
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /// Release a decoded frame returned by `frdp_session_poll_frame`.
@@ -511,6 +569,33 @@ mod tests {
                     })
                     .await
                     .unwrap();
+                use foss_rdp_core::capture::{Frame, PixelFormat};
+                use foss_rdp_core::codec::{OpenH264Encoder, VideoEncoder};
+                let mut encoder = OpenH264Encoder::new(30, 4_000_000).unwrap();
+                for i in 0..16 {
+                    let pixel = if i % 2 == 0 {
+                        [0, 0, 255, 255]
+                    } else {
+                        [255, 0, 0, 255]
+                    };
+                    let frame = Frame {
+                        width: 64,
+                        height: 48,
+                        stride: 256,
+                        format: PixelFormat::Bgra8,
+                        data: pixel.repeat(64 * 48),
+                        timestamp_us: i,
+                    };
+                    let encoded = encoder.encode(&frame).unwrap().unwrap();
+                    connection
+                        .send(&ServerMessage::VideoFrame {
+                            pts_us: i,
+                            key_frame: encoded.key_frame,
+                            data: encoded.data,
+                        })
+                        .await
+                        .unwrap();
+                }
                 loop {
                     match connection.recv_message::<ClientMessage>().await {
                         Ok(Some(ClientMessage::Bye)) | Ok(None) | Err(_) => break,
@@ -530,6 +615,42 @@ mod tests {
         assert!(!session.is_null());
         assert!(error.is_null());
         assert_eq!((info.width, info.height, info.fps), (640, 480, 30));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let decoded = unsafe { &*session }.metrics.lock().unwrap().decoded;
+            if decoded == 16 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "native decoder did not process all ordered frames"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(20));
+        let mut frame = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { frdp_session_poll_frame(session, 0, &mut frame, &mut error) },
+            0
+        );
+        assert!(!frame.is_null());
+        let pixel = unsafe { std::slice::from_raw_parts((*frame).data, (*frame).len) };
+        assert!(
+            pixel[2] > 180 && pixel[0] < 80,
+            "latest decoded image must be blue"
+        );
+        unsafe { frdp_frame_free(frame) };
+        let snapshot = unsafe { frdp_session_metrics_json(session) };
+        assert!(!snapshot.is_null());
+        let stats: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(snapshot) }.to_str().unwrap()).unwrap();
+        unsafe { crate::frdp_string_free(snapshot) };
+        assert_eq!(stats["decoded_frames"], 16);
+        assert_eq!(stats["decoded_frames_superseded"], 15);
+        assert_eq!(stats["polled_frames"], 1);
+        assert_eq!(stats["decode"]["samples"], 16);
+        assert!(stats["decoded_queue_residence"]["max_us"].as_u64().unwrap() >= 10_000);
+        assert!(unsafe { frdp_session_metrics_json(std::ptr::null()) }.is_null());
         unsafe { frdp_session_disconnect(session) };
         server.join().unwrap();
     }

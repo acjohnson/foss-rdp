@@ -1,10 +1,12 @@
 import 'dart:ffi' as ffi;
+import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
 import 'native_library.dart';
+import 'client_metrics.dart';
 
 final class _NativeSession extends ffi.Opaque {}
 
@@ -62,6 +64,8 @@ typedef _PollDart = int Function(
   ffi.Pointer<ffi.Pointer<_NativeFrame>>,
   ffi.Pointer<ffi.Pointer<ffi.Int8>>,
 );
+typedef _MetricsNative = ffi.Pointer<ffi.Int8> Function(ffi.Pointer<_NativeSession>);
+typedef _MetricsDart = ffi.Pointer<ffi.Int8> Function(ffi.Pointer<_NativeSession>);
 typedef _DisconnectNative = ffi.Void Function(ffi.Pointer<_NativeSession>);
 typedef _DisconnectDart = void Function(ffi.Pointer<_NativeSession>);
 typedef _FrameFreeNative = ffi.Void Function(ffi.Pointer<_NativeFrame>);
@@ -120,6 +124,7 @@ final class _NativeApi {
     _poll = _library.lookupFunction<_PollNative, _PollDart>(
       'frdp_session_poll_frame',
     );
+    _metrics = _library.lookupFunction<_MetricsNative, _MetricsDart>('frdp_session_metrics_json');
     _disconnect = _library.lookupFunction<_DisconnectNative, _DisconnectDart>(
       'frdp_session_disconnect',
     );
@@ -147,6 +152,7 @@ final class _NativeApi {
   late final _ConnectDart _connect;
   late final _PollDart _poll;
   late final _DisconnectDart _disconnect;
+  late final _MetricsDart _metrics;
   late final _FrameFreeDart _frameFree;
   late final _StringFreeDart _stringFree;
   late final _PointerMoveDart _pointerMove;
@@ -219,6 +225,19 @@ final class NativeSession {
   final int height;
   final int fps;
   bool _closed = false;
+  final timings = ClientTimings();
+
+  Map<String, Object?> diagnostics() {
+    Map<String, dynamic>? native;
+    if (!_closed) {
+      final pointer = _api._metrics(_handle);
+      if (pointer.address != 0) {
+        try { native = jsonDecode(pointer.cast<Utf8>().toDartString()) as Map<String, dynamic>; }
+        finally { _api._stringFree(pointer); }
+      }
+    }
+    return {'schema_version': 1, 'closed': _closed, 'native': native, 'dart_flutter': timings.snapshot()};
+  }
 
   static Future<NativeSession> connect({
     required String host,
@@ -241,6 +260,7 @@ final class NativeSession {
   /// Returns a copied RGBA frame, or null when no frame is queued.
   NativeVideoFrame? pollFrame() {
     if (_closed) return null;
+    final pollWatch = Stopwatch()..start();
     final frameOut = calloc<ffi.Pointer<_NativeFrame>>();
     final error = calloc<ffi.Pointer<ffi.Int8>>();
     try {
@@ -254,11 +274,14 @@ final class NativeSession {
       }
       final frame = frameOut.value;
       try {
+        final copyWatch = Stopwatch()..start();
+        final rgba = Uint8List.fromList(frame.ref.data.asTypedList(frame.ref.len));
+        timings.rgbaCopy.observeMicroseconds(copyWatch.elapsedMicroseconds);
         return NativeVideoFrame(
           width: frame.ref.width,
           height: frame.ref.height,
           stride: frame.ref.stride,
-          rgba: Uint8List.fromList(frame.ref.data.asTypedList(frame.ref.len)),
+          rgba: rgba,
         );
       } finally {
         _api._frameFree(frame);
@@ -267,6 +290,7 @@ final class NativeSession {
       if (error.value.address != 0) _api._stringFree(error.value);
       calloc.free(error);
       calloc.free(frameOut);
+      timings.pollAndCopy.observeMicroseconds(pollWatch.elapsedMicroseconds);
     }
   }
 

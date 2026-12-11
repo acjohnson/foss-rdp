@@ -15,6 +15,7 @@ void main(List<String> args) {
   final library = openNativeLibrary(executablePath: args.single);
   for (final symbol in [
     'frdp_session_connect',
+    'frdp_session_metrics_json',
     'frdp_session_poll_frame',
     'frdp_session_disconnect',
     'frdp_frame_free',
