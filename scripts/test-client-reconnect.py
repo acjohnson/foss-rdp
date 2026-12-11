@@ -213,7 +213,7 @@ if __name__ == '__main__':
     try:
         run()
     except Exception as error:
-        logs = '\n'.join(path.name + ': ' + path.read_text(errors='replace')[-1800:] for path in Path('client-reconnect-results').rglob('*viewer.log'))
+        logs = '\n'.join(path.name + ': ' + path.read_text(errors='replace')[-1800:] for path in Path('client-reconnect-results').rglob('*.log'))
         detail = (str(error) + '\n' + logs)[-5000:].replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D')
         print('::error::Viewer reconnect: ' + detail, flush=True)
         raise
