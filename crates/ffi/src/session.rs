@@ -148,14 +148,21 @@ pub unsafe extern "C" fn frdp_session_connect(
         height: stream_info.height,
         fps: stream_info.fps,
     };
+    let audio_available = cfg!(target_os = "linux")
+        && client.audio_format.as_deref() == Some(foss_rdp_protocol::audio::AUDIO_FORMAT);
     let audio = Arc::new(Mutex::new(crate::audio::AudioStatus {
-        available: cfg!(target_os = "linux")
-            && client.audio_format.as_deref() == Some(foss_rdp_protocol::audio::AUDIO_FORMAT),
+        available: audio_available,
+        requested: audio_available,
         ..Default::default()
     }));
     let worker_audio = Arc::clone(&audio);
     let (reader, writer) = client.split();
     let (outbound, outbound_rx) = tokio_mpsc::channel(256);
+    if audio_available {
+        let _ = outbound.try_send(ClientMessage::StartAudio {
+            format: foss_rdp_protocol::audio::AUDIO_FORMAT.into(),
+        });
+    }
     let frames = Arc::new(FrameMailbox::default());
     let frame_tx = Arc::clone(&frames);
     let metrics = Arc::new(Mutex::new(ClientMetrics::default()));
@@ -414,8 +421,8 @@ pub unsafe extern "C" fn frdp_session_metrics_json(session: *const FrdpSession) 
         .unwrap_or(std::ptr::null_mut())
 }
 
-/// Enable/disable negotiated Linux system-output playback. Returns -1 if unavailable/queue full.
-/// This does not authorize server capture; server must separately opt in.
+/// Enable/disable negotiated Linux system-output playback (enabled by default). Returns -1 if unavailable/queue full.
+/// Server may disable audio. Missing/unsupported capability remains video-only.
 /// # Safety
 /// Session must be live, synchronized and not raced with disconnect.
 #[no_mangle]

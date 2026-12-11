@@ -84,7 +84,9 @@ def run():
                            'pulse', env=env, stdout=S.DEVNULL)
             wait_for(lambda: pactl('info').returncode == 0)
             progress('private Pulse daemon ready')
-            assert pactl('set-default-sink', 'frdp_playback').returncode == 0
+            assert pactl('set-default-sink', 'frdp_source').returncode == 0
+            os.environ['PULSE_SINK'] = 'frdp_playback'
+            env.pop('PULSE_SINK', None)
             xvfb = launch(['Xvfb', '-displayfd', '1', '-screen', '0', '640x480x24', '-noreset', '-nolisten', 'tcp'],
                           'xvfb', stdout=S.PIPE, text=True)
             display = xvfb.stdout.readline().strip()
@@ -92,7 +94,7 @@ def run():
             progress('Xvfb ready')
             env['DISPLAY'] = ':' + display
             server = launch(['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', '0',
-                             '--capture-backend', 'x11', '--no-input', '--audio-monitor', 'frdp_source.monitor'],
+                             '--capture-backend', 'x11', '--no-input'],
                             'server', env=env, stdout=S.PIPE, text=True)
             ready = []
             def read_server():
@@ -148,14 +150,14 @@ def run():
                 assert session, C.string_at(error).decode() if error.value else 'connect failed'
                 progress(f'cycle {cycle} connected')
                 initial = snapshot()['audio']
-                assert initial['available'] and not initial['requested'] and initial['received_packets'] == 0
+                assert initial['available'] and initial['requested']
                 record_path = output / f'playback-{cycle}.raw'
                 record_file = record_path.open('wb')
                 logs.append(record_file)
                 recorder = launch(['parec', '--raw', '--format=s16le', '--rate=48000', '--channels=2',
                                    '--device=frdp_playback.monitor', '--latency-msec=40'],
                                   f'recorder-{cycle}', env=env, stdout=record_file)
-                assert api.frdp_session_set_audio(session, 1) == 0
+                # Default playback must work without an explicit client enable.
                 tone_player = launch(['paplay', '--raw', '--format=s16le', '--rate=48000', '--channels=2',
                                       '--device=frdp_source', str(tone_file)], f'tone-{cycle}', env=env, stdout=S.DEVNULL)
                 def enough():

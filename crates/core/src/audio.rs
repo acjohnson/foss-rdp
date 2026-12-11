@@ -46,12 +46,13 @@ fn utility(name: &str) -> Command {
     command
 }
 pub fn valid_monitor(name: &str) -> bool {
-    name.ends_with(".monitor")
-        && name.len() <= 256
-        && !name.starts_with('-')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    name == "@DEFAULT_MONITOR@"
+        || (name.ends_with(".monitor")
+            && name.len() <= 256
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
 }
 pub struct PulseCapture {
     process: Process,
@@ -195,6 +196,7 @@ mod tests {
             assert!(!valid_monitor(name));
         }
         assert!(valid_monitor("foss_rdp_test.monitor"));
+        assert!(valid_monitor("@DEFAULT_MONITOR@"));
     }
     fn fake_playback() -> PulsePlayback {
         let mut process = Process(

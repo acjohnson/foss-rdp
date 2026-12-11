@@ -26,7 +26,7 @@ impl AudioSession {
         if format != AUDIO_FORMAT {
             return Err("unsupported audio format".into());
         }
-        let monitor = monitor.ok_or("server has not opted in to system audio")?;
+        let monitor = monitor.ok_or("system audio is disabled on the server")?;
         #[cfg(target_os = "linux")]
         {
             self.capture =

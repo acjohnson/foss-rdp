@@ -20,7 +20,8 @@ OPTIONS:
       --capture-backend NAME  auto, x11, wayland, dxgi, or screenkit (platform-dependent)
       --input-backend NAME    auto, x11, wayland, sendinput, or cgevent (platform-dependent)
       --no-input              Ignore all remote input (view-only)
-      --audio-monitor NAME    Opt in to sharing this Linux output .monitor source
+      --audio-monitor NAME    Choose Linux output .monitor (default: default output)
+      --no-audio              Disable system-output audio
       --log FILTER            tracing filter, e.g. info or foss_rdp_server=debug
 
 CLI options override FOSS_RDP_ADDR, FOSS_RDP_FPS, FOSS_RDP_BITRATE,
@@ -30,6 +31,11 @@ This server has no authentication or encryption: use only on a trusted network.
 ";
 
 const SPECS: &[OptionSpec] = &[
+    OptionSpec {
+        name: "no-audio",
+        short: None,
+        takes_value: false,
+    },
     OptionSpec {
         name: "audio-monitor",
         short: None,
@@ -213,7 +219,16 @@ where
         .map(str::to_owned)
         .or_else(|| env("RUST_LOG"))
         .unwrap_or_else(|| "foss_rdp_server=info,info".into());
-    let audio_monitor = args.value("audio-monitor").map(str::to_owned);
+    if args.flag("no-audio") && args.value("audio-monitor").is_some() {
+        return Err("--no-audio cannot be combined with --audio-monitor".into());
+    }
+    let audio_monitor = if args.flag("no-audio") {
+        None
+    } else {
+        args.value("audio-monitor")
+            .map(str::to_owned)
+            .or_else(|| cfg!(target_os = "linux").then(|| "@DEFAULT_MONITOR@".to_owned()))
+    };
     if let Some(name) = &audio_monitor {
         #[cfg(target_os = "linux")]
         if !foss_rdp_core::audio::valid_monitor(name) {

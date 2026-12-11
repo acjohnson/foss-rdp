@@ -310,36 +310,16 @@ class _ViewerPageState extends State<ViewerPage> {
     }
   }
 
-  Future<void> _toggleAudio() async {
+  void _toggleAudio() {
     final enabled = _audio['requested'] == true;
-    if (!enabled) {
-      final approved = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Play remote system audio?'),
-          content: const Text(
-            'The server has opted in to sharing an output monitor. Audio may contain private notifications or conversations. This does not enable microphone capture. Playback is best-effort; A/V sync is not guaranteed.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Play audio'),
-            ),
-          ],
-        ),
-      );
-      if (approved != true || !mounted) return;
-    }
     try {
       _session.setAudio(!enabled);
       setState(() => _audio = _session.audioStatus);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$error')));
       }
     }
   }

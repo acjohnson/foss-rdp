@@ -9,29 +9,34 @@ server). Native PipeWire without Pulse compatibility, portal-only audio,
 non-Linux playback and the Rust CLI viewer are not implemented. They remain
 video-only. No new compile-time Pulse library dependency is required.
 
-Audio is **off by default at both ends**. On the server, inspect
-`pactl list short sources` and explicitly select an output-monitor source:
+Audio is **enabled by default** on supported Linux servers and Flutter clients.
+The server uses Pulse's `@DEFAULT_MONITOR@`: the monitor of the default output
+sink, **not** the default recording source or microphone. Capture starts when an
+audio-capable client requests playback; the Linux Flutter client does this
+automatically after video negotiation. There is no additional confirmation dialog.
+
+Use **Mute remote audio** in the viewer to stop remote capture/playback, or click
+again to resume. The control appears only when both peers support this audio
+format. Errors are audio-only: video continues, the toggle shows an error, and
+retry is available through the control. Mute is per session; new connections
+default to audio enabled.
+
+Server overrides:
 
 ```sh
-foss-rdp-server --audio-monitor alsa_output.YOUR_OUTPUT.monitor
+foss-rdp-server --no-audio                         # video/input only
+foss-rdp-server --audio-monitor YOUR_OUTPUT.monitor # specific output monitor
 ```
 
-This is server-local consent to share that output monitor with clients that
-request it; it applies to **all connections to that server instance**. It is not
-a per-connection permission dialog. Do not use this option unless system audio
-(including private notifications/conversations) may be shared. Only explicit
-`.monitor` names are accepted; there is no default-source/microphone fallback.
-A misconfigured source fails audio rather than selecting another source.
-
-In the Linux Flutter viewer, click **Play remote audio**, read the consent dialog
-and confirm playback. The toggle is shown only when the server advertises the
-supported optional format and the native viewer is Linux. Click **Mute remote
-audio** to stop capture/playback. Audio-only failures appear in the toggle's
-error tooltip and the **Client timing** JSON audio section; video continues.
-Retry requires explicit playback opt-in. Disconnect/stream stop also releases
-audio processes. Use ordinary desktop audio settings to choose the client's
-output device; `paplay` follows the default Pulse output (or `PULSE_SINK`). Avoid
-routing that output back into the server's chosen monitor on the same machine.
+The server's audio setting applies to all connections to that instance. System
+output may contain private notifications or conversations. Explicit monitor
+names must end in `.monitor`; there is no microphone/default-source fallback.
+Unavailable devices or missing utilities report an audio error rather than
+selecting a recording source. Default monitor selection happens when capture
+starts; an already running stream does not automatically switch output devices.
+Use ordinary desktop audio settings to choose the client's output device;
+`paplay` follows the default Pulse output (or `PULSE_SINK`). Avoid routing that
+output back into the server's selected monitor on the same machine.
 
 **There is still no network authentication/encryption.** Use only on trusted
 networks or over an independently secured tunnel. Capture/input permission is
@@ -43,7 +48,8 @@ implemented. Physical speaker/headphone validation remains separate from CI.
 Protocol v1 Hello optionally includes `audio` with the exact capability
 `pcm_s16le_48000_stereo_20ms_v1`. Missing capability means audio unavailable.
 Older clients ignore the optional field and never receive new audio messages
-unless they explicitly send `StartAudio` with this exact format. New clients
+unless they send `StartAudio` with this exact format. Supported Linux Flutter
+clients request it automatically. New clients
 never send audio controls to peers lacking the capability. Stop is explicit.
 The C ABI adds `frdp_session_set_audio`; existing frame/stream-info layouts are
 unchanged. Ship the Flutter client with its matching native bridge.
@@ -84,7 +90,7 @@ virtual sinks. Distinct 440/660 Hz left/right tones go to the source sink; the
 production Rust server captures only its monitor, transmits PCM over the real
 transport, and the production native FFI receives/plays into a separate sink.
 Recorded output must contain the correct tones in both channels. Video frames
-are polled and checked concurrently. The probe covers default-off, mute,
+are polled and checked concurrently. The probe covers default-on operation, mute,
 reconnect and audio-daemon loss while video continues. It saves only generated
 synthetic data to `linux-audio-evidence`, excluded from release assets.
 
