@@ -32,7 +32,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # M1 media/platform stack
-x11rb = { version = "0.13", features = ["xtest", "shm"] } # pure-Rust X11 client (X11 + Xlibre)
+x11rb = { version = "0.13", features = ["xtest", "shm", "damage"] } # pure-Rust X11 client (X11 + Xlibre)
 libc = "0.2"
 openh264 = "0.9"      # BSD-2 H.264 encoder/decoder (bundled Cisco source)
 minifb = "0.29"       # minimal cross-platform window for the CLI viewer

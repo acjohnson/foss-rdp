@@ -6,6 +6,8 @@
 //! `ARCHITECTURE.md` §9).
 
 mod cli;
+mod frame_policy;
+mod pipeline_metrics;
 
 use std::env;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,7 +52,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let filter = tracing_subscriber::EnvFilter::try_new(&config.log)
         .map_err(|error| format!("invalid --log filter: {error}"))?;
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .init();
 
     let listener = TcpListener::bind(&config.address).await?;
     info!("foss-rdp server listening on {}", listener.local_addr()?);
@@ -80,17 +85,32 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
     let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(8);
     let (writer_finished_tx, mut writer_finished) = oneshot::channel();
     let writer_task = tokio::spawn(async move {
+        let mut write_time = pipeline_metrics::Histogram::default();
+        let mut stamp_age = pipeline_metrics::Histogram::default();
         while let Some(msg) = out_rx.recv().await {
+            if let ServerMessage::VideoFrame { pts_us, .. } = &msg {
+                // Both timestamps originate in this server process. This
+                // includes encode + admission + queue dwell, not network time.
+                stamp_age.observe(Duration::from_micros(
+                    foss_rdp_core::capture::now_us().saturating_sub(*pts_us),
+                ));
+            }
+            let write_at = Instant::now();
             // A peer that stops reading must not retain its capture worker
             // indefinitely. Timed-out partial frames cannot be resumed safely.
-            if !matches!(
-                tokio::time::timeout(Duration::from_secs(5), writer.send(&msg)).await,
-                Ok(Ok(()))
-            ) {
+            let result = tokio::time::timeout(Duration::from_secs(5), writer.send(&msg)).await;
+            write_time.observe(write_at.elapsed());
+            if !matches!(result, Ok(Ok(()))) {
                 warn!("socket writer failed or exceeded 5s deadline");
                 break;
             }
         }
+        info!(
+            "M4_WRITER_JSON {}",
+            serde_json::json!({"schema_version": 1,
+            "serialize_and_socket_write": write_time.json(),
+            "capture_stamp_age_at_write_start": stamp_age.json()})
+        );
         let _ = writer_finished_tx.send(());
     });
     // Also covers handshake errors/early returns, not only normal teardown.
@@ -293,29 +313,37 @@ impl Drop for AbortOnDrop {
 
 // Cancellation-aware blocking-side queue admission. Never discard an H.264
 // delta frame and then continue the stream: admission failure ends the worker.
-fn enqueue_stream(
-    tx: &mpsc::Sender<ServerMessage>,
-    mut message: ServerMessage,
+fn reserve_stream<'a>(
+    tx: &'a mpsc::Sender<ServerMessage>,
     stop: &AtomicBool,
-) -> Result<(), ()> {
-    // 8 queued video messages, each at most 2 MiB encoded. JSON expansion
-    // and one in-flight writer buffer are additional bounded transport work.
-    if matches!(&message, ServerMessage::VideoFrame { data, .. } if data.len() > 2 * 1024 * 1024) {
-        warn!("encoded frame exceeds 2 MiB admission limit; ending stream");
-        return Err(());
-    }
+) -> Result<mpsc::Permit<'a, ServerMessage>, ()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
             return Err(());
         }
-        match tx.try_send(message) {
-            Ok(()) => return Ok(()),
+        match tx.try_reserve() {
+            Ok(permit) => return Ok(permit),
             Err(mpsc::error::TrySendError::Closed(_)) => return Err(()),
-            Err(mpsc::error::TrySendError::Full(returned)) => message = returned,
+            Err(mpsc::error::TrySendError::Full(_)) => {}
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+const MAX_VIDEO_BYTES: usize = 2 * 1024 * 1024;
+
+fn enqueue_stream(
+    tx: &mpsc::Sender<ServerMessage>,
+    message: ServerMessage,
+    stop: &AtomicBool,
+) -> Result<(), ()> {
+    if matches!(&message, ServerMessage::VideoFrame { data, .. } if data.len() > MAX_VIDEO_BYTES) {
+        warn!("encoded frame exceeds 2 MiB admission limit; ending stream");
+        return Err(());
+    }
+    reserve_stream(tx, stop)?.send(message);
+    Ok(())
 }
 
 /// A running capture→encode→send pipeline.
@@ -550,32 +578,57 @@ fn stream_loop(
     let _cancel_input_on_exit = CancelOnDrop(input_cancel);
     let period = Duration::from_nanos(1_000_000_000 / u64::from(fps));
     let mut next = Instant::now();
-    let mut n: u64 = 0;
-    let mut t_capture_ms: u64 = 0;
-    let mut t_encode_ms: u64 = 0;
-    let mut t_send_ms: u64 = 0;
-    let mut t_start = Instant::now();
+    let origin = Instant::now();
+    let mut policy = frame_policy::FramePolicy::new();
+    let mut metrics = pipeline_metrics::PipelineMetrics::default();
 
     while !stop.load(Ordering::Relaxed) {
-        // Capture and codec have distinct error types; unify at this seam.
+        // Reserve BEFORE capture/encode, so congestion waits do not age a
+        // freshly encoded frame. Never drop encoded deltas to catch up.
+        let reservation_at = Instant::now();
+        let reserved = reserve_stream(&tx, &stop);
+        metrics.admission.observe(reservation_at.elapsed());
+        let Ok(permit) = reserved else {
+            break;
+        };
+        let now = origin.elapsed();
         let t0 = Instant::now();
-        let captured = capture.capture();
-        let t1 = Instant::now();
-        let outcome: Result<Option<(u64, foss_rdp_core::codec::EncodedFrame)>, String> =
-            match captured {
-                Ok(frame) => {
-                    let pts_us = frame.timestamp_us;
-                    encoder
-                        .encode(&frame)
-                        .map(|encoded| encoded.map(|e| (pts_us, e)))
-                        .map_err(|e| e.to_string())
-                }
-                Err(err) => Err(err.to_string()),
+        let captured = capture.capture_if_changed(policy.refresh_due(now));
+        metrics.capture.observe(t0.elapsed());
+        metrics.attempts += 1;
+        let outcome: Result<Option<(u64, foss_rdp_core::codec::EncodedFrame)>, String> = (|| {
+            let Some(frame) = captured.map_err(|e| e.to_string())? else {
+                metrics.native_skipped += 1;
+                return Ok(None);
             };
-        let t2 = Instant::now();
-        t_capture_ms += t1.duration_since(t0).as_millis() as u64;
-        t_encode_ms += t2.duration_since(t1).as_millis() as u64;
-
+            if stop.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            let compare_at = Instant::now();
+            let needed = policy
+                .needs_encode(&frame, now)
+                .map_err(|e| e.to_string())?;
+            metrics.compare.observe(compare_at.elapsed());
+            if !needed {
+                metrics.unchanged_skipped += 1;
+                return Ok(None);
+            }
+            if policy.refresh_due(now) {
+                encoder.force_keyframe();
+            }
+            let encode_at = Instant::now();
+            let result = encoder.encode(&frame).map_err(|e| e.to_string())?;
+            metrics.encode.observe(encode_at.elapsed());
+            let Some(encoded) = result else {
+                return Ok(None);
+            };
+            let pts_us = frame.timestamp_us;
+            policy.encoded(frame, now, encoded.key_frame);
+            metrics.encoded += 1;
+            metrics.keyframes += u64::from(encoded.key_frame);
+            Ok(Some((pts_us, encoded)))
+        })(
+        );
         match outcome {
             Ok(Some((pts_us, encoded))) => {
                 let msg = ServerMessage::VideoFrame {
@@ -583,40 +636,23 @@ fn stream_loop(
                     key_frame: encoded.key_frame,
                     data: encoded.data,
                 };
-                let t3 = Instant::now();
-                if enqueue_stream(&tx, msg, &stop).is_err() {
-                    break; // client gone
+                if matches!(&msg, ServerMessage::VideoFrame { data, .. } if data.len() > MAX_VIDEO_BYTES)
+                {
+                    warn!("encoded frame exceeds 2 MiB admission limit; ending stream");
+                    break;
                 }
-                t_send_ms += Instant::now().duration_since(t3).as_millis() as u64;
-                n += 1;
+                permit.send(msg);
             }
-            Ok(None) => {} // encoder buffered; nothing to send yet
+            Ok(None) => {
+                drop(permit);
+            }
             Err(err) => {
                 warn!("stream stopped: {err}");
-                let _ = enqueue_stream(
-                    &tx,
-                    ServerMessage::Error {
-                        message: format!("stream aborted: {err}"),
-                    },
-                    &stop,
-                );
+                permit.send(ServerMessage::Error {
+                    message: format!("stream aborted: {err}"),
+                });
                 break;
             }
-        }
-
-        if n >= 30 {
-            info!(
-                fps = (n as f64 / t_start.elapsed().as_secs_f64()).round(),
-                avg_capture_ms = t_capture_ms / n,
-                avg_encode_ms = t_encode_ms / n,
-                avg_send_ms = t_send_ms / n,
-                "stage timing"
-            );
-            n = 0;
-            t_capture_ms = 0;
-            t_encode_ms = 0;
-            t_send_ms = 0;
-            t_start = Instant::now();
         }
 
         next += period;
@@ -891,10 +927,29 @@ mod tests {
                     "{started:?}"
                 );
                 let frame = client.recv_message::<ServerMessage>().await.unwrap();
+                let Some(ServerMessage::VideoFrame {
+                    data,
+                    key_frame,
+                    pts_us,
+                }) = frame
+                else {
+                    panic!("expected first video frame");
+                };
                 assert!(
-                    matches!(frame, Some(ServerMessage::VideoFrame { .. })),
-                    "{frame:?}"
+                    key_frame,
+                    "each new/restarted stream needs an independent first frame"
                 );
+                use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
+                let mut decoder = OpenH264Decoder::new().unwrap();
+                let decoded = decoder
+                    .decode(&EncodedFrame {
+                        codec: CodecId::H264,
+                        data,
+                        key_frame,
+                        pts_us,
+                    })
+                    .unwrap();
+                decoded.sanity_check().unwrap();
                 // Headless compositors may send no damage after the first
                 // frame. Ensure a static desktop outlives the old 15s timeout.
                 if attempt == 0 && std::env::var_os("WAYLAND_DISPLAY").is_some() {

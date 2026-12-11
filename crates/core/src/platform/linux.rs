@@ -5,8 +5,8 @@
 //!   straight into a process-shared segment), with automatic fallback to
 //!   plain `GetImage` over the socket. Input via the XTEST extension.
 //!   Xlibre is API-compatible with X11 and uses this exact code path.
-//!   Damage-driven capture (skip frames when nothing changed) is the next
-//!   optimization after M1 (see ARCHITECTURE.md §3.2).
+//!   XDamage can skip pixel reads on unchanged desktops, with periodic forced
+//!   reads and automatic full-capture fallback when unavailable.
 //! * **Wayland** (M2): capture through ashpd's xdg-desktop-portal
 //!   ScreenCast API and PipeWire; input through the RemoteDesktop portal.
 //!   Portal consent and session lifetime remain under compositor control.
@@ -17,9 +17,11 @@
 use std::collections::HashMap;
 
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::damage::{ConnectionExt as _, ReportLevel};
 use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, ImageOrder, Window};
 use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
 use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat};
@@ -189,6 +191,7 @@ pub struct X11Capture {
     byte_swap: bool,
     /// `Some` when MIT-SHM setup succeeded.
     shm: Option<ShmState>,
+    damage: Option<u32>,
 }
 
 impl X11Capture {
@@ -209,6 +212,15 @@ impl X11Capture {
         let byte_swap = conn.setup().image_byte_order == ImageOrder::MSB_FIRST;
 
         let shm = setup_shm(&conn, width, height);
+        let damage = (|| {
+            conn.damage_query_version(1, 1).ok()?.reply().ok()?;
+            let id = conn.generate_id().ok()?;
+            conn.damage_create(id, root, ReportLevel::NON_EMPTY)
+                .ok()?
+                .check()
+                .ok()?;
+            Some(id)
+        })();
         tracing::info!(
             backend = if shm.is_some() {
                 "x11-shm"
@@ -217,6 +229,7 @@ impl X11Capture {
             },
             width,
             height,
+            native_damage = damage.is_some(),
             "X11 capture opened"
         );
 
@@ -227,6 +240,7 @@ impl X11Capture {
             height,
             byte_swap,
             shm,
+            damage,
         })
     }
 
@@ -279,6 +293,39 @@ impl Capture for X11Capture {
 
     fn dimensions(&self) -> (u32, u32) {
         (self.width as u32, self.height as u32)
+    }
+
+    fn capture_if_changed(&mut self, force: bool) -> Result<Option<Frame>, CaptureError> {
+        let Some(damage) = self.damage else {
+            return self.capture().map(Some);
+        };
+        let mut changed = force;
+        while let Some(event) = self
+            .conn
+            .poll_for_event()
+            .map_err(|e| CaptureError::Failed(e.to_string()))?
+        {
+            if matches!(event, Event::DamageNotify(event) if event.damage == damage) {
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(None);
+        }
+        // Clear BEFORE reading: damage arriving during/after capture remains
+        // signalled for the next poll. Never clear a new update after reading.
+        let cleared = self
+            .conn
+            .damage_subtract(damage, 0u32, 0u32)
+            .ok()
+            .and_then(|cookie| cookie.check().ok())
+            .is_some();
+        if !cleared {
+            tracing::warn!("XDamage unavailable; falling back to full-frame polling");
+            let _ = self.conn.damage_destroy(damage);
+            self.damage = None;
+        }
+        self.capture().map(Some)
     }
 
     fn capture(&mut self) -> Result<Frame, CaptureError> {
@@ -343,6 +390,10 @@ impl Capture for X11Capture {
 
 impl Drop for X11Capture {
     fn drop(&mut self) {
+        if let Some(damage) = self.damage.take() {
+            let _ = self.conn.damage_destroy(damage);
+            let _ = self.conn.flush();
+        }
         if let Some(shm) = self.shm.take() {
             let _ = self.conn.shm_detach(shm.shmseg);
             let _ = self.conn.flush();
@@ -571,6 +622,51 @@ impl InputInjector for X11Input {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires isolated Xvfb and explicit FOSS_RDP_DAMAGE_EXPECT"]
+    fn x11_damage_skips_reads_and_preserves_forced_refresh() {
+        let Ok(expected) = std::env::var("FOSS_RDP_DAMAGE_EXPECT") else {
+            return;
+        };
+        let mut capture = super::X11Capture::open(None).unwrap();
+        assert_eq!(capture.damage.is_some(), expected == "1");
+        assert!(capture.capture_if_changed(true).unwrap().is_some());
+        if expected == "1" {
+            assert!(capture.capture_if_changed(false).unwrap().is_none());
+        } else {
+            assert!(capture.capture_if_changed(false).unwrap().is_some());
+        }
+        capture
+            .conn
+            .change_window_attributes(
+                capture.root,
+                &x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
+                    .background_pixel(0x00ff00),
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        capture
+            .conn
+            .clear_area(false, capture.root, 0, 0, 0, 0)
+            .unwrap()
+            .check()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let changed = loop {
+            if let Some(frame) = capture.capture_if_changed(false).unwrap() {
+                break frame;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missed XDamage update"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(&changed.data[..3], &[0, 255, 0]);
+        assert!(capture.capture_if_changed(true).unwrap().is_some());
+    }
+
     use super::*;
     use std::time::Duration;
 

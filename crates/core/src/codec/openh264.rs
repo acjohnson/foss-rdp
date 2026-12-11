@@ -24,6 +24,11 @@ pub struct OpenH264Encoder {
 }
 
 impl OpenH264Encoder {
+    /// Request an IDR for the next encode (wall-clock refresh, not frame count).
+    pub fn force_keyframe(&mut self) {
+        self.encoder.force_intra_frame();
+    }
+
     /// Create an encoder for screen-content streaming.
     ///
     /// * `fps` — target frame rate (signals rate control and timing)
@@ -189,6 +194,25 @@ mod tests {
             r > 180 && g < 80 && b < 80 && a == 255,
             "pixel = {r},{g},{b},{a}"
         );
+    }
+
+    #[test]
+    fn forced_refresh_is_independently_decodable() {
+        let mut encoder = OpenH264Encoder::new(30, 4_000_000).unwrap();
+        for i in 0..3 {
+            encoder.encode(&solid_frame(0, 0, 255, i)).unwrap();
+        }
+        encoder.force_keyframe();
+        let encoded = encoder
+            .encode(&solid_frame(255, 0, 0, 1_000_000))
+            .unwrap()
+            .unwrap();
+        assert!(encoded.key_frame);
+        let mut fresh_decoder = OpenH264Decoder::new().unwrap();
+        let frame = fresh_decoder.decode(&encoded).unwrap();
+        assert_eq!((frame.width, frame.height), (64, 48));
+        let center = 24 * frame.stride + 32 * 4;
+        assert!(frame.data[center + 2] > 180 && frame.data[center] < 80);
     }
 
     #[test]
