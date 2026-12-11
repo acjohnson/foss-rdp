@@ -48,7 +48,7 @@ async fn smoke_options_reach_the_server() {
         let mut connection = FramedConnection::from_stream(stream);
         let hello = connection.recv_message::<ClientMessage>().await.unwrap();
         assert!(matches!(hello, Some(ClientMessage::Hello { client_name, .. }) if client_name == "cli-test"));
-        connection.send(&ServerMessage::Hello { version: PROTOCOL_VERSION, server_name: "test".into(), auth_required: false }).await.unwrap();
+        connection.send(&ServerMessage::Hello { version: PROTOCOL_VERSION, server_name: "test".into(), auth_required: false, audio: None }).await.unwrap();
         for _ in 0..2 {
             let Some(ClientMessage::Ping { seq }) = connection.recv_message::<ClientMessage>().await.unwrap() else { panic!("expected ping") };
             connection.send(&ServerMessage::Pong { seq }).await.unwrap();

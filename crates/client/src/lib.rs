@@ -41,6 +41,7 @@ pub struct Client {
     next_seq: u64,
     /// Name announced by the server in the handshake.
     pub server_name: String,
+    pub audio_format: Option<String>,
 }
 
 impl Client {
@@ -57,6 +58,7 @@ impl Client {
             Some(ServerMessage::Hello {
                 version,
                 server_name,
+                audio,
                 ..
             }) => {
                 if version != PROTOCOL_VERSION {
@@ -66,6 +68,7 @@ impl Client {
                     conn,
                     next_seq: 0,
                     server_name,
+                    audio_format: audio,
                 })
             }
             Some(ServerMessage::Error { message }) => Err(ClientError::Server(message)),

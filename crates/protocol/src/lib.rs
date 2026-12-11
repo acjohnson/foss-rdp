@@ -11,6 +11,7 @@
 //! encoding is planned before v1.0 (see `ARCHITECTURE.md` — the framing
 //! layer makes that a localized change).
 
+pub mod audio;
 pub mod framing;
 pub mod messages;
 

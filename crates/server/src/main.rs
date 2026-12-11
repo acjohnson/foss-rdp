@@ -5,6 +5,7 @@
 //! Wayland/portal capture and hardware encoders arrive in M2 (see
 //! `ARCHITECTURE.md` §9).
 
+mod audio;
 mod cli;
 mod frame_policy;
 mod pipeline_metrics;
@@ -148,6 +149,10 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
                     server_name: config.name.clone(),
                     // Pairing/token authentication is planned (ARCHITECTURE.md §5).
                     auth_required: false,
+                    audio: config
+                        .audio_monitor
+                        .as_ref()
+                        .map(|_| foss_rdp_protocol::audio::AUDIO_FORMAT.to_owned()),
                 })
                 .await
                 .ok();
@@ -167,12 +172,22 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
     }
 
     // --- Session loop --------------------------------------------------
+    let mut audio = audio::AudioSession::default();
+    let mut audio_tick = tokio::time::interval(Duration::from_millis(5));
+    audio_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut input: Option<InputJob> = None;
     let mut input_disabled = false;
     let mut job: Option<StreamJob> = None;
 
     let result = loop {
         let received = tokio::select! {
+            _ = audio_tick.tick() => {
+                if let Err(message) = audio.tick(&out_tx) {
+                    audio.stop();
+                    let _ = out_tx.send(ServerMessage::AudioError { message }).await;
+                }
+                continue;
+            }
             result = reader.recv_message::<ClientMessage>() => result,
             _ = &mut writer_finished => break Ok(()),
             _ = async {
@@ -191,6 +206,28 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
             Err(err) => break Err(err),
         };
         match msg {
+            ClientMessage::StartAudio { format } => {
+                let result = if job.is_none() {
+                    Err("start video before audio".into())
+                } else {
+                    audio.start(config.audio_monitor.as_deref(), &format)
+                };
+                let reply = match result {
+                    Ok(()) => ServerMessage::AudioStarted {
+                        format: foss_rdp_protocol::audio::AUDIO_FORMAT.into(),
+                    },
+                    Err(message) => ServerMessage::AudioError { message },
+                };
+                if out_tx.send(reply).await.is_err() {
+                    break Ok(());
+                }
+            }
+            ClientMessage::StopAudio => {
+                audio.stop();
+                if out_tx.send(ServerMessage::AudioStopped).await.is_err() {
+                    break Ok(());
+                }
+            }
             ClientMessage::Ping { seq } => {
                 if out_tx.send(ServerMessage::Pong { seq }).await.is_err() {
                     break Ok(());
@@ -217,6 +254,7 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
                 }
             }
             ClientMessage::StopStream => {
+                audio.stop();
                 drop(input.take());
                 stop_stream(&mut job).await;
                 if out_tx.send(ServerMessage::StreamStopped).await.is_err() {
@@ -276,6 +314,7 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
     // --- Teardown ------------------------------------------------------
     // Cancel before awaiting capture teardown: a permission prompt must not
     // remain live after the connection has gone away.
+    audio.stop();
     drop(input.take());
     stop_stream(&mut job).await;
     drop(out_tx);

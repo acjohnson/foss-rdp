@@ -21,3 +21,6 @@ pub use capture::{Capture, Frame, PixelFormat};
 pub use codec::{CodecId, EncodedFrame, VideoDecoder, VideoEncoder};
 pub use input::InputInjector;
 pub use render::FrameRenderer;
+
+#[cfg(target_os = "linux")]
+pub mod audio;
