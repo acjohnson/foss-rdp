@@ -13,8 +13,10 @@ ui.Image? currentImage() {
   ui.Image? result;
   void visit(Element element) {
     final widget = element.widget;
-    if (widget is RawImage && widget.image != null)
+    if (widget is RawImage && widget.image != null) {
+      result?.dispose();
       result = widget.image!.clone();
+    }
     element.visitChildren(visit);
   }
 
@@ -37,16 +39,18 @@ Future<void> main() async {
       final dart = report['dart_flutter']! as Map<String, Object?>;
       final raster =
           dart['viewer_active_flutter_raster']! as Map<String, Object?>;
-      if (session.timings.imageCallbacks < 3 || (raster['samples']! as int) < 1)
+      if (session.timings.imageCallbacks < 3 || (raster['samples']! as int) < 1) {
         continue;
+      }
       final image = currentImage();
       if (image == null) continue;
       try {
         final pixels = await image.toByteData(
           format: ui.ImageByteFormat.rawRgba,
         );
-        if (pixels == null)
+        if (pixels == null) {
           throw StateError('UI image readback returned no pixels');
+        }
         final index =
             ((image.height ~/ 2) * image.width + image.width ~/ 2) * 4;
         final rgb = [
@@ -56,8 +60,9 @@ Future<void> main() async {
         ];
         final expected = [0x22, 0x66, 0xaa];
         for (var i = 0; i < 3; i++) {
-          if ((rgb[i] - expected[i]).abs() > 35)
+          if ((rgb[i] - expected[i]).abs() > 35) {
             throw StateError('UI image does not match synthetic source: $rgb');
+          }
         }
         final native = report['native']! as Map<String, dynamic>;
         if ((native['decode']['samples'] as int) < 3 ||

@@ -24,8 +24,9 @@ class TimingDistribution {
   int _max = 0;
 
   void observeMicroseconds(int value) {
-    if (value < 0)
+    if (value < 0) {
       throw ArgumentError.value(value, 'value', 'must be nonnegative');
+    }
     _samples++;
     _total += value;
     if (value > _max) _max = value;
