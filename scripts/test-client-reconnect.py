@@ -151,7 +151,13 @@ def run():
                 if kind == 'rust':
                     window = wait(lambda: tool('search', '--name', 'foss-rdp.*127.0.0.1:' + str(connect_port)).stdout.strip().splitlines())[-1]
                 else:
-                    window = wait(lambda: tool('search', '--pid', str(cli.pid)).stdout.strip().splitlines())[-1]
+                    window = wait(lambda: tool('search', '--onlyvisible', '--pid', str(cli.pid)).stdout.strip().splitlines())[-1]
+                # GTK's generated shell can exceed this 640x480 Xvfb screen;
+                # its centered image would put fixed test coordinates in the
+                # letterbox (correctly ignored by production pointer mapping).
+                tool('windowsize', window, '640', '480')
+                tool('windowfocus', window)
+                tool('mousemove', '--window', window, '20', '20')
                 # Exercise production input initialization too, not video-only
                 # resumption. The initial motion triggers backend approval.
                 tool('mousemove', '--window', window, '300', '240')
