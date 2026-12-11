@@ -21,6 +21,7 @@ def run():
     output.mkdir(exist_ok=True)
     processes = []
     streams = []
+    reader_thread = None
     try:
         displays = []
         for name in ('source', 'viewer'):
@@ -50,14 +51,17 @@ def run():
                 match = re.search(r'listening on 127\.0\.0\.1:(\d+)', line)
                 if match:
                     ready.put(match[1])
-        threading.Thread(target=server_log, daemon=True).start()
+        reader_thread = threading.Thread(target=server_log, daemon=True)
+        reader_thread.start()
         port = ready.get(timeout=15)
         # This probe is built only AFTER the production bundle has been uploaded.
         # Never publish the diagnostic entrypoint as the real client.
         with (output / 'probe-build.log').open('w') as build_log:
-            subprocess.run(['flutter', 'build', 'linux', '--release', '--target=tool/client_timing_probe.dart',
-                            '--dart-define=FOSS_RDP_PROBE_PORT=' + port], cwd='flutter', check=True,
+            built = subprocess.run(['flutter', 'build', 'linux', '--release', '--target=tool/client_timing_probe.dart',
+                            '--dart-define=FOSS_RDP_PROBE_PORT=' + port], cwd='flutter', check=False,
                            timeout=300, stdout=build_log, stderr=subprocess.STDOUT)
+        if built.returncode:
+            raise RuntimeError('Flutter probe build failed: ' + (output / 'probe-build.log').read_text(errors='replace')[-2500:])
         bundle = Path('flutter/build/linux/x64/release/bundle')
         shutil.copy2('target/release/libfoss_rdp_ffi.so', bundle / 'lib/libfoss_rdp_ffi.so')
         result = subprocess.run([str((bundle / 'foss_rdp_client').resolve())],
@@ -86,6 +90,9 @@ def run():
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+        if reader_thread is not None:
+            reader_thread.join(timeout=5)
+        for process in processes:
             if process.stdout is not None:
                 process.stdout.close()
         for stream in streams:
@@ -93,4 +100,9 @@ def run():
 
 
 if __name__ == '__main__':
-    run()
+    try:
+        run()
+    except Exception as error:
+        detail = str(error)[-3000:].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+        print('::error::Client timing gate: ' + detail, flush=True)
+        raise
