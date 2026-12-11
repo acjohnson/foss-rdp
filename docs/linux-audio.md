@@ -3,10 +3,14 @@
 ## Scope and prerequisites
 
 The initial path is Linux server → Linux **Rust or Flutter** viewer, using PulseAudio or
-PipeWire's PulseAudio-compatible server through `parec` / `paplay`. Install
-`pulseaudio-utils` on both machines (and a running user Pulse-compatible audio
-server). Native PipeWire without Pulse compatibility, portal-only audio,
-non-Linux playback is not implemented. Non-Linux clients remain video-only. No new compile-time Pulse library dependency is required.
+PipeWire's PulseAudio-compatible server through native `libpulse.so.0`.
+No `paplay`, `parec`, or `pulseaudio-utils` package is required on either machine.
+The runtime library (`libpulse0` on Debian/Ubuntu) and a running user
+Pulse-compatible service are required. It is dynamically loaded, so missing
+native audio support fails audio only, not client/server startup. Native
+PipeWire without Pulse compatibility and non-Linux playback are not implemented.
+Non-Linux clients remain video-only. No compile-time Pulse development package
+is required.
 
 Audio is **enabled by default** on supported Linux servers and Flutter clients.
 The server uses Pulse's `@DEFAULT_MONITOR@`: the monitor of the default output
@@ -34,7 +38,7 @@ Unavailable devices or missing utilities report an audio error rather than
 selecting a recording source. Default monitor selection happens when capture
 starts; an already running stream does not automatically switch output devices.
 Use ordinary desktop audio settings to choose the client's output device;
-`paplay` follows the default Pulse output (or `PULSE_SINK`). Avoid routing that
+Native playback follows the default Pulse output (or `PULSE_SINK`). Avoid routing that
 output back into the server's selected monitor on the same machine.
 
 **There is still no network authentication/encryption.** Use only on trusted
@@ -42,29 +46,24 @@ networks or over an independently secured tunnel. Capture/input permission is
 not audio permission. No microphone recording or automatic device fallback is
 implemented. Physical speaker/headphone validation remains separate from CI.
 
-## Troubleshooting missing playback helpers
+## Troubleshooting native audio
 
-The downloaded Linux bundles do not include the PulseAudio command-line tools.
-A speaker tooltip saying `No such file or directory (os error 2)` on older
-builds can mean the client could not launch `paplay` (or the server could not
-launch `parec`), not that an audio recording is missing. New builds name the
-missing helper and its package explicitly.
+Older releases used `paplay`/`parec`; their `No such file or directory` tooltip
+usually meant a missing helper. Current builds do not spawn either native backend.
+Update **both** server and client (including the Flutter native bridge).
 
-On Debian/Ubuntu, including PipeWire desktops:
+On a PipeWire desktop, keep the existing audio stack and ensure `pipewire-pulse`
+is running in the user's session. Do not replace it with a PulseAudio daemon.
+Run the viewer as your desktop user, not with `sudo`. `PULSE_SERVER` and
+`PULSE_SINK` overrides are supported. If the runtime library is missing, install
+`libpulse0` on Debian/Ubuntu. Errors distinguish missing library, connection
+failure, and bounded connection timeout. After fixing the service, click the
+audio control to retry or reconnect.
 
-```sh
-sudo apt install pulseaudio-utils
-command -v paplay parec
-pactl info
-```
-
-Install the utilities on both machines; do not replace a working PipeWire setup
-with the PulseAudio daemon. PipeWire needs its Pulse-compatible service
-(`pipewire-pulse`). Run the viewer as your desktop user, not with `sudo`.
-After installing, click the audio control to retry (or reconnect). If both tools
-are already available, check that the launched application's PATH includes them
-and that `pactl info` connects to the user's audio server. A helper that starts
-but cannot connect normally produces a different utility-exit error.
+The application mainloop is nonblocking and bounded per tick. Connection setup
+has a five-second deadline; shutdown disconnects native streams immediately
+without waiting for a helper, worker thread, or buffered drain. Queue admission
+still does not measure physical speaker presentation.
 
 ## Negotiation, format and bounds
 
@@ -85,8 +84,8 @@ this is not a 3840-byte total deserialization-memory limit. Uncompressed PCM cos
 192 kB/s before the current JSON byte-array overhead (potentially roughly
 0.8 MB/s before framing), per enabled viewer. Compressed audio is future work.
 
-Server capture uses a nonblocking utility pipe and bounded drain work (at most
-32 packets/tick). Complete packets are admitted in order, including bursts from utility pipe
+Server capture uses a nonblocking native stream and bounded drain work (at most
+32 packets/tick). Complete packets are admitted in order, including bursts from native backend pipe
 buffering; a full shared eight-message transport queue drops audio, **not H.264
 video deltas**. Discarding all but one packet per normal pipe burst would create
 unnecessary audible gaps and is deliberately avoided.
@@ -96,7 +95,7 @@ unstarted packet. A partially written packet is retained to preserve channel /
 sample alignment. Nonblocking writes cannot hold the receive loop waiting for
 an audio device. Utility/OS pipes and the Pulse backend have their own buffers:
 100 ms is **not a global audio latency bound**. Utility requested latency is
-40 ms, not a guaranteed hardware latency. Closing playback discards the utility
+40 ms, not a guaranteed hardware latency. Closing playback discards the native backend
 and its pending application queue rather than draining old sound indefinitely.
 
 Sequence numbers detect backwards/repeated packets and count gaps. Timestamps

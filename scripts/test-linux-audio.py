@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess as S
 import tempfile
 import threading
@@ -66,6 +67,18 @@ def run():
     session = None
     with tempfile.TemporaryDirectory(prefix='frdp-audio-') as temp:
         os.chmod(temp, 0o700)
+        # Fixtures may use CLI tools; application processes must not. Poison
+        # helper names on PATH while invoking fixture tools by absolute path.
+        fixture_tools = {name: shutil.which(name) for name in ('paplay', 'parec')}
+        assert all(fixture_tools.values())
+        denied = Path(temp) / 'denied-helpers'
+        denied.mkdir()
+        marker = Path(temp) / 'helper-was-executed'
+        for name in fixture_tools:
+            helper = denied / name
+            helper.write_text('#!/bin/sh\necho forbidden >> "' + str(marker) + '"\nexit 127\n')
+            helper.chmod(0o755)
+        os.environ['PATH'] = str(denied) + os.pathsep + os.environ['PATH']
         env = dict(os.environ, PULSE_SERVER='unix:' + temp + '/pulse.sock', XDG_RUNTIME_DIR=temp)
         os.environ.update(PULSE_SERVER=env['PULSE_SERVER'], XDG_RUNTIME_DIR=temp)
         def launch(args, name, **kwargs):
@@ -157,11 +170,11 @@ def run():
                 record_path = output / f'playback-{cycle}.raw'
                 record_file = record_path.open('wb')
                 logs.append(record_file)
-                recorder = launch(['parec', '--raw', '--format=s16le', '--rate=48000', '--channels=2',
+                recorder = launch([fixture_tools['parec'], '--raw', '--format=s16le', '--rate=48000', '--channels=2',
                                    '--device=frdp_playback.monitor', '--latency-msec=40'],
                                   f'recorder-{cycle}', env=env, stdout=record_file)
                 # Default playback must work without an explicit client enable.
-                tone_player = launch(['paplay', '--raw', '--format=s16le', '--rate=48000', '--channels=2',
+                tone_player = launch([fixture_tools['paplay'], '--raw', '--format=s16le', '--rate=48000', '--channels=2',
                                       '--device=frdp_source', str(tone_file)], f'tone-{cycle}', env=env, stdout=S.DEVNULL)
                 def enough():
                     report = snapshot()
@@ -189,8 +202,7 @@ def run():
                 progress(f'cycle {cycle} muted')
                 wait_for(lambda: snapshot()['media_timing']['audio']['observations'] == 0)
 
-                # Allow utility/backend/OS buffers to drain, then verify no remote
-                # paplay/parec remains (the test's recorder/source are separate).
+                # Allow backend/OS buffers to drain; native streams must close.
                 time.sleep(1)
                 inputs = pactl('list', 'sink-inputs').stdout
                 assert 'application.name = "foss-rdp"' not in inputs
@@ -220,6 +232,8 @@ def run():
                 progress(f'cycle {cycle} disconnecting')
                 api.frdp_session_disconnect(session)
                 session = None
+            assert not marker.exists(), 'application invoked a forbidden audio helper'
+            print('::notice::Native audio passed with paplay/parec forbidden on application PATH')
             (output / 'acceptance.json').write_text(json.dumps(reports, indent=2) + '\n')
             print('::notice::Linux audio accepted ' + json.dumps([{'signal': r['signal'], 'audio': r['audio'],
                   'media_timing': r['media_timing'], 'video_frames_polled': r['video_frames_polled'],
