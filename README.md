@@ -313,10 +313,10 @@ screenshots are on hold; the artwork above is not a UI screenshot.
 We are investigating a Linux-only replacement for scarce hosted Mac runners.
 Darling now runs the actual cross-built x86_64 Rust FFI dylib through ping,
 streaming, H.264 decoding, pixel validation, and reconnect checks in Linux CI.
-ARM64 macOS and iOS-device static-library object builds also pass. However,
-**the actual Flutter macOS engine currently fails to load** due to a missing
-Darling Metal symbol (`_MTLCommandBufferEncoderInfoErrorKey`) even with a newer
-coherent runtime. Flutter GUI, complete ARM64
-apps, and iOS packaging/runtime are not established, so production Mac jobs
-remain. See [evidence, reproduction, and remaining gates](docs/apple-builds.md).
+ARM64 macOS and iOS-device static-library object builds also pass. The official
+Flutter macOS engine now loads with isolated compatibility additions, including
+a real MPS bilinear compute resize checked against CPU reference pixels in 48
+shared/private-texture cases. **Flutter app launch, presentation, and input are
+not yet established**, nor are complete ARM64 apps or iOS packaging/runtime, so
+production Mac jobs remain. See [evidence, reproduction, and remaining gates](docs/apple-builds.md).
 Flutter screenshots are on hold while this experiment is prioritized.

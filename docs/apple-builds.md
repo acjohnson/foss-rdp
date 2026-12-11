@@ -7,33 +7,65 @@ and smoke-tests the macOS Flutter bundle. Linux, Windows, and Android still wait
 for that job before a synchronized eight-asset edge release. Consolidation reduced
 runner demand but has not eliminated GitHub's ARM capacity timeouts.
 
-## Latest Metal compatibility probe
+## Latest result: real MPS resize and official Flutter engine load pass
 
-Run [48673046400](https://github.com/acjohnson/foss-rdp/actions/runs/48673046400)
-(`c160741`) tested an isolated addition of the missing
-`MTLCommandBufferEncoderInfoErrorKey` NSString constant. The guest checked its
-UTF8String value and that the original `MTLCreateSystemDefaultDevice` export
-remains reachable. The actual engine then advanced to a new unresolved symbol:
-`_OBJC_CLASS_$_MPSImageBilinearScale` in MetalPerformanceShaders. This is still a
-**failed engine load**, not an app build, launch, render, or input result.
-Runtime, real project streaming, and both ARM static-object jobs still passed.
+[Run 48688435864](https://github.com/acjohnson/foss-rdp/actions/runs/48688435864)
+(`62d0aa1`) is **all green**: runtime, real project dylib/network/decode/reconnect,
+both ARM static-object audits, the real MPS compute/readback gate, and official
+matching Flutter macOS engine `dlopen`. Its GUI check explicitly records:
 
-The constant extension is confined to the disposable GUI experiment. A Mach-O
-re-export preserves the original Metal backend; no GPU entry point is replaced.
-The original and experimental hashes, exports, dependencies, and runtime log
-are retained as evidence. LLVM's install-name tool rejected upstream's
-`LC_SEGMENT_SPLIT_INFO`; the experiment now uses a bounded, equal-length
-LC_ID_DYLIB-only rewrite that preserves other bytes. Three new local tests
-cover thin/fat inputs and malformed-input rejection (32 total tests pass).
-These modified unsigned binaries must never be used as release artifacts.
+```text
+Real MPS bilinear compute readback passed 48 shared/private texture cases and 5 rejection tests; official Flutter engine dlopen passed. No app launch/render claim.
+```
 
-The new blocker is substantive: Flutter Impeller's `BlitPassMTL::ResizeTexture`
-constructs `MPSImageBilinearScale` and encodes a texture resize. Darling's current
-MPS headers explicitly state that image kernels are not implemented. Merely
-exporting an empty class would not demonstrate working graphics. Next work
-must implement and pixel-test the required operation, or investigate a genuine
-supported rendering path; do not substitute a successful no-op. Screenshots
-remain on hold and production Apple/eight-asset release gates are unchanged.
+This supersedes the missing Metal diagnostic-key and MPS-class loader failures
+below. **No Flutter app has launched or rendered yet.** The next boundary is a
+Linux-built Dart asset bundle plus a real macOS app shell/engine startup, followed
+by frame presentation and input validation. Screenshots remain on hold.
+
+### What the compatibility additions actually do
+
+- `extend-metal.sh` exports a real `NSString` for
+  `MTLCommandBufferEncoderInfoErrorKey`, independently defined with this value in
+  [PureDarwin](https://github.com/PureDarwin/PureDarwin/blob/0e59641d2b3c676192195c5d7a1b332f41ff1288/src/Tools/pdmtl/objc/MetalExtras.mm).
+  A guest probe checks its UTF8String and the preserved device API export.
+- `extend-mps.sh` adds `MPSImageBilinearScale` with a **real compute shader**.
+  This matches the init/encode calls used by Flutter Impeller's
+  [ResizeTexture](https://github.com/flutter/flutter/blob/c4c314ae4a368b818a96397b99277ae5b911761c/engine/src/flutter/impeller/renderer/backend/metal/blit_pass_mtl.mm).
+  It compiles the shader with Darling's actual Metal compiler, creates a compute
+  pipeline, and encodes texture reads, bilinear interpolation, and texture writes
+  onto the caller's command buffer. It does not CPU-copy a private texture or
+  commit/wait on the caller's command buffer.
+- Supported subset: nonempty, single-sample 2D RGBA8/BGRA8 unorm textures on one
+  device, default pixel-center mapping and edge clamping, with appropriate shader
+  usage. No in-place operation, sRGB/float/other formats, custom transforms,
+  regions, or full MPS API conformance is claimed. Invalid resources/formats/usage
+  and compilation/pipeline failure fail explicitly; other unsupported selectors
+  retain Darling's fail-fast behavior, not a successful no-op.
+- `mps-resize-probe.m` executes and completes actual command buffers, reads back
+  every output pixel, and compares all four channels to an independent
+  double-precision CPU reference (one-byte rounding tolerance). It tests identity,
+  upscale, downscale, odd dimensions, singleton axes, all four RGBA/BGRA format
+  pairs, and both shared and **private** textures. Private cases upload/read back
+  through real blit encoders in the same command buffer. Five rejection tests
+  cover missing arguments/device, in-place operation, destination usage, and R8.
+  This verifies the intended interpolation, not full equivalence to Apple's MPS
+  on physical Macs or application-level presentation.
+- Both additions are Mach-O re-export layers retaining the original frameworks.
+  Original/modified hashes, exports, dependencies, runtime logs, framework engine
+  revision/hash, and the container digest are retained as experiment evidence.
+  No unresolved-symbol suppression or fake Flutter engine is used.
+
+LLVM's install-name tool rejected upstream's `LC_SEGMENT_SPLIT_INFO`, so the
+experiment uses a bounded, equal-length LC_ID_DYLIB-only rewrite preserving other
+bytes. Thin/fat and malformed-input tests are included in the **32 passing local
+Python tests**. The small ABI header is SDK-free and confined to this x86_64
+probe. Modified unsigned frameworks must never be used as release artifacts.
+
+First implementation run [48687928405](https://github.com/acjohnson/foss-rdp/actions/runs/48687928405)
+(`bd59698`) already passed 24 shared-texture cases and engine loading, but its
+separate streaming job failed during dependency installation before project
+compilation; it must not be described as an all-green workflow.
 
 ## Can Linux replace the Apple runner?
 
@@ -191,9 +223,9 @@ that concurrency rule. The current eight-asset release gate remains unchanged.
 ## Follow-up: networking, Flutter runtime, and ARM64/iOS (PR #12)
 
 [Run 48663164705](https://github.com/acjohnson/foss-rdp/actions/runs/48663164705),
-commit `23d7593`, gives the following results. **The overall workflow is red**
-because the real Flutter engine loader check fails; this is not hidden behind
-`continue-on-error` or reported as release-ready.
+commit `23d7593`, gave the following historical results. That workflow was red
+because its real Flutter engine loader check failed; it was not hidden behind
+`continue-on-error`. See the latest result above for the subsequent loader pass.
 
 | Boundary | Result |
 | --- | --- |
@@ -258,7 +290,7 @@ provide a linked macOS ARM64 dylib, a Flutter framework/app, signing, or an iOS
 runtime. The pinned Darling runtime and execution tests here are x86_64; no ARM
 execution/emulation has been demonstrated.
 
-### Flutter engine: exact current blocker
+### Historical Flutter engine blocker: old runtime Security symbol
 
 The Linux job fetches the official `darwin-x64-release/framework.zip` matching
 the installed Flutter SDK's engine revision, records the version, revision,
@@ -299,7 +331,7 @@ complete SDK-free Flutter/Xcode replacement has been demonstrated. Apple jobs
 and the existing eight-asset production release gate therefore remain unchanged.
 
 
-### Newer coherent Darling: Metal is the current GUI blocker
+### Historical newer-runtime blocker: missing Metal diagnostic key
 
 [Run 48665100748](https://github.com/acjohnson/foss-rdp/actions/runs/48665100748)
 tests a coherent newer upstream package set rather than patching private crypto
@@ -320,14 +352,13 @@ Referenced from: FlutterMacOS (built for Mac OS X 12.0)
 Expected in: /System/Library/Frameworks/Metal.framework/Versions/A/Metal
 ```
 
-That is the **current proven blocker**, superseding the old release's Swift/LFS
-and crypto failures above. It establishes that updating the packaging/runtime
-alone is insufficient. No GUI or Flutter app shell has launched; loader success,
-rendering correctness, and a complete release build are still unproven. We do
-not add guessed constants, fake successful Metal calls, or disable missing-symbol
-checks to manufacture a pass. A proper upstream Metal implementation/compatibility
-fix and subsequent actual rendering tests are needed before this can replace
-our macOS Flutter gate. Other missing APIs may appear after this one is fixed.
+That was the proven blocker at that revision, superseding the old release's
+Swift/LFS and crypto failures above. The verified NSString addition then exposed
+missing `MPSImageBilinearScale` in run `48673046400`; the real compute addition
+and pixel tests described above subsequently passed the engine loader. App
+startup/presentation, rendering correctness, and a complete release build remain
+unproven. No guessed constants, fake successful Metal calls, or missing-symbol
+suppression are used to manufacture a pass.
 
 Important reproduction/security limits:
 - `probe-flutter-container.sh` is for disposable hosted runners only. Darling
@@ -336,7 +367,7 @@ Important reproduction/security limits:
 - The guest runs as a non-root user. Git checkout credentials are not persisted,
   and the read-only artifact-download token is unset before guest execution.
 - Darling falls back from nested overlayfs to its own copy-mode prefix inside
-  the container. The observed fatal error is the Metal symbol, not that fallback.
+  the container. That fallback is not the cause of the historical missing-symbol errors.
 - The pinned upstream Actions artifact will eventually expire. Failure remains
   explicit; it is never silently replaced with a different build. A production
   recipe would need a reproducible, appropriately licensed source/runtime supply.
@@ -349,8 +380,8 @@ Important reproduction/security limits:
 1. **Networking/video:** passed in a bounded x86_64 Darling test, including a
    native control, decoded pixel validation, and reconnects. Longer soaks and
    physical macOS compatibility are separate questions.
-2. **Flutter:** blocked at real engine loading by missing Metal API support;
-   app build, launch, and rendering are **not complete**.
+2. **Flutter:** official engine loading and the limited real MPS resize operation
+   now pass on Linux. App build, launch, presentation, and input are **not complete**.
 3. **ARM64/iOS:** real static-library builds and platform audits passed, but
    final dylib/app links, ARM runtime, iOS app packaging/signing, and device
    behavior are **not complete**. Darling's macOS layer is not an iOS simulator.
