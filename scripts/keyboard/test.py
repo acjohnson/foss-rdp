@@ -103,6 +103,20 @@ def main():
     # Fail rather than silently calling a compositor-only run "Budgie".
     wait(lambda: S.run(['pgrep', '-x', 'budgie-panel'], capture_output=True).returncode == 0, 'full Budgie panel')
     wait(lambda: S.run(['pgrep', '-f', '/budgie-session-binary|^budgie-session'], capture_output=True).returncode == 0, 'Budgie session manager')
+    # Budgie/WirePlumber can activate a portal before the compositor address
+    # reaches D-Bus. Replace those early instances with the complete desktop
+    # environment, then require the real ScreenCast interface before clients.
+    launch('portal-wlr', ['/usr/libexec/xdg-desktop-portal-wlr', '--replace'])
+    launch('portal', ['/usr/libexec/xdg-desktop-portal', '--replace'])
+    def screencast_ready():
+        try:
+            response = S.run(['gdbus', 'introspect', '--session', '--dest',
+                'org.freedesktop.portal.Desktop', '--object-path',
+                '/org/freedesktop/portal/desktop'], capture_output=True, text=True, timeout=1)
+            return response.returncode == 0 and 'interface org.freedesktop.portal.ScreenCast' in response.stdout
+        except S.TimeoutExpired:
+            return False
+    wait(screencast_ready, 'initialized ScreenCast portal interface')
     native_driver('seat-keymap', dict(os.environ))  # keep headless seat keyboard alive
     launch('receiver', ['stdbuf', '-oL', '-eL', 'wev'])
     wait(lambda: 'configure' in text('receiver'), 'Wayland receiver window')
