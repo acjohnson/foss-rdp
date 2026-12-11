@@ -433,6 +433,10 @@ async fn handle_client_with_leases(
         if let Some(active) = job.as_ref() {
             active.detach();
         }
+        // Do not drain an old transport's queued frames concurrently with a
+        // new owner. Detach first so a blocked worker sees a route change,
+        // not a fatal channel closure, when this writer is cancelled.
+        writer_task.abort();
         // No queued/offline event may cross the transport generation. The
         // synchronous injector acknowledges release before it becomes claimable.
         let released = match input.as_ref() {
