@@ -546,3 +546,36 @@ Important reproduction/security limits:
 No production Apple assets have been replaced with experimental static libraries,
 no old assets are relabeled as new builds, and no Apple release gates are removed.
 Screenshots remain on hold.
+
+
+### Production release packaging follow-up (PR #13, in progress)
+
+Shader support is deferred, not a prerequisite for the Linux compilation and
+packaging deliverable. Production publication has **not** been migrated yet.
+Run [48697133574](https://github.com/acjohnson/foss-rdp/actions/runs/48697133574)
+proved the official macOS `gen_snapshot_arm64`, hosted as x86_64 under Darling,
+produces a real ARM64 release AOT Mach-O from production `lib/main.dart`.
+The native AppKit launcher and actual ARM64 Rust FFI dylib also link on Linux;
+run [48697727375](https://github.com/acjohnson/foss-rdp/actions/runs/48697727375)
+additionally passed the public-header FFI export completeness gate. These are
+not debug probes relabeled as release builds.
+
+Ad-hoc signing runs with pinned rcodesign 0.29.0 and archive SHA256
+`dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002`.
+The independent bundle audit correctly rejected missing Flutter assets: a
+subsequent kernel-only `flutter assemble` invocation pruned the shared output
+directory. Preparation now uses the release bundle's own kernel and assets,
+without that destructive redundant invocation. Final signed-bundle and ZIP
+round-trip audits must pass before publication integration is considered done.
+
+The CLI-only Darling dependency set cannot load the generator's Swift Foundation
+runtime (missing CoreGraphics); the coherent GUI dependency closure is required
+even though snapshot generation uses no GUI or shader compatibility overlays.
+Linker warnings about the newer Darling Swift/system SDK stubs remain evidence
+of a validation limitation, not proof of compatibility with macOS 13.
+
+**Unvalidated:** ARM64 execution on macOS, visible presentation/rendering, complete
+host input, Gatekeeper/notarization, iOS app packaging, and physical devices.
+The existing synchronized eight-asset production workflow and Mac jobs remain
+unchanged until archive and publication gates are completed. Screenshots remain
+on hold; no runtime or production-readiness claim follows from these build gates.
