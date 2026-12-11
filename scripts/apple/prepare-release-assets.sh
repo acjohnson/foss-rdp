@@ -14,9 +14,6 @@ printf '%s\n' "$engine" > "$output/release-engine-revision.txt"
   flutter pub get --enforce-lockfile
   flutter build bundle --release --target-platform=darwin --target=lib/main.dart \
     --asset-dir="$output/dart-build"
-  flutter assemble --output="$output/kernel-build" -dBuildMode=release \
-    -dTargetPlatform=darwin -dDarwinArchs=arm64 -dTargetFile=lib/main.dart \
-    kernel_snapshot_program
 )
 test -s "$output/dart-build/AssetManifest.bin"
 find "$output/dart-build" -type f | sort > "$output/release-assets-files.txt"
