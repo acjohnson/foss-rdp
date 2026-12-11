@@ -60,8 +60,10 @@ specified in `crates/ffi/include/foss_rdp.h`.
 ## Application icons
 
 After generating platform shells, run `python3 ../scripts/apply-app-icons.py linux`
-from this directory (substitute windows, macos, android, or ios). CI does this
-before compilation. Linux uses the stable GTK application ID
+from this directory (substitute windows, macos, android, or ios). The
+Linux/Windows CI and Linux-hosted macOS packaging pipeline apply their icons
+before compilation. Complete iOS app packaging is manual-only; no workflows use
+macOS runners. Linux uses the stable GTK application ID
 `io.github.acjohnson.foss_rdp_client`; the installed desktop filename and icon
 name match it. Release Linux bundles include `install-linux-launcher.py` and
 icons; see the root README for per-user installation. Artwork alone inside a
