@@ -155,6 +155,15 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
         let received = tokio::select! {
             result = reader.recv_message::<ClientMessage>() => result,
             _ = &mut writer_finished => break Ok(()),
+            _ = async {
+                match job.as_mut() {
+                    Some(active) => { let _ = (&mut active.finished).await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                warn!("stream worker ended; closing session rather than leaving a frozen viewer");
+                break Ok(());
+            }
         };
         let msg = match received {
             Ok(Some(msg)) => msg,
@@ -315,6 +324,17 @@ struct StreamJob {
     input_cancel: Arc<AtomicBool>,
     monitor: Option<WaylandMonitor>,
     handle: tokio::task::JoinHandle<()>,
+    finished: oneshot::Receiver<()>,
+}
+
+struct NotifyWorkerExit(Option<oneshot::Sender<()>>);
+
+impl Drop for NotifyWorkerExit {
+    fn drop(&mut self) {
+        if let Some(sender) = self.0.take() {
+            let _ = sender.send(());
+        }
+    }
 }
 
 // Propagate stream termination (including panic) to any pending input prompt.
@@ -342,9 +362,11 @@ async fn start_stream(
     let input_cancel_task = Arc::clone(&input_cancel);
     let tx = out_tx.clone();
     let (ready_tx, ready_rx) = oneshot::channel();
+    let (finished_tx, finished_rx) = oneshot::channel();
     // Capture setup, use, and drop must all run outside async tasks: the
     // Wayland backend owns a Tokio runtime and blocks on portal operations.
     let handle = tokio::task::spawn_blocking(move || {
+        let _notify_exit = NotifyWorkerExit(Some(finished_tx));
         let _worker_lifetime = StreamWorkerLifetime::new();
         let _cancel_input_on_exit = CancelOnDrop(Arc::clone(&input_cancel_task));
         let setup = || -> Result<_, String> {
@@ -395,6 +417,7 @@ async fn start_stream(
             input_cancel,
             monitor,
             handle,
+            finished: finished_rx,
         }),
         Ok(Err(err)) => {
             let _ = handle.await;
