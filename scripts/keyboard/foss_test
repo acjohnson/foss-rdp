@@ -1,0 +1,8 @@
+// Applied as an option AFTER inet(evdev), which otherwise replaces these with
+// multimedia symbols. The rest of the keyboard remains the normal US layout.
+partial function_keys
+xkb_symbols "extended" {
+    key <FK13> { [ F13 ] };
+    key <FK14> { [ F14 ] };
+    key <FK15> { [ F15 ] };
+};

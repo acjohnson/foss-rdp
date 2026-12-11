@@ -230,6 +230,12 @@ network, but displays the keys you type: use only test text and review the
 report before sharing it. Screen-sharing and control prompts must still be
 approved separately. For a source checkout, the file is in `scripts/`.
 
+Automated [Forky/Budgie keyboard acceptance](docs/keyboard-testing.md) drives the
+real Rust viewer on X11 and native Wayland through the production server into a
+remote Wayland application: 119 cases per source backend, covering every mapped
+key plus modifier/release/rapid-tap checks. The validation record spells out its
+isolated shortcut/keymap configuration and hardware limits.
+
 Existing `FOSS_RDP_ADDR`, `FOSS_RDP_FPS`, `FOSS_RDP_BITRATE`,
 `FOSS_RDP_NAME`, and `RUST_LOG` environment variables remain supported. CLI
 arguments override them; `--host` and `--port` each override their respective

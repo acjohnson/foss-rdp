@@ -1,0 +1,81 @@
+name: Debian Forky keyboard integration
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'vendor/minifb/**'
+      - 'scripts/keyboard/**'
+      - '.github/workflows/keyboard-forky.yml'
+      - 'crates/client/**'
+      - 'crates/core/src/platform/**'
+      - 'flutter/lib/**'
+permissions:
+  contents: read
+concurrency:
+  group: keyboard-forky-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  keyboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build actual Forky/Budgie test userspace
+        run: |
+          set -o pipefail
+          docker build --progress=plain -f scripts/keyboard/Dockerfile -t foss-rdp-keyboard . 2>&1 | tee /tmp/forky-build.log || {
+            scripts/ci-failure-tail.sh /tmp/forky-build.log
+            exit 1
+          }
+      - name: Record exact installed desktop versions
+        run: docker run --rm --entrypoint bash foss-rdp-keyboard -c 'cat /etc/os-release; dpkg-query -W budgie-desktop labwc libxkbcommon0; command -v startbudgielabwc'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Validate receiver oracle
+        run: python3 -m unittest discover -s scripts/keyboard -p test_harness.py
+      - name: Build production Rust viewer and server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev
+          set -o pipefail
+          cargo build --release -p foss-rdp-client -p foss-rdp-server 2>&1 | tee /tmp/keyboard-build.log || {
+            scripts/ci-failure-tail.sh /tmp/keyboard-build.log
+            exit 1
+          }
+      - name: Full keyboard through actual viewer and Wayland server
+        run: |
+          mkdir -p keyboard-results
+          chmod 777 keyboard-results
+          set -o pipefail
+          status=0
+          for source in x11 wayland; do
+          timeout -k 10s 180s docker run --rm --init --shm-size=256m \
+            -e KEYBOARD_SOURCE="$source" -v "$PWD:/work" foss-rdp-keyboard 2>&1 | tee /tmp/keyboard.log || {
+            scripts/ci-failure-tail.sh /tmp/keyboard.log
+            for log in keyboard-results/*/*.log; do
+              echo "::group::$log"
+              tail -60 "$log"
+              echo '::endgroup::'
+            done
+            status=1
+          }
+          done
+          python3 - <<'PYREPORT'
+          import json
+          from pathlib import Path
+          for path in Path('keyboard-results').glob('*/results.json'):
+              report = json.loads(path.read_text())
+              summary = {'source': report['source'], 'passed': len(report['passed']), 'failures': report['failures']}
+              level = 'error' if summary['failures'] else 'notice'
+              print(f'::{level}::Keyboard matrix ' + json.dumps(summary)[:5500])
+          PYREPORT
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: forky-keyboard-evidence
+          path: keyboard-results/

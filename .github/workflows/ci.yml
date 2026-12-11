@@ -93,8 +93,15 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 3
         run: |
-          xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/test-stream-baseline.py --verify-damage
-          xvfb-run -a -s '-screen 0 1280x720x24 -extension DAMAGE' python3 scripts/test-stream-baseline.py --verify-damage --output baseline-results/no-native-damage
+          set -o pipefail
+          (
+            set -e
+            xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/test-stream-baseline.py --verify-damage
+            xvfb-run -a -s '-screen 0 1280x720x24 -extension DAMAGE' python3 scripts/test-stream-baseline.py --verify-damage --output baseline-results/no-native-damage
+          ) 2>&1 | tee /tmp/stream-baseline.log || {
+            scripts/ci-failure-tail.sh /tmp/stream-baseline.log
+            exit 1
+          }
 
       - name: M4 extended stability (clean and netem impaired TCP)
         if: runner.os == 'Linux'
@@ -194,7 +201,13 @@ jobs:
           fi
 
       - name: Test
-        run: flutter test
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter test --reporter expanded 2>&1 | tee /tmp/flutter-test.log || {
+            ../scripts/ci-failure-tail.sh /tmp/flutter-test.log
+            exit 1
+          }
 
   # Mobile build runners: verify the Android/iOS packaging path on every PR.
   flutter-android:

@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/minifb"]
 members = [
     "crates/protocol",
     "crates/core",
@@ -36,3 +37,8 @@ x11rb = { version = "0.13", features = ["xtest", "shm", "damage"] } # pure-Rust 
 libc = "0.2"
 openh264 = "0.9"      # BSD-2 H.264 encoder/decoder (bundled Cisco source)
 minifb = "0.29"       # minimal cross-platform window for the CLI viewer
+
+# Local Linux key-coverage fixes; provenance and removal criteria are recorded
+# in vendor/minifb/FOSS-RDP-PATCHES.md.
+[patch.crates-io]
+minifb = { path = "vendor/minifb" }

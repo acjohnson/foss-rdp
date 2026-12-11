@@ -12,6 +12,7 @@
 
 mod cli;
 mod input_map;
+mod keyboard;
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -235,14 +236,16 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut buf = vec![0u32; w * h];
     let mut latest: Option<Frame> = None;
-    let mut prev_keys: HashSet<Key> = HashSet::new();
+    let key_edges = keyboard::Edges::default();
+    window.set_input_callback(Box::new(key_edges.clone()));
+    let mut keyboard = keyboard::Keyboard::default();
     let mut prev_buttons = [false; 3];
     let mut prev_mouse: Option<(f32, f32)> = None;
 
     let mut last_generation = 0;
     let mut last_phase = String::new();
     let mut audio_shortcut_down = false;
-    while window.is_open() && !window.is_key_down(Key::Escape) {
+    'viewer: while window.is_open() {
         let state = session
             .status
             .lock()
@@ -255,7 +258,8 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             window.set_target_fps(target_fps.max(1) as usize);
             window.set_title(&format!("foss-rdp — {} — {}", config.address, state.phase));
             println!("session {} generation {}", state.phase, state.generation);
-            prev_keys = window.get_keys().into_iter().collect();
+            key_edges.drain();
+            keyboard.reset(window.get_keys());
             prev_buttons = POINTER_BUTTONS.map(|(button, _)| window.get_mouse_down(button));
             prev_mouse = None;
             last_generation = state.generation;
@@ -285,19 +289,39 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         window
             .update_with_buffer(&buf, w, h)
             .map_err(|e| format!("window update: {e}"))?;
-        // Ctrl+Alt+M toggles the same native audio engine used by Flutter.
-        let shortcut = window.is_key_down(Key::M)
-            && window.is_key_down(Key::LeftCtrl)
-            && window.is_key_down(Key::LeftAlt);
-        if shortcut && !audio_shortcut_down {
-            let enabled = session
-                .audio
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .requested;
-            let _ = session.set_audio(!enabled);
+        // Native callbacks preserve every edge, even a complete tap between
+        // video frames. Modifier masks reflect each edge, not the final frame.
+        for (key, pressed) in key_edges.drain() {
+            if key == Key::Escape && pressed {
+                break 'viewer;
+            }
+            let forward = keyboard.edge(
+                key,
+                pressed,
+                state.phase == "connected" && !config.view_only,
+            );
+            let shortcut = keyboard.held.contains(&Key::M)
+                && keyboard.held.contains(&Key::LeftCtrl)
+                && keyboard.held.contains(&Key::LeftAlt);
+            if shortcut && !audio_shortcut_down {
+                let enabled = session
+                    .audio
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .requested;
+                let _ = session.set_audio(!enabled);
+            }
+            audio_shortcut_down = shortcut;
+            if forward {
+                if let Some(keysym) = input_map::keysym(key) {
+                    session.input(InputEvent::Key {
+                        keysym,
+                        pressed,
+                        modifiers: modifiers_from(&keyboard.held),
+                    });
+                }
+            }
         }
-        audio_shortcut_down = shortcut;
         if state.phase != "connected" {
             continue;
         }
@@ -334,32 +358,6 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                     session.input(InputEvent::Wheel { dx, dy });
                 }
             }
-
-            // Keys: diff the currently-down set against the previous frame.
-            let current: HashSet<Key> = window.get_keys().into_iter().collect();
-            let mods = modifiers_from(&current);
-            for key in current.difference(&prev_keys) {
-                if shortcut && *key == Key::M {
-                    continue;
-                }
-                if let Some(keysym) = input_map::keysym(*key) {
-                    session.input(InputEvent::Key {
-                        keysym,
-                        pressed: true,
-                        modifiers: mods,
-                    });
-                }
-            }
-            for key in prev_keys.difference(&current) {
-                if let Some(keysym) = input_map::keysym(*key) {
-                    session.input(InputEvent::Key {
-                        keysym,
-                        pressed: false,
-                        modifiers: mods,
-                    });
-                }
-            }
-            prev_keys = current;
         }
     }
 

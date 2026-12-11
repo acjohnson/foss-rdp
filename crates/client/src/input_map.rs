@@ -1,11 +1,11 @@
 //! minifb key → X11 keysym translation.
 //!
-//! The client sends *keysyms* (layout-independent key identities), never
-//! physical keycodes: the server resolves them against its own keyboard
-//! layout, so the remote machine types according to the layout configured
-//! there. The table below covers the US layout's key *positions*; symbols
-//! that differ across layouts (e.g. `;`, `[`) map to their US position,
-//! which is the standard scancode-passthrough behavior of remote desktops.
+//! The wire carries keysyms plus modifier state, not physical scancodes.
+//! minifb's logical key identities are mapped to unshifted US symbols here;
+//! the server resolves those symbols against its own XKB keymap. This is
+//! symbol-based forwarding, not guaranteed physical-position passthrough
+//! across arbitrary layouts. Layouts without a requested symbol cannot inject
+//! that key. Escape and the Ctrl+Alt+M mute shortcut are consumed locally.
 
 use minifb::Key;
 
