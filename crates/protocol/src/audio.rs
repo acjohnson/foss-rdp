@@ -11,7 +11,7 @@ pub const AUDIO_PACKET_BYTES: usize = 3840;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioPacket {
     pub sequence: u64,
-    /// Server-local capture timestamp, never subtracted from a client clock.
+    /// Server-local packet collection timestamp, never subtracted from a client clock.
     pub pts_us: u64,
     #[serde(deserialize_with = "bounded_pcm")]
     pub data: Vec<u8>,
@@ -62,6 +62,33 @@ mod tests {
             serde_json::from_slice::<AudioPacket>(&serde_json::to_vec(&packet).unwrap())
                 .unwrap()
                 .valid()
+        );
+    }
+}
+
+#[cfg(test)]
+mod negotiation_tests {
+    use crate::ServerMessage;
+    #[test]
+    fn old_hello_has_no_audio_and_default_hello_omits_field() {
+        let old = r#"{"type":"hello","version":1,"server_name":"old","auth_required":false}"#;
+        let hello: ServerMessage = serde_json::from_str(old).unwrap();
+        assert!(matches!(&hello, ServerMessage::Hello { audio: None, .. }));
+        assert!(serde_json::to_value(hello).unwrap().get("audio").is_none());
+    }
+    #[test]
+    fn optional_capability_is_exact_and_audio_packets_roundtrip() {
+        let msg = ServerMessage::AudioPacket {
+            packet: super::AudioPacket {
+                sequence: 7,
+                pts_us: 100,
+                data: vec![42; super::AUDIO_PACKET_BYTES],
+            },
+        };
+        let encoded = serde_json::to_vec(&msg).unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<ServerMessage>(&encoded).unwrap(),
+            ServerMessage::AudioPacket {packet} if packet.sequence == 7 && packet.valid())
         );
     }
 }

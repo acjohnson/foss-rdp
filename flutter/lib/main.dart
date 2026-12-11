@@ -338,10 +338,9 @@ class _ViewerPageState extends State<ViewerPage> {
       _session.setAudio(!enabled);
       setState(() => _audio = _session.audioStatus);
     } catch (error) {
-      if (mounted)
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('$error')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+      }
     }
   }
 

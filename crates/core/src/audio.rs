@@ -196,4 +196,50 @@ mod tests {
         }
         assert!(valid_monitor("foss_rdp_test.monitor"));
     }
+    fn fake_playback() -> PulsePlayback {
+        let mut process = Process(
+            Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let input = process.0.stdin.take().unwrap();
+        nonblocking(input.as_raw_fd()).unwrap();
+        PulsePlayback {
+            process,
+            input,
+            queue: VecDeque::new(),
+            dropped: 0,
+        }
+    }
+    #[test]
+    fn playback_queue_is_bounded_and_stale_unstarted_audio_is_removed() {
+        let mut playback = fake_playback();
+        for _ in 0..20 {
+            playback.enqueue(vec![0; AUDIO_PACKET_BYTES]).unwrap();
+        }
+        assert_eq!(playback.queue.len(), 5);
+        assert_eq!(playback.dropped, 15);
+        for packet in &mut playback.queue {
+            packet.at = Instant::now() - Duration::from_secs(1);
+        }
+        playback.pump().unwrap();
+        assert!(playback.queue.is_empty());
+        assert_eq!(playback.dropped, 20);
+        assert!(playback.enqueue(vec![0; AUDIO_PACKET_BYTES + 1]).is_err());
+    }
+    #[test]
+    fn overflow_preserves_partially_written_packet_alignment() {
+        let mut playback = fake_playback();
+        playback.enqueue(vec![1; AUDIO_PACKET_BYTES]).unwrap();
+        playback.queue.front_mut().unwrap().offset = 2;
+        for _ in 0..10 {
+            playback.enqueue(vec![2; AUDIO_PACKET_BYTES]).unwrap();
+        }
+        assert_eq!(playback.queue.len(), 5);
+        assert_eq!(playback.queue.front().unwrap().data[0], 1);
+        assert_eq!(playback.queue.front().unwrap().offset, 2);
+        assert_eq!(playback.dropped, 6);
+    }
 }

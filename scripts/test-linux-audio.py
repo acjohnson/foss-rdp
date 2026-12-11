@@ -33,22 +33,25 @@ def wait_for(check, seconds=10):
 
 
 def verify_tone(raw):
-    samples = array.array('h', raw[:len(raw) // 4 * 4])[::2]
-    best = (0, 0)
-    for start in range(0, len(samples) - 4800, 2400):
-        block = samples[start:start + 4800]
-        rms = math.sqrt(sum(x * x for x in block) / len(block))
-        if rms < 500:
-            continue
-        # Sine/cosine projection discriminates the expected tone from arbitrary noise.
-        power = sum(x * x for x in block)
-        real = sum(x * math.cos(2 * math.pi * 440 * i / 48000) for i, x in enumerate(block))
-        imag = sum(x * math.sin(2 * math.pi * 440 * i / 48000) for i, x in enumerate(block))
-        ratio = 2 * (real * real + imag * imag) / (len(block) * power)
-        best = max(best, (ratio, rms))
-    if best[0] < .75:
-        raise AssertionError(f'remote playback did not contain expected 440 Hz tone: {best}')
-    return {'tone_power_ratio': round(best[0], 4), 'rms': round(best[1], 1), 'recorded_frames': len(samples)}
+    interleaved = array.array('h', raw[:len(raw) // 4 * 4])
+    results = []
+    for channel, frequency in enumerate((440, 660)):
+        samples = interleaved[channel::2]
+        best = (0, 0)
+        for start in range(0, len(samples) - 4800, 2400):
+            block = samples[start:start + 4800]
+            rms = math.sqrt(sum(x * x for x in block) / len(block))
+            if rms < 500:
+                continue
+            power = sum(x * x for x in block)
+            real = sum(x * math.cos(2 * math.pi * frequency * i / 48000) for i, x in enumerate(block))
+            imag = sum(x * math.sin(2 * math.pi * frequency * i / 48000) for i, x in enumerate(block))
+            ratio = 2 * (real * real + imag * imag) / (len(block) * power)
+            best = max(best, (ratio, rms))
+        if best[0] < .75:
+            raise AssertionError(f'remote channel {channel} missing expected {frequency} Hz tone: {best}')
+        results.append({'frequency_hz': frequency, 'tone_power_ratio': round(best[0], 4), 'rms': round(best[1], 1)})
+    return {'channels': results, 'recorded_frames': len(interleaved) // 2}
 
 
 def run():
@@ -88,7 +91,8 @@ def run():
             ready = []
             def read_server():
                 for line in server.stdout:
-                    (output / 'server-output.log').open('a').write(line)
+                    with (output / 'server-output.log').open('a') as stream:
+                        stream.write(line)
                     match = re.search(r'listening on 127\.0\.0\.1:(\d+)', line)
                     if match:
                         ready.append(int(match[1]))
@@ -126,12 +130,12 @@ def run():
                     api.frdp_string_free(pointer)
             tone = array.array('h')
             for i in range(48000 * 6):
-                value = int(10000 * math.sin(2 * math.pi * 440 * i / 48000))
-                tone.extend([value, value])
+                tone.extend(int(10000 * math.sin(2 * math.pi * hz * i / 48000)) for hz in (440, 660))
             tone_file = Path(temp) / 'tone.raw'
             tone_file.write_bytes(tone.tobytes())
             reports = []
             for cycle in range(2):
+                frames = 0
                 info, error = Info(), C.c_void_p()
                 session = api.frdp_session_connect(b'127.0.0.1', port, 0, C.byref(info), C.byref(error))
                 assert session, C.string_at(error).decode() if error.value else 'connect failed'
