@@ -131,5 +131,111 @@ class MachOIdentityTests(unittest.TestCase):
                 macho_rename.rename(data, old, new)
 
 
+spec = importlib.util.spec_from_file_location(
+    'flutter_app_audit', Path(__file__).parent / 'apple/audit-flutter-app.py')
+flutter_app_audit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(flutter_app_audit)
+
+
+class FlutterAppBoundaryTests(unittest.TestCase):
+    def test_success_is_not_presentation_or_release_proof(self):
+        text = '\n'.join(flutter_app_audit.REQUIRED)
+        result = flutter_app_audit.audit(text)
+        self.assertTrue(result['passed'])
+        self.assertFalse(result['visible_presentation_proven'])
+        self.assertFalse(result['hardware_or_x11_input_proven'])
+        self.assertFalse(result['release_build_proven'])
+
+    def test_every_marker_is_required(self):
+        for missing in flutter_app_audit.REQUIRED:
+            with self.subTest(missing=missing):
+                text = '\n'.join(m for m in flutter_app_audit.REQUIRED if m != missing)
+                self.assertFalse(flutter_app_audit.audit(text)['passed'])
+
+    def test_error_widget_or_unhandled_error_cannot_pass(self):
+        for indicator in flutter_app_audit.ERRORS:
+            with self.subTest(indicator=indicator):
+                text = '\n'.join(flutter_app_audit.REQUIRED) + '\n' + indicator
+                self.assertFalse(flutter_app_audit.audit(text)['passed'])
+
+    def test_prefixed_flutter_logs_and_nonmatching_suffix(self):
+        text = '\n'.join('flutter: ' + m for m in flutter_app_audit.REQUIRED)
+        self.assertTrue(flutter_app_audit.audit(text)['passed'])
+        self.assertFalse(flutter_app_audit.audit(text.replace(
+            'FRDP_DART_MAIN_ENTERED', 'FRDP_DART_MAIN_ENTERED_FAKE'))['passed'])
+
+
+spec = importlib.util.spec_from_file_location(
+    'metallib_extract', Path(__file__).parent / 'apple/extract-metallibs.py')
+metallib_extract = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(metallib_extract)
+
+
+class EmbeddedMetalLibraryTests(unittest.TestCase):
+    def library(self):
+        header = b'MTLB' + bytes(12) + struct.pack('<Q', 100)
+        header += struct.pack('<8Q', 88, 4, 92, 0, 92, 0, 92, 8)
+        return header + bytes(4) + b'BITCODE!'
+
+    def test_bounded_embedded_records_and_deduplication(self):
+        blob = self.library()
+        records = list(metallib_extract.libraries(b'prefix' + blob + blob))
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0][0], 6)
+        self.assertEqual(records[0][2], blob)
+
+    def test_invalid_sizes_sections_and_truncation_are_not_payloads(self):
+        blob = bytearray(self.library())
+        for index, value in ((16, 101), (24, 1), (32, 100), (72, 101), (80, 0)):
+            changed = bytearray(blob)
+            struct.pack_into('<Q', changed, index, value)
+            self.assertEqual(list(metallib_extract.libraries(changed)), [])
+        for size in (3, 87, 99):
+            self.assertEqual(list(metallib_extract.libraries(blob[:size])), [])
+
+
+spec = importlib.util.spec_from_file_location(
+    'release_bundle_audit', Path(__file__).parent / 'apple/audit-release-bundle.py')
+release_bundle_audit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release_bundle_audit)
+
+
+class ReleaseCodeSignatureTests(unittest.TestCase):
+    def directory(self, data=b'actual executable code', metadata=b'plist'):
+        import hashlib
+        special = hashlib.sha256(metadata).digest()
+        digest = hashlib.sha256(data).digest()
+        hash_offset = 44 + 8 + len(special)
+        size = hash_offset + len(digest)
+        header = struct.pack('>9I', 0xfade0c02, size, 0x20001, 2, hash_offset,
+                             44, 1, 1, len(data))
+        header += struct.pack('4B', 32, 2, 0, 12) + bytes(4)
+        return header + b'fixture\0' + special + digest
+
+    def test_actual_code_page_and_metadata_hashes(self):
+        data = b'actual executable code'
+        directory = self.directory(data)
+        self.assertEqual(release_bundle_audit.code_directory(data, directory, {1:b'plist'}), 1)
+        for changed, metadata in ((b'tampered executable!!', b'plist'), (data, b'tampered plist')):
+            with self.assertRaises(ValueError):
+                release_bundle_audit.code_directory(changed, directory, {1:metadata})
+
+    def test_rejects_unsigned_truncated_and_invalid_bounds(self):
+        directory = self.directory()
+        for offset, value in ((12,0), (16,0xffffffff), (28,2), (32,0xffffffff)):
+            changed = bytearray(directory)
+            struct.pack_into('>I', changed, offset, value)
+            with self.assertRaises(ValueError):
+                release_bundle_audit.code_directory(b'actual executable code', changed)
+        with self.assertRaises(ValueError):
+            release_bundle_audit.code_directory(b'actual executable code', directory[:-1])
+
+    def test_rejects_elf_fat_and_wrong_cpu_instead_of_renaming(self):
+        for data in (b'\x7fELF'+bytes(100), b'\xca\xfe\xba\xbe'+bytes(100),
+                     struct.pack('<8I', 0xfeedfacf, 0x1000007, 3, 2, 0, 0, 0, 0)):
+            with self.assertRaises(ValueError):
+                release_bundle_audit.macho(data)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,84 @@
+name: macOS release packaging on Linux
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-linux-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Actual ARM64 macOS release assembly (Linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Prepare production Dart release kernel and matching tools
+        run: |
+          set -o pipefail
+          mkdir -p experiment-results
+          bash scripts/apple/prepare-release-assets.sh "$GITHUB_WORKSPACE/experiment-results" 2>&1 | tee experiment-results/release-assets.log || {
+            scripts/ci-failure-tail.sh experiment-results/release-assets.log
+            exit 1
+          }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-macos-release
+      - name: Build actual ARM64 Rust native archive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 llvm-18 libc++-18-dev
+          python3 -m venv "$RUNNER_TEMP/zig-headers"
+          "$RUNNER_TEMP/zig-headers/bin/pip" install --require-hashes -r scripts/apple/requirements.txt
+          export ZIG_PYTHON="$RUNNER_TEMP/zig-headers/bin/python"
+          set -o pipefail
+          bash scripts/apple/cross-build-arm.sh aarch64-apple-darwin "$GITHUB_WORKSPACE/experiment-results/arm" 2>&1 | tee experiment-results/release-rust.log || {
+            scripts/ci-failure-tail.sh experiment-results/release-rust.log
+            exit 1
+          }
+          cp target/aarch64-apple-darwin/release/libfoss_rdp_ffi.a experiment-results/
+      - name: Compile actual ARM64 AOT snapshot with Linux-hosted Darling
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          docker pull ubuntu:26.04
+          docker image inspect ubuntu:26.04 --format '{{json .RepoDigests}}' > experiment-results/release-container-image.txt
+          docker run --rm --privileged -v "$GITHUB_WORKSPACE:/workspace" \
+            -e GH_TOKEN -w /workspace ubuntu:26.04 \
+            bash scripts/apple/release-container.sh 2>&1 | tee experiment-results/release-container.log || {
+            scripts/ci-failure-tail.sh experiment-results/release-container.log
+            python3 -c 'from pathlib import Path; text=Path("experiment-results/release-container.log").read_text(errors="replace")[-1800:]; print("::error::Release final diagnostics: " + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit 1
+          }
+      - name: Upload static validation evidence (runtime unvalidated)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-linux-release-evidence
+          path: |
+            experiment-results/*.json
+            experiment-results/*.txt
+            experiment-results/*.log
+            experiment-results/*.sha256
+          if-no-files-found: error
+      - name: Upload macOS release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: foss-rdp-flutter-macos-arm64
+          path: experiment-results/foss-rdp-flutter-macos-arm64.zip
+          if-no-files-found: error

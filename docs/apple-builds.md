@@ -7,7 +7,163 @@ and smoke-tests the macOS Flutter bundle. Linux, Windows, and Android still wait
 for that job before a synchronized eight-asset edge release. Consolidation reduced
 runner demand but has not eliminated GitHub's ARM capacity timeouts.
 
-## Latest result: real MPS resize and official Flutter engine load pass
+## Current hard block: Flutter's shaders need missing compiler support
+
+[Run 48693996854](https://github.com/acjohnson/foss-rdp/actions/runs/48693996854)
+(`953ea3e`) establishes a **real rendering hard block in the pinned upstream
+compiler stack**, not another missing export, Dart build failure, or event-loop
+problem. This is not a claim that implementing those compiler features is
+impossible; it means the current runtime cannot render this app faithfully and
+must not replace a Mac release runner.
+
+- **Native pointer translation is now corrected in the isolated probe.**
+  Cocotron's pinned `NSView` backing transforms scaled without accounting for a
+  flipped view. Flutter's native controller expects unflipped backing coordinates
+  and deliberately negates Y. `view-backing-fix.m` supplies reflected/scaled
+  rectangle transforms and their inverse as an experimental NSView category,
+  linked only into the probe. It has detached real-NSView point checks plus pure
+  rectangle round-trip checks at 1×/2× for flipped/unflipped views. The actual
+  NSApplication→NSWindow→Flutter→Dart path now delivers `(480,320)` and the X key
+  correctly, with no negative-coordinate workaround or Dart event injection.
+  No physical-Mac/high-DPI host conformance or full input behavior is claimed.
+- **Impeller is blocked by real AIR translation.** A separate native Linux
+  reproducer builds the exact pinned Iridium sources (diagnostic text additions
+  only), extracts bounded/deduplicated Metal libraries from the actual matching
+  Flutter framework, and independently reproduces `unsupported LLVM value kind
+  0`. It does not involve Darling's windowing, our AppKit correction, or our MPS
+  implementation. No compiler replacement is installed in the guest. Fixing this
+  requires a correct AIR→SPIR-V translation implementation with compiler tests,
+  not ignoring an unknown value or supplying an arbitrary constant/result.
+- **Skia is independently blocked by real MSL compilation.** Its audit has **no
+  missing positive markers**: native geometry, actual Dart app startup/frame-build,
+  raster timing, timers, intended pointer coordinates, key, and completion all
+  occur. Nevertheless it correctly fails on the unsupported pointer-containing
+  `Globals` value struct and texture/sampler-containing `sampler2D` value struct.
+  A raster timing callback must not be mistaken for correctly compiled shaders
+  or a correct frame. Switching renderers is therefore not an adequate fix.
+- Runtime, project FFI streaming/decode/reconnect, both ARM object audits, and
+  MPS/official engine loading still pass in the same run. Both app gates remain
+  **visibly red**, without `continue-on-error`. The native reproducer is green
+  only because it verifies the expected compiler failure; its job name and
+  notice explicitly say this is **not rendering success**.
+
+The compiler reproducer records the immutable source revision, source archive
+SHA-256, LLVM version, actual engine revision/framework hash, each extracted
+library's offset/size/SHA-256, translator exit code, and enriched diagnostics in
+`apple-linux-shader-reproducer`. It publishes logs/metadata, not shader payloads,
+source dumps, screenshots, or a binary app. Its extractor has malformed-boundary
+and deduplication tests; the local Python suite now has **38 passing tests**.
+
+The remaining substantial work is upstream compiler lowering/translation plus
+regression tests against these real shader inputs, followed by genuine frame
+presentation validation and integrated-session/release-build validation. Until
+then, this experiment is **hard blocked for a usable rendered Flutter client**.
+No production Mac job, release asset, or synchronized eight-asset gate changes.
+Screenshots remain on hold.
+
+## App-shell follow-up: Dart executes; shader compilation still blocks rendering
+
+After PR #12 merged, the next probe built the **real project's debug Dart kernel
+and assets on Linux**, constructed an x86_64 macOS `.app` shell with Linux LLVM,
+and ran the official matching **debug** Flutter framework under Darling.
+No Apple SDK, `xcodebuild` impersonation, placeholder Dart app, or screenshot is
+used. Production `lib/main.dart` is unchanged: the opt-in
+`flutter/tool/apple_runtime_probe.dart` installs diagnostics and calls its real
+`main()`.
+
+[Run 48689801878](https://github.com/acjohnson/foss-rdp/actions/runs/48689801878)
+(`fb25a91`) passed the initial startup-only gate: AppKit, FlutterEngine instance,
+native window, Dart main, first framework frame-build callback, a two-second
+Dart timer, and bounded native event-loop completion. **That callback does not
+mean a frame was rasterized or presented.** Later logs expose renderer errors
+while those startup markers still occur; the initial green gate must not be
+used as rendering evidence.
+
+[Run 48690907754](https://github.com/acjohnson/foss-rdp/actions/runs/48690907754)
+(`737217c`) explicitly separates two renderer paths and fails both app gates:
+
+| Boundary | Impeller (explicit default) | Skia (explicit alternative) |
+| --- | --- | --- |
+| Real Dart kernel/assets built on Linux | Passed | Passed |
+| Native shell linked and real Dart main/timer executed | Passed | Passed |
+| First framework frame-build callback | Received; not presentation | Received; not presentation |
+| Synthetic native X key delivered to Dart | Received | Received |
+| Synthetic native pointer at intended coordinates | Failed: `(480,-320)` rather than `(480,320)` | Same failure |
+| Engine raster timing callback | Missing | Received; shader failures still present |
+| Shader/render path | Failed | Failed |
+| Visible presentation / hardware or X11 input | Not proven | Not proven |
+
+Exact rendering blockers:
+
+```text
+Impeller:
+Iridium: translation failed: unsupported LLVM value kind 0
+Could not create shader library: The library could not be translated
+Could not create Metal context.
+Failed to create platform view rendering surface
+
+Skia:
+mslc could not compile the source: a pointer field in value struct "Globals" is not lowered yet
+mslc could not compile the source: the member "tex" of "sampler2D" is a texture2d<half>, which has no memory layout
+```
+
+Skia is requested using the engine's real `FLTEnableImpeller=false` bundle key,
+not by suppressing compiler errors or replacing shader output. Its raster timing
+callback is explicitly **not** accepted as evidence of a correctly rendered UI.
+The pinned backend sources for a focused compiler reproducer are
+[Indium/Iridium](https://github.com/darlinghq/indium/tree/a0c2ea82f35c63a0804954a012221f12da85f1ee)
+and [mslc](https://github.com/darlinghq/mslc/tree/ceedcbe7a35692d1609f90a26a12f7640728e02e).
+A tested translation/compiler fix is needed; exporting more symbols cannot
+solve these shader failures.
+
+Earlier full verification [48691814232](https://github.com/acjohnson/foss-rdp/actions/runs/48691814232)
+(`a2ca83a`) reproduces both shader failures with **native root and Flutter view
+bounds explicitly verified as 960×640** after window appearance. The pointer
+still arrives at `(480,-320)`, so merely giving the shell a nonzero view does not
+fix coordinate translation. No negative-Y workaround is accepted. Skia's JSON
+correctly lists both shader compilation errors and the missing intended pointer
+marker; Impeller remains blocked before raster timing. Runtime, real FFI streaming,
+both ARM audits, and the independent MPS/engine-loader job all pass in that run.
+The workflow is **red because the new app/render gates genuinely fail**.
+
+### Probe scope and safeguards
+
+- `build-flutter-assets.sh` enforces the project's pub lockfile and invokes
+  `flutter build bundle --debug --target-platform=darwin`. This is a **JIT debug
+  experiment**, not an AOT/release build or a replacement for Flutter's supported
+  Xcode app builder. Engine versions and all asset/framework/shell digests are
+  retained. There are no plugins to register in the current project.
+- `probe-flutter-app.sh` constructs only the experimental bundle, with the
+  matching debug `FlutterMacOS.framework`, resources, and a minimal native
+  AppKit runner. The release-engine loader/MPS checks remain a separate job.
+- Synthetic mouse/key events are posted to **NSApplication's event queue** and
+  traverse the native window/responder/Flutter path. They are not direct calls
+  into Dart. A low-level key event alone is not proof of text entry, all key
+  semantics, or real host X11/hardware translation. No remote server is contacted;
+  this phase exercises the actual connection screen, not an integrated session.
+  The Rust FFI is still tested separately, not bundled/integrated by this shell.
+- The strengthened auditor requires native geometry, startup, frame-build,
+  raster timing, timer, intended pointer coordinates, key, and clean completion.
+  It rejects Flutter errors, error widgets, unhandled exceptions, **and plain
+  Skia/mslc shader compilation errors**, even if all positive markers exist.
+  Its JSON always leaves visible presentation, host input, and release proof
+  false. Local Python tests at that revision totalled **36**, including false-pass rejection.
+- Root/Flutter view sizes are explicitly restored and checked after native
+  appearance (960×640 passes) to investigate the inverted pointer coordinates without relaxing the expected
+  coordinates. Geometry/pointer failures must remain visible, not compensated
+  by accepting a negative Y or bypassing the native responder chain.
+- New app jobs are a fail-fast-disabled Impeller/Skia matrix with separate log/
+  JSON/hash artifacts (`apple-linux-flutter-app-startup-<renderer>`), bounded
+  execution, and **no screenshots or binary app publication**. The original
+  container/token/non-root isolation limits below still apply.
+
+The later probe fixes the tested backing-coordinate translation, but promotion
+still requires a faithfully implemented shader path and independent evidence of
+presentation. A debug shell starting
+Dart is useful progress but not a working release app. Apple production jobs and
+the synchronized eight-asset release gate remain unchanged.
+
+## Earlier milestone: real MPS resize and official Flutter engine load pass
 
 [Run 48688435864](https://github.com/acjohnson/foss-rdp/actions/runs/48688435864)
 (`62d0aa1`) is **all green**: runtime, real project dylib/network/decode/reconnect,
@@ -19,9 +175,8 @@ Real MPS bilinear compute readback passed 48 shared/private texture cases and 5 
 ```
 
 This supersedes the missing Metal diagnostic-key and MPS-class loader failures
-below. **No Flutter app has launched or rendered yet.** The next boundary is a
-Linux-built Dart asset bundle plus a real macOS app shell/engine startup, followed
-by frame presentation and input validation. Screenshots remain on hold.
+below. The app-shell follow-up above subsequently reached real Dart startup,
+but not correct rendering/presentation. Screenshots remain on hold.
 
 ### What the compatibility additions actually do
 
@@ -58,8 +213,8 @@ by frame presentation and input validation. Screenshots remain on hold.
 
 LLVM's install-name tool rejected upstream's `LC_SEGMENT_SPLIT_INFO`, so the
 experiment uses a bounded, equal-length LC_ID_DYLIB-only rewrite preserving other
-bytes. Thin/fat and malformed-input tests are included in the **32 passing local
-Python tests**. The small ABI header is SDK-free and confined to this x86_64
+bytes. Thin/fat and malformed-input tests were included in the **32 local Python
+tests at that milestone** (36 with the app auditor). The small ABI header is SDK-free and confined to this x86_64
 probe. Modified unsigned frameworks must never be used as release artifacts.
 
 First implementation run [48687928405](https://github.com/acjohnson/foss-rdp/actions/runs/48687928405)
@@ -380,8 +535,10 @@ Important reproduction/security limits:
 1. **Networking/video:** passed in a bounded x86_64 Darling test, including a
    native control, decoded pixel validation, and reconnects. Longer soaks and
    physical macOS compatibility are separate questions.
-2. **Flutter:** official engine loading and the limited real MPS resize operation
-   now pass on Linux. App build, launch, presentation, and input are **not complete**.
+2. **Flutter:** official engine loading, limited real MPS resize, debug Dart
+   kernel/assets, a Linux-linked native shell, and actual Dart startup are proven.
+   Correct shader rendering, visible presentation, complete host input,
+   integrated FFI session, AOT/release packaging/signing are **not complete**.
 3. **ARM64/iOS:** real static-library builds and platform audits passed, but
    final dylib/app links, ARM runtime, iOS app packaging/signing, and device
    behavior are **not complete**. Darling's macOS layer is not an iOS simulator.
@@ -389,3 +546,69 @@ Important reproduction/security limits:
 No production Apple assets have been replaced with experimental static libraries,
 no old assets are relabeled as new builds, and no Apple release gates are removed.
 Screenshots remain on hold.
+
+
+### Production release packaging follow-up (PR #13)
+
+Shader support is deferred, not a prerequisite for the Linux compilation and
+packaging deliverable. The production Flutter macOS asset now uses the reusable
+Linux packaging job; its name and the synchronized eight-asset release stay unchanged.
+Run [48697133574](https://github.com/acjohnson/foss-rdp/actions/runs/48697133574)
+proved the official macOS `gen_snapshot_arm64`, hosted as x86_64 under Darling,
+produces a real ARM64 release AOT Mach-O from production `lib/main.dart`.
+The native AppKit launcher and actual ARM64 Rust FFI dylib also link on Linux;
+run [48697727375](https://github.com/acjohnson/foss-rdp/actions/runs/48697727375)
+additionally passed the public-header FFI export completeness gate. These are
+not debug probes relabeled as release builds.
+
+Ad-hoc signing runs with pinned rcodesign 0.29.0 and archive SHA256
+`dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002`.
+The independent bundle audit correctly rejected missing Flutter assets: a
+subsequent kernel-only `flutter assemble` invocation pruned the shared output
+directory. Preparation now uses the release bundle's own kernel and assets,
+without that destructive redundant invocation. Final signed-bundle and ZIP
+round-trip audits must pass before publication integration is considered done.
+
+The CLI-only Darling dependency set cannot load the generator's Swift Foundation
+runtime (missing CoreGraphics); the coherent GUI dependency closure is required
+even though snapshot generation uses no GUI or shader compatibility overlays.
+Linker warnings about the newer Darling Swift/system SDK stubs remain evidence
+of a validation limitation, not proof of compatibility with macOS 13.
+
+**Unvalidated:** ARM64 execution on macOS, visible presentation/rendering, complete
+host input, Gatekeeper/notarization, iOS app packaging, and physical devices.
+The existing synchronized eight-asset release names remain unchanged. Mac jobs
+remain for native CLI/tests and iOS, as detailed below. Screenshots remain
+on hold; no runtime or production-readiness claim follows from these build gates.
+
+
+#### Signed archive acceptance
+
+Run [48699569725](https://github.com/acjohnson/foss-rdp/actions/runs/48699569725)
+at `4e4f875` passed genuine ARM64 production release AOT, launcher/Rust linking,
+public FFI exports, recursive ad-hoc signing, independent code-page/metadata/
+resource checks, dependency/rpath/architecture checks, and ZIP extraction plus
+repeat audit. The official engine's `/usr/local/lib/.` developer search path is
+removed before signing. The app includes `BUILD-VALIDATION.md` with source and
+engine provenance and explicit unvalidated runtime/trust boundaries.
+
+CI now calls this workflow and waits for it before publishing the same
+`foss-rdp-flutter-macos-arm64.zip`, alongside the seven other existing assets.
+The old Mac-hosted Flutter app build/smoke-test steps are removed; **that native
+load smoke test is not claimed as preserved by static audits**. The first main
+publication after merge is still needed to establish actual upload integration.
+Mac runners are **not completely eliminated**: native macOS CLI/workspace tests
+and iOS packaging remain on the existing runner to avoid dropping assets or
+claiming unsupported iOS cross-packaging. Those are separate remaining migration
+work, not shader prerequisites. Runtime/presentation, complete input,
+Gatekeeper/notarization, and ARM64 physical-machine validation remain deferred.
+
+
+#### Integrated CI prerequisites
+
+The first integrated PR check exposed two non-packaging failures: the Windows
+hosted image lacked `unzip`, required by Flutter action SDK extraction, and
+`flutter analyze` rejected the opt-in runtime probe's relative import into `lib`.
+The desktop Windows job now explicitly installs and verifies `unzip` before
+Flutter setup; the probe uses the normal package import. Neither fix relaxes
+analysis or release gates, and neither changes the production Dart entrypoint.

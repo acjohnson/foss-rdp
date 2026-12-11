@@ -280,6 +280,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # flutter-action extracts the Windows SDK with unzip from Git Bash;
+      # current hosted images do not necessarily include that executable.
+      - name: Install Flutter archive prerequisite on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install unzip --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Windows Flutter archive prerequisite
+        if: runner.os == 'Windows'
+        shell: bash
+        run: unzip -v
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -530,60 +544,18 @@ jobs:
           path: foss-rdp-flutter-windows-x86_64.zip
           if-no-files-found: error
 
-      - name: Generate macOS shell
-        if: runner.os == 'macOS'
-        working-directory: flutter
-        run: flutter create --platforms=macos .
-
-      - name: Apply macos application icons
-        if: runner.os == 'macOS'
-        run: python3 scripts/apply-app-icons.py macos
-
-      - name: Build macOS bundle
-        if: runner.os == 'macOS'
-        working-directory: flutter
-        shell: bash
-        run: |
-          code=0
-          flutter build macos --release 2>&1 | tee /tmp/macos-desktop.log || code=$?
-          if [ "$code" -ne 0 ]; then
-            ../scripts/ci-failure-tail.sh /tmp/macos-desktop.log
-            exit "$code"
-          fi
-
-      - name: Install and smoke-test macOS native library
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          app=(flutter/build/macos/Build/Products/Release/*.app)
-          test "${#app[@]}" -eq 1 && test -d "${app[0]}"
-          cp target/release/libfoss_rdp_ffi.dylib "${app[0]}/Contents/Frameworks/"
-          codesign --force --deep --preserve-metadata=entitlements,requirements,flags,runtime --sign - "${app[0]}"
-          executable="$(find "$GITHUB_WORKSPACE/${app[0]}/Contents/MacOS" -maxdepth 1 -type f -perm +111 -print -quit)"
-          test -n "$executable"
-          dart run flutter/tool/smoke_native_library.dart "$executable"
-
-      - name: Package macOS bundle
-        if: runner.os == 'macOS'
-        run: |
-          cd flutter/build/macos/Build/Products/Release
-          zip -qry "$GITHUB_WORKSPACE/foss-rdp-flutter-macos-arm64.zip" *.app
-          unzip -Z1 "$GITHUB_WORKSPACE/foss-rdp-flutter-macos-arm64.zip" | grep -E '/Contents/Frameworks/libfoss_rdp_ffi[.]dylib$'
-
-      - name: Upload macOS bundle
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
-        with:
-          name: foss-rdp-flutter-macos-arm64
-          path: foss-rdp-flutter-macos-arm64.zip
-          if-no-files-found: error
+  # Production ARM64 Flutter compilation/signing/static archive audits run on
+  # Linux. iOS + native CLI/test coverage above still require a macOS runner.
+  macos-linux-release:
+    name: macOS Flutter release (Linux host; static validation only)
+    uses: ./.github/workflows/macos-linux-release.yml
 
   # Every merge to main moves the rolling `edge` prerelease to the merge
   # commit and refreshes its assets with everything built above.
   publish:
     name: Publish edge release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rust, flutter, flutter-android, flutter-desktop]
+    needs: [rust, flutter, flutter-android, flutter-desktop, macos-linux-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -601,13 +573,19 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' | sort)
+          # Evidence is deliberately not a ninth release asset. Require all
+          # synchronized assets before moving the public edge tag.
+          test "${#assets[@]}" -eq 8
+          test "$(find dist -type f -name foss-rdp-flutter-macos-arm64.zip | wc -l)" -eq 1
           git tag -f edge "$GITHUB_SHA"
           git push origin refs/tags/edge --force
-          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' | sort)
           short_sha="${GITHUB_SHA:0:7}"
           notes="Automated build of \`${short_sha}\` merged to main (run ${GITHUB_RUN_ID})."
           notes+=$'\n\n'
           notes+="Assets: \`foss-rdp-<version>-<platform>\` archives contain the server and CLI client binaries; the \`foss-rdp-flutter-*\` assets are the Flutter clients (Android APK, unsigned iOS app, desktop bundles for Linux/Windows/macOS)."
+          notes+=$'\n\n'
+          notes+="macOS Flutter: built on Linux with genuine ARM64 release AOT and ad-hoc signing; static bundle/ZIP audits only. ARM64 execution, rendering, complete input and Gatekeeper/notarization are unvalidated. See BUILD-VALIDATION.md in the app and docs/apple-builds.md."
           if gh release view edge >/dev/null 2>&1; then
             gh release upload edge "${assets[@]}" --clobber
             gh release edit edge --prerelease --title "edge" --notes "$notes"
