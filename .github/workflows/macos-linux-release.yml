@@ -35,6 +35,25 @@ jobs:
             scripts/ci-failure-tail.sh experiment-results/release-assets.log
             exit 1
           }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-macos-release
+      - name: Build actual ARM64 Rust native archive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 llvm-18 libc++-18-dev
+          python3 -m venv "$RUNNER_TEMP/zig-headers"
+          "$RUNNER_TEMP/zig-headers/bin/pip" install --require-hashes -r scripts/apple/requirements.txt
+          export ZIG_PYTHON="$RUNNER_TEMP/zig-headers/bin/python"
+          set -o pipefail
+          bash scripts/apple/cross-build-arm.sh aarch64-apple-darwin "$GITHUB_WORKSPACE/experiment-results/arm" 2>&1 | tee experiment-results/release-rust.log || {
+            scripts/ci-failure-tail.sh experiment-results/release-rust.log
+            exit 1
+          }
+          cp target/aarch64-apple-darwin/release/libfoss_rdp_ffi.a experiment-results/
       - name: Compile actual ARM64 AOT snapshot with Linux-hosted Darling
         env:
           GH_TOKEN: ${{ github.token }}

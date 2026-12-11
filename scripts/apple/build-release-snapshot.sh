@@ -3,8 +3,9 @@
 set -euo pipefail
 output="${1:?output directory}"
 output="$(cd "$output" && pwd)"
+find "$output/release-engine" -type f -name "*snapshot*" | tee "$output/release-generator-candidates.txt"
 mapfile -t generators < <(find "$output/release-engine" -type f -name gen_snapshot_arm64)
-test "${#generators[@]}" -eq 1
+test "${#generators[@]}" -eq 1 || { echo "ERROR: expected one ARM64 snapshot generator, got ${#generators[@]}" >&2; exit 1; }
 generator="${generators[0]}"
 chmod +x "$generator"
 file "$generator" | tee "$output/release-generator-file.txt"

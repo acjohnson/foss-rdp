@@ -11,3 +11,4 @@ export LLVM_BIN="$(llvm-config --bindir)"
 useradd --create-home --uid 1001 darling-builder
 chown -R darling-builder:darling-builder "$output"
 runuser -u darling-builder -- bash scripts/apple/build-release-snapshot.sh "$output"
+bash scripts/apple/assemble-release.sh "$output"
