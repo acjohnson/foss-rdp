@@ -617,8 +617,11 @@ mod tests {
         assert_eq!((info.width, info.height, info.fps), (640, 480, 30));
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let decoded = unsafe { &*session }.metrics.lock().unwrap().decoded;
-            if decoded == 16 {
+            let done = {
+                let stats = unsafe { &*session }.metrics.lock().unwrap();
+                stats.decoded == 16 && stats.superseded == 15
+            };
+            if done {
                 break;
             }
             assert!(

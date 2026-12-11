@@ -14,7 +14,9 @@ import 'pointer_buttons.dart';
 void main() => runApp(const FossRdpApp());
 
 class FossRdpApp extends StatelessWidget {
-  const FossRdpApp({super.key});
+  const FossRdpApp({super.key, this.home = const ConnectPage()});
+
+  final Widget home;
 
   @override
   Widget build(BuildContext context) {
@@ -33,7 +35,7 @@ class FossRdpApp extends StatelessWidget {
           border: OutlineInputBorder(),
         ),
       ),
-      home: const ConnectPage(),
+      home: home,
     );
   }
 }

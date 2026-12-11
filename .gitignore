@@ -32,3 +32,6 @@ Thumbs.db
 
 # Reproducible native UI capture output
 /screenshot-results/
+
+# Synthetic client timing runtime evidence
+/client-timing-results/
