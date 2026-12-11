@@ -165,5 +165,34 @@ class FlutterAppBoundaryTests(unittest.TestCase):
             'FRDP_DART_MAIN_ENTERED', 'FRDP_DART_MAIN_ENTERED_FAKE'))['passed'])
 
 
+spec = importlib.util.spec_from_file_location(
+    'metallib_extract', Path(__file__).parent / 'apple/extract-metallibs.py')
+metallib_extract = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(metallib_extract)
+
+
+class EmbeddedMetalLibraryTests(unittest.TestCase):
+    def library(self):
+        header = b'MTLB' + bytes(12) + struct.pack('<Q', 100)
+        header += struct.pack('<8Q', 88, 4, 92, 0, 92, 0, 92, 8)
+        return header + bytes(4) + b'BITCODE!'
+
+    def test_bounded_embedded_records_and_deduplication(self):
+        blob = self.library()
+        records = list(metallib_extract.libraries(b'prefix' + blob + blob))
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0][0], 6)
+        self.assertEqual(records[0][2], blob)
+
+    def test_invalid_sizes_sections_and_truncation_are_not_payloads(self):
+        blob = bytearray(self.library())
+        for index, value in ((16, 101), (24, 1), (32, 100), (72, 101), (80, 0)):
+            changed = bytearray(blob)
+            struct.pack_into('<Q', changed, index, value)
+            self.assertEqual(list(metallib_extract.libraries(changed)), [])
+        for size in (3, 87, 99):
+            self.assertEqual(list(metallib_extract.libraries(blob[:size])), [])
+
+
 if __name__ == '__main__':
     unittest.main()

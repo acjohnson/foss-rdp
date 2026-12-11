@@ -294,3 +294,53 @@ jobs:
             experiment-results/*.log
             experiment-results/*.sha256
           if-no-files-found: error
+
+  shader-repro:
+    name: Independent bundled Flutter AIR compiler blocker reproducer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Reproduce real shader translation outside Darling (not rendering success)
+        run: |
+          mkdir -p experiment-results
+          engine="$(tr -d '\r\n' < "$FLUTTER_ROOT/bin/cache/engine.stamp")"
+          [[ "$engine" =~ ^[0-9a-f]{40}$ ]]
+          curl --fail --location --retry 2 --max-time 180 \
+            "https://storage.googleapis.com/flutter_infra_release/flutter/$engine/darwin-x64/framework.zip" \
+            -o "$RUNNER_TEMP/flutter-debug.zip"
+          sha256sum "$RUNNER_TEMP/flutter-debug.zip" > experiment-results/shader-framework.sha256
+          printf '%s\n' "$engine" > experiment-results/shader-engine-revision.txt
+          unzip -q "$RUNNER_TEMP/flutter-debug.zip" -d experiment-results/framework
+          docker pull ubuntu:26.04
+          docker image inspect ubuntu:26.04 --format '{{json .RepoDigests}}' > experiment-results/shader-container-image.txt
+          set -o pipefail
+          docker run --rm -v "$GITHUB_WORKSPACE:/workspace" -w /workspace ubuntu:26.04 bash -c '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y cmake g++ llvm-dev libvulkan-dev curl ca-certificates python3
+            binary="$(find /workspace/experiment-results/framework -type f -name FlutterMacOS -print -quit)"
+            test -n "$binary"
+            bash scripts/apple/reproduce-shader-translation.sh /workspace/experiment-results "$binary"
+          ' 2>&1 | tee experiment-results/shader-container.log || {
+            scripts/ci-failure-tail.sh experiment-results/shader-container.log
+            exit 1
+          }
+      - name: Upload compiler reproducer logs only (no shaders or screenshots)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-linux-shader-reproducer
+          path: |
+            experiment-results/*.json
+            experiment-results/*.txt
+            experiment-results/*.log
+            experiment-results/*.sha256
+          if-no-files-found: error
