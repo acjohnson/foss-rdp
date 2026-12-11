@@ -354,6 +354,7 @@ dependencies = [
  "foss-rdp-core",
  "foss-rdp-protocol",
  "foss-rdp-transport",
+ "getrandom",
  "serde_json",
  "tokio",
  "tracing",

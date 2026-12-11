@@ -42,6 +42,8 @@ pub struct Client {
     /// Name announced by the server in the handshake.
     pub server_name: String,
     pub audio_format: Option<String>,
+    /// Private to this viewer; never include in diagnostics or persist to disk.
+    pub(crate) resume_token: Option<String>,
 }
 
 impl Client {
@@ -59,6 +61,7 @@ impl Client {
                 version,
                 server_name,
                 audio,
+                resumption,
                 ..
             }) => {
                 if version != PROTOCOL_VERSION {
@@ -69,6 +72,7 @@ impl Client {
                     next_seq: 0,
                     server_name,
                     audio_format: audio,
+                    resume_token: resumption,
                 })
             }
             Some(ServerMessage::Error { message }) => Err(ClientError::Server(message)),
@@ -103,7 +107,11 @@ impl Client {
     /// start the stream.
     pub async fn request_stream(&mut self, display: u32) -> Result<StreamInfo, ClientError> {
         self.conn
-            .send(&ClientMessage::StartStream { display })
+            .send(&if self.resume_token.is_some() {
+                ClientMessage::StartResumableStream { display }
+            } else {
+                ClientMessage::StartStream { display }
+            })
             .await?;
         match self.conn.recv_message::<ServerMessage>().await? {
             Some(ServerMessage::StreamStarted {
@@ -123,6 +131,25 @@ impl Client {
             Some(other) => Err(ClientError::Unexpected(other)),
             None => Err(ClientError::Closed),
         }
+    }
+
+    /// Attempt bounded resumption. Rejection explicitly falls back to fresh
+    /// authorization; transient transport errors preserve the old token.
+    pub(crate) async fn resume_stream(&mut self, token: &str, display: u32) -> Result<StreamInfo, ClientError> {
+        self.conn.send(&ClientMessage::ResumeStream { token: token.to_owned(), display }).await?;
+        match self.conn.recv_message::<ServerMessage>().await? {
+            Some(ServerMessage::StreamStarted { session_id, width, height, fps, codec }) =>
+                Ok(StreamInfo { session_id, width, height, fps, codec }),
+            Some(ServerMessage::ResumeRejected) => self.request_stream(display).await,
+            Some(ServerMessage::Error { message }) => Err(ClientError::Server(message)),
+            Some(other) => Err(ClientError::Unexpected(other)),
+            None => Err(ClientError::Closed),
+        }
+    }
+
+    pub(crate) async fn revoke_resume(&mut self, token: String) -> Result<(), ClientError> {
+        self.conn.send(&ClientMessage::RevokeResume { token }).await?;
+        Ok(())
     }
 
     /// Gracefully say goodbye to the server.

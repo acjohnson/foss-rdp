@@ -27,6 +27,13 @@ pub enum ClientMessage {
     StartStream {
         display: u32,
     },
+    /// Opt into bounded trusted-network resumption, only when Hello offers a
+    /// resumption token. Older clients continue using StartStream unchanged.
+    StartResumableStream { display: u32 },
+    /// Consume a detached session's single-use token for the same display.
+    ResumeStream { token: String, display: u32 },
+    /// Invalidate an outstanding lease on intentional viewer shutdown.
+    RevokeResume { token: String },
     /// Stop the current stream; connection remains open.
     StopStream,
     /// Only send after Hello advertises the exact optional format.
@@ -58,6 +65,10 @@ pub enum ServerMessage {
         auth_required: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         audio: Option<String>,
+        /// Unpredictable single-use capability; never log it. This does not
+        /// authenticate/encrypt the transport. Advertised only by supporting servers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resumption: Option<String>,
     },
     /// Authentication accepted; carries the session id.
     AuthOk {
@@ -67,6 +78,8 @@ pub enum ServerMessage {
     AuthDenied {
         reason: String,
     },
+    /// Resume unavailable/expired/revoked: a new stream needs fresh consent.
+    ResumeRejected,
     /// Stream parameters once encoding has started.
     StreamStarted {
         session_id: String,

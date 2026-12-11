@@ -564,6 +564,7 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
         stream_id,
         width,
         height,
+        held: Vec::new(),
     }))
 }
 
@@ -574,18 +575,48 @@ struct PortalInput {
     stream_id: u32,
     width: f64,
     height: f64,
+    held: Vec<InputEvent>,
 }
 
 impl InputInjector for PortalInput {
+    fn release_all(&mut self) -> Result<(), InputError> {
+        let held = self.held.clone();
+        let mut failure = None;
+        for event in held.into_iter().rev() {
+            let release = match event {
+                InputEvent::Key { keysym, .. } => InputEvent::Key {
+                    keysym, pressed: false, modifiers: 0,
+                },
+                InputEvent::PointerButton { button, .. } => InputEvent::PointerButton {
+                    button, pressed: false,
+                },
+                _ => continue,
+            };
+            if let Err(error) = self.inject(&release) { failure = Some(error); }
+        }
+        match failure { Some(error) => Err(error), None => Ok(()) }
+    }
+
     fn backend_name(&self) -> &'static str {
         "wayland-remote-desktop-portal"
     }
 
     fn inject(&mut self, event: &InputEvent) -> Result<(), InputError> {
+        // Record attempted presses before the portal call: a lost reply can
+        // mean the event was applied. Failed releases remain eligible to retry.
+        let identity = |a: &InputEvent, b: &InputEvent| match (a, b) {
+            (InputEvent::Key { keysym: a, .. }, InputEvent::Key { keysym: b, .. }) => a == b,
+            (InputEvent::PointerButton { button: a, .. }, InputEvent::PointerButton { button: b, .. }) => a == b,
+            _ => false,
+        };
+        if matches!(event, InputEvent::Key { pressed: true, .. } | InputEvent::PointerButton { pressed: true, .. })
+            && !self.held.iter().any(|held| identity(held, event)) {
+            self.held.push(*event);
+        }
         use ashpd::desktop::remote_desktop::{KeyState, NotifyPointerAxisOptions};
         let portal = &self.portal;
         let session = &self.session;
-        self.runtime.block_on(async {
+        let result = self.runtime.block_on(async {
             match *event {
                 InputEvent::PointerMove { x, y } => portal
                     .notify_pointer_motion_absolute(
@@ -642,12 +673,17 @@ impl InputInjector for PortalInput {
                     .await
                     .map_err(input_failed),
             }
-        })
+        });
+        if result.is_ok() && matches!(event, InputEvent::Key { pressed: false, .. } | InputEvent::PointerButton { pressed: false, .. }) {
+            self.held.retain(|held| !identity(held, event));
+        }
+        result
     }
 }
 
 impl Drop for PortalInput {
     fn drop(&mut self) {
+        let _ = self.release_all();
         let _ = self.runtime.block_on(self.session.close());
     }
 }

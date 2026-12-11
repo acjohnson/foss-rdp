@@ -141,8 +141,7 @@ mod tests {
                 version: PROTOCOL_VERSION,
                 server_name: "test-server".into(),
                 auth_required: false,
-                audio: None,
-            })
+                audio: None, resumption: None, })
             .await
             .unwrap();
             let ping: ClientMessage = conn.recv_message().await.unwrap().unwrap();
@@ -191,8 +190,7 @@ mod tests {
                     version: PROTOCOL_VERSION,
                     server_name: "split-server".into(),
                     auth_required: false,
-                    audio: None,
-                })
+                    audio: None, resumption: None, })
                 .await
                 .unwrap();
         });

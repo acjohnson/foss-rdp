@@ -56,6 +56,22 @@ jobs:
             exit 1
           }
 
+      - name: Collect WIP formatter tooling
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p /tmp/formatter-tooling/lib
+          cp "$(rustup which rustfmt)" /tmp/formatter-tooling/
+          ldd "$(rustup which rustfmt)" | awk '/=> \// {print $3}' | xargs -r -I '{}' cp '{}' /tmp/formatter-tooling/lib/
+
+      - name: Upload WIP formatter tooling
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: formatter-tooling
+          path: /tmp/formatter-tooling/
+          retention-days: 1
+
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
