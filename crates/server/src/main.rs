@@ -927,10 +927,29 @@ mod tests {
                     "{started:?}"
                 );
                 let frame = client.recv_message::<ServerMessage>().await.unwrap();
+                let Some(ServerMessage::VideoFrame {
+                    data,
+                    key_frame,
+                    pts_us,
+                }) = frame
+                else {
+                    panic!("expected first video frame");
+                };
                 assert!(
-                    matches!(frame, Some(ServerMessage::VideoFrame { .. })),
-                    "{frame:?}"
+                    key_frame,
+                    "each new/restarted stream needs an independent first frame"
                 );
+                use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
+                let mut decoder = OpenH264Decoder::new().unwrap();
+                let decoded = decoder
+                    .decode(&EncodedFrame {
+                        codec: CodecId::H264,
+                        data,
+                        key_frame,
+                        pts_us,
+                    })
+                    .unwrap();
+                decoded.sanity_check().unwrap();
                 // Headless compositors may send no damage after the first
                 // frame. Ensure a static desktop outlives the old 15s timeout.
                 if attempt == 0 && std::env::var_os("WAYLAND_DISPLAY").is_some() {
