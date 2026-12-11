@@ -75,3 +75,41 @@ Flutter diagnostics are retained in `client-reconnect-evidence`, excluded from
 release assets. Existing loaded-video, stereo virtual-sink, resource and
 platform build gates remain enabled. These controlled tests are not a claim
 that every real LAN failure or physical platform has been reproduced.
+
+## Consent-preserving resumption follow-up
+
+Real-machine feedback after PR21 confirms that both Linux clients can ask for
+screen selection/focus interaction and Allow Control again after a network blip.
+The current retry engine creates a new server streaming/input session; it does
+**not** preserve the old capture portal or control approval. Automatic transport
+recovery is therefore not yet seamless consent-preserving session resumption.
+The Flutter pointer-geometry correction does not change this behavior.
+
+A follow-up should retain the already approved capture/control resources for a
+short, bounded disconnection grace period and allow only the original approved
+viewer to resume them. Required properties before enabling that behavior:
+
+- An unpredictable, server-issued resumption secret bound to that approved
+  session, server instance and display. Peer IP, client name or the existing
+  stream identifier alone must never stand in for authorization.
+- One active transport per lease, rotation/replay handling, bounded retained
+  workers/resources and expiry. New/unrecognized clients must still prompt.
+- Immediate release of held keys/buttons on transport loss, with offline input
+  discarded, without destroying the retained consent resources. Existing
+  injectors largely release on Drop; resumption needs an explicit release seam.
+- Explicit disconnect/stop, local revocation, denial, expiry, server restart or
+  unsafe output/seat/keymap changes must invalidate the lease and close retained
+  resources. A new connection after those events requires fresh authorization.
+- Keep Rust and Flutter on the same negotiated resumption implementation.
+  Test a real network interruption while the server remains alive; restarting
+  the server is a distinct test and must not silently recover old approval.
+- Count capture/control prompts in acceptance: one initial approval, no new
+  prompt for a valid in-grace resume, and fresh approval after invalidation.
+  Include unknown/replayed tokens, revocation, expiry and repeated-blip cleanup.
+
+This is a design/acceptance boundary, **not implemented resumption**. The current
+transport is unauthenticated and unencrypted: a bearer secret sent over it is
+not secure against interception. Any initial implementation remains explicitly
+trusted-network-only, and must not market resumption tokens as a replacement
+for encrypted transport and authenticated pairing. Do not “fix” repeated prompts
+by blanket auto-approval or by suppressing OS permission errors.

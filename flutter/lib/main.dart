@@ -10,6 +10,7 @@ import 'keysym.dart';
 import 'native_client.dart';
 import 'client_metrics.dart';
 import 'pointer_buttons.dart';
+import 'pointer_position.dart';
 
 void main() => runApp(const FossRdpApp());
 
@@ -373,18 +374,25 @@ class _ViewerPageState extends State<ViewerPage> {
     );
   }
 
-  void _sendPointer(PointerEvent event) {
+  bool _sendPointer(PointerEvent event) {
     final renderObject = _surfaceKey.currentContext?.findRenderObject();
-    if (renderObject is! RenderBox || !renderObject.hasSize) return;
-    final local = renderObject.globalToLocal(event.position);
-    _session.pointerMove(
-      (local.dx / renderObject.size.width).clamp(0.0, 1.0),
-      (local.dy / renderObject.size.height).clamp(0.0, 1.0),
+    final image = _image;
+    if (renderObject is! RenderBox || !renderObject.hasSize || image == null) {
+      return false;
+    }
+    final position = normalizedImagePosition(
+      localPosition: renderObject.globalToLocal(event.position),
+      boxSize: renderObject.size,
+      imageSize: Size(image.width.toDouble(), image.height.toDouble()),
+      clampOutside: _heldButtons != 0,
     );
+    if (position == null) return false;
+    _session.pointerMove(position.dx, position.dy);
+    return true;
   }
 
   void _onPointerDown(PointerDownEvent event) {
-    _sendPointer(event);
+    if (!_sendPointer(event)) return;
     const mask = kPrimaryButton | kSecondaryButton | kTertiaryButton;
     final pressed = event.buttons & mask;
     final newlyPressed = pressed & ~_heldButtons;
@@ -406,8 +414,15 @@ class _ViewerPageState extends State<ViewerPage> {
     }
   }
 
+  void _onPointerCancel(PointerCancelEvent event) {
+    for (final button in pointerButtonsForMask(_heldButtons)) {
+      _session.pointerButton(button, false);
+    }
+    _heldButtons = 0;
+  }
+
   void _onPointerSignal(PointerSignalEvent event) {
-    if (event is PointerScrollEvent) {
+    if (event is PointerScrollEvent && _sendPointer(event)) {
       _session.wheel(event.scrollDelta.dx, event.scrollDelta.dy);
     }
   }
@@ -486,12 +501,12 @@ class _ViewerPageState extends State<ViewerPage> {
           ],
         ),
         body: Listener(
-          key: _surfaceKey,
           behavior: HitTestBehavior.opaque,
           onPointerHover: _sendPointer,
           onPointerMove: _sendPointer,
           onPointerDown: _onPointerDown,
           onPointerUp: _onPointerUp,
+          onPointerCancel: _onPointerCancel,
           onPointerSignal: _onPointerSignal,
           child: ColoredBox(
             color: Colors.black,
@@ -514,7 +529,11 @@ class _ViewerPageState extends State<ViewerPage> {
                         Text('Waiting for the first frame…'),
                       ],
                     )
-                  : RawImage(image: _image, fit: BoxFit.contain),
+                  : RawImage(
+                      key: _surfaceKey,
+                      image: _image,
+                      fit: BoxFit.contain,
+                    ),
             ),
           ),
         ),

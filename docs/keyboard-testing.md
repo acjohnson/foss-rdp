@@ -101,3 +101,25 @@ transcript in an annotation.
 
 The transport still has **no authentication or encryption**; these tests do not
 change the trusted-network-only security restriction.
+
+## Reported real-machine follow-up after PR21
+
+The user reported noticeably improved Rust keyboard/mouse behavior and supplied
+separate browser input-check samples:
+
+| Client | Key down/up | Shift down/up | Left | Middle | Right | Held at end |
+| --- | --- | --- | --- | --- | --- | --- |
+| Rust Linux | 47/47 | 2/2 | 5/5 | 2/2 | 2/2 | No keys; buttons mask 0 |
+| Flutter Linux | 57/57 | 3/3 | 2/2 | 1/1 | 1/1 | No keys; buttons mask 0 |
+
+These are encouraging manual samples, not exhaustive acceptance: neither sample
+recorded arrow keys in the test box. Flutter still had a substantial client/server
+pointer-position mismatch, unlike Rust. Investigation found coordinates were
+normalized across the outer viewer rather than the centered image's paint area.
+A focused follow-up maps through actual RawImage geometry, with resize,
+letterbox, toolbar-offset and high-DPI regression tests. Real-device confirmation
+of that correction remains pending.
+
+Both clients also prompted again for sharing/control after a network hiccup.
+That is a separate server session-lifetime limitation, not fixed by pointer
+geometry changes. See [recovery limitations](client-recovery.md#consent-preserving-resumption-follow-up).
