@@ -24,7 +24,7 @@ void main() {
   });
 
   test('passes basic printable keys and ignores unmapped special keys', () {
-    expect(keysymForLogicalKey(LogicalKeyboardKey.keyA), 0x41);
+    expect(keysymForLogicalKey(LogicalKeyboardKey.keyA), 0x61);
     expect(keysymForLogicalKey(LogicalKeyboardKey.space), 0x20);
     expect(keysymForLogicalKey(LogicalKeyboardKey.audioVolumeUp), isNull);
   });

@@ -52,6 +52,7 @@ def checked(argv, **kw):
 
 
 def main():
+    (OUT / 'versions.txt').write_text(checked(['dpkg-query', '-W', 'budgie-desktop', 'labwc', 'libxkbcommon0']))
     runtime = tempfile.mkdtemp(prefix='keyboard-')
     os.chmod(runtime, 0o700)
     os.environ.update(XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=runtime + '/config',
@@ -170,6 +171,8 @@ def exercise(env, source_driver):
     assert len(rows) == 106, f'update full keyboard contract: {len(rows)} mapped keys'
     results = []
     failures = []
+    def save():
+        (OUT / 'results.json').write_text(json.dumps({'source': SOURCE, 'passed': results, 'failures': failures}, indent=2))
     def case(name, sequence, modifier_mask=None, expected_sym=None):
         start = len(observed())
         log_start = len(text('receiver'))
@@ -199,6 +202,9 @@ def exercise(env, source_driver):
             results.append({'key': name, 'result': 'pass', 'events': actual})
         except AssertionError as error:
             failures.append({'key': name, 'error': str(error), 'expected': expected, 'observed': observed()[start:]})
+            if len(failures) == 1:
+                print('::error::First failing receiver transcript ' + json.dumps(text('receiver')[log_start:log_start + 2800]), flush=True)
+        save()
         time.sleep(.03)
     for name, sym in rows:
         if name == 'Escape':
@@ -218,6 +224,7 @@ def exercise(env, source_driver):
     # A burst shorter than a single 10fps video frame must preserve all taps.
     a = codes[0x61]
     case('20-fast-taps', [(a, down) for _ in range(20) for down in (1, 0)])
+    save()
     # Local Escape must close the actual viewer, never reach the remote app.
     before = len(observed())
     edge(codes[0xff1b], 1)
@@ -227,9 +234,9 @@ def exercise(env, source_driver):
     edge(codes[0xff1b], 0)
     assert len(observed()) == before, 'local Escape leaked to remote application'
     results.append({'key': 'Escape', 'result': 'local-close-pass'})
-    (OUT / 'results.json').write_text(json.dumps({'passed': results, 'failures': failures}, indent=2))
+    save()
     for failure in failures:
-        print('::error::' + json.dumps(failure), flush=True)
+        print('KEYBOARD_FAILURE ' + json.dumps(failure), flush=True)
     assert not failures, f'{len(failures)} keyboard cases failed'
     print(f'::notice::Forky/Budgie real Rust viewer keyboard: {len(results)} cases passed', flush=True)
 
