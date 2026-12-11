@@ -28,20 +28,29 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final session = await NativeSession.connect(
     host: '127.0.0.1',
-    port: const int.fromEnvironment('FOSS_RDP_PROBE_PORT', defaultValue: 4892),
+    port: int.parse(Platform.environment['FOSS_RDP_PROBE_PORT'] ?? '4892'),
   );
   runApp(FossRdpApp(home: ViewerPage(session: session)));
   final deadline = Stopwatch()..start();
+  final duration = int.parse(
+    Platform.environment['FOSS_RDP_PROBE_SECONDS'] ?? '0',
+  );
+  final changing = Platform.environment['FOSS_RDP_PROBE_CHANGING'] == '1';
   try {
-    while (deadline.elapsed < const Duration(seconds: 25)) {
+    while (deadline.elapsed < Duration(seconds: duration + 25)) {
       await Future<void>.delayed(const Duration(milliseconds: 200));
       final report = session.diagnostics();
       final dart = report['dart_flutter']! as Map<String, Object?>;
       final raster =
           dart['viewer_active_flutter_raster']! as Map<String, Object?>;
-      if (session.timings.imageCallbacks < 3 || (raster['samples']! as int) < 1) {
+      if (session.timings.imageCallbacks < 3 ||
+          (raster['samples']! as int) < 1) {
         continue;
       }
+      if (deadline.elapsed.inSeconds < duration) continue;
+      // Inspect after the pending viewer rebuild, not between setState's old
+      // image disposal and RawImage receiving its replacement.
+      await WidgetsBinding.instance.endOfFrame;
       final image = currentImage();
       if (image == null) continue;
       try {
@@ -58,12 +67,23 @@ Future<void> main() async {
           pixels.getUint8(index + 1),
           pixels.getUint8(index + 2),
         ];
-        final expected = [0x22, 0x66, 0xaa];
-        for (var i = 0; i < 3; i++) {
-          if ((rgb[i] - expected[i]).abs() > 35) {
-            throw StateError('UI image does not match synthetic source: $rgb');
-          }
+        final colors = changing
+            ? [
+                [0x22, 0x66, 0xaa],
+                [0xaa, 0x44, 0x22],
+              ]
+            : [
+                [0x22, 0x66, 0xaa],
+              ];
+        if (!colors.any(
+          (color) => List.generate(
+            3,
+            (i) => (rgb[i] - color[i]).abs() <= 35,
+          ).every((v) => v),
+        )) {
+          throw StateError('UI image does not match synthetic source: $rgb');
         }
+        report['elapsed_ms'] = deadline.elapsedMilliseconds;
         final native = report['native']! as Map<String, dynamic>;
         if ((native['decode']['samples'] as int) < 3 ||
             (native['decoded_queue_residence']['samples'] as int) < 3 ||

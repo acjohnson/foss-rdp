@@ -362,3 +362,11 @@ This is build evidence, **not** ARM64 runtime, rendering, complete input, or
 Gatekeeper/notarization validation. Mac runners still cover iOS and native
 CLI/tests. Darling shader compatibility is deferred, not hidden behind a
 successful compile. See the [validation record](docs/apple-builds.md).
+
+### Client load measurements and upcoming Linux audio
+
+The real Linux release viewer is exercised under idle, changing-screen, and
+CPU-contention workloads. [M4 load evidence](M4.md#controlled-client-load-measurement-pr-18)
+reports separate decode, queue, RGBA conversion and Flutter stage costs—not
+input-to-photon latency. [Linux audio scope and acceptance](docs/linux-audio.md)
+defines the next opt-in system-output audio slice; audio is not implemented yet.

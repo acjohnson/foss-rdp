@@ -71,7 +71,7 @@ jobs:
 
       - name: Test (Linux — X11/XTEST/SHM tests under Xvfb)
         if: runner.os == 'Linux'
-        run: xvfb-run -a python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json -- --include-ignored
+        run: xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json -- --include-ignored
 
       - name: XDamage and full-capture fallback (isolated Xvfb)
         if: runner.os == 'Linux'
@@ -529,7 +529,8 @@ jobs:
         timeout-minutes: 7
         run: |
           cargo build --release -p foss-rdp-server
-          python3 scripts/test-client-timing.py
+          python3 scripts/test-client-timing.py --load
+          python3 scripts/client-load-report.py client-timing-results/load-summary.json
 
       - name: Upload client timing evidence (not a release asset)
         if: always() && runner.os == 'Linux'
