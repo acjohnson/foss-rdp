@@ -247,11 +247,12 @@ class _ViewerPageState extends State<ViewerPage> {
     _audioTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       final status = _session.audioStatus;
       final connection = _session.connectionStatus;
-      if (mounted)
+      if (mounted) {
         setState(() {
           _audio = status;
           _connection = connection;
         });
+      }
     });
     _frameTimings = FrameTimingsSubscription(
       _session.timings,

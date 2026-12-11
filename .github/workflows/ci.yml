@@ -532,6 +532,29 @@ jobs:
           python3 scripts/test-client-timing.py --load
           python3 scripts/client-load-report.py client-timing-results/load-summary.json
 
+      - name: Verify reconnect in actual Rust and Flutter viewers
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          cargo build --release -p foss-rdp-client
+          set +e
+          timeout -k 10s 100s python3 -u scripts/test-client-reconnect.py > /tmp/viewer-reconnect.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/viewer-reconnect.log
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/viewer-reconnect.log
+            exit "$code"
+          fi
+
+      - name: Upload reconnect evidence (not a release asset)
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-reconnect-evidence
+          path: client-reconnect-results/
+          if-no-files-found: warn
+
       - name: Verify Linux system audio through private virtual sinks
         if: runner.os == 'Linux'
         timeout-minutes: 8
@@ -656,7 +679,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' ! -path '*/client-screenshots/*' ! -path '*/client-timing-evidence/*' ! -path '*/linux-audio-evidence/*' | sort)
+          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' ! -path '*/client-screenshots/*' ! -path '*/client-timing-evidence/*' ! -path '*/linux-audio-evidence/*' ! -path '*/client-reconnect-evidence/*' | sort)
           # Evidence is deliberately not a ninth release asset. Require all
           # synchronized assets before moving the public edge tag.
           test "${#assets[@]}" -eq 8
