@@ -77,17 +77,33 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
     // All outgoing messages funnel through one channel so the session loop
     // (Pong, control replies) and the streaming task (VideoFrame) never
     // write to the socket concurrently.
-    let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(64);
+    let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(8);
+    let (writer_finished_tx, mut writer_finished) = oneshot::channel();
     let writer_task = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
-            if writer.send(&msg).await.is_err() {
+            // A peer that stops reading must not retain its capture worker
+            // indefinitely. Timed-out partial frames cannot be resumed safely.
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(5), writer.send(&msg)).await,
+                Ok(Ok(()))
+            ) {
+                warn!("socket writer failed or exceeded 5s deadline");
                 break;
             }
         }
+        let _ = writer_finished_tx.send(());
     });
+    // Also covers handshake errors/early returns, not only normal teardown.
+    let _abort_writer = AbortOnDrop(writer_task.abort_handle());
 
     // --- Handshake -----------------------------------------------------
-    match reader.recv_message::<ClientMessage>().await? {
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        reader.recv_message::<ClientMessage>(),
+    )
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "hello deadline"))??
+    {
         Some(ClientMessage::Hello {
             version,
             client_name,
@@ -136,7 +152,20 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
     let mut job: Option<StreamJob> = None;
 
     let result = loop {
-        let msg = match reader.recv_message::<ClientMessage>().await {
+        let received = tokio::select! {
+            result = reader.recv_message::<ClientMessage>() => result,
+            _ = &mut writer_finished => break Ok(()),
+            _ = async {
+                match job.as_mut() {
+                    Some(active) => { let _ = (&mut active.finished).await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                warn!("stream worker ended; closing session rather than leaving a frozen viewer");
+                break Ok(());
+            }
+        };
+        let msg = match received {
             Ok(Some(msg)) => msg,
             Ok(None) => break Ok(()),
             Err(err) => break Err(err),
@@ -234,12 +263,78 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
     result
 }
 
+static ACTIVE_STREAM_WORKERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+struct StreamWorkerLifetime;
+
+impl StreamWorkerLifetime {
+    fn new() -> Self {
+        let active = ACTIVE_STREAM_WORKERS.fetch_add(1, Ordering::SeqCst) + 1;
+        info!(active_stream_workers = active, "stream worker acquired");
+        Self
+    }
+}
+
+impl Drop for StreamWorkerLifetime {
+    fn drop(&mut self) {
+        let active = ACTIVE_STREAM_WORKERS.fetch_sub(1, Ordering::SeqCst) - 1;
+        info!(active_stream_workers = active, "stream worker released");
+    }
+}
+
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+// Cancellation-aware blocking-side queue admission. Never discard an H.264
+// delta frame and then continue the stream: admission failure ends the worker.
+fn enqueue_stream(
+    tx: &mpsc::Sender<ServerMessage>,
+    mut message: ServerMessage,
+    stop: &AtomicBool,
+) -> Result<(), ()> {
+    // 8 queued video messages, each at most 2 MiB encoded. JSON expansion
+    // and one in-flight writer buffer are additional bounded transport work.
+    if matches!(&message, ServerMessage::VideoFrame { data, .. } if data.len() > 2 * 1024 * 1024) {
+        warn!("encoded frame exceeds 2 MiB admission limit; ending stream");
+        return Err(());
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return Err(());
+        }
+        match tx.try_send(message) {
+            Ok(()) => return Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => return Err(()),
+            Err(mpsc::error::TrySendError::Full(returned)) => message = returned,
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A running capture→encode→send pipeline.
 struct StreamJob {
     stop: Arc<AtomicBool>,
     input_cancel: Arc<AtomicBool>,
     monitor: Option<WaylandMonitor>,
     handle: tokio::task::JoinHandle<()>,
+    finished: oneshot::Receiver<()>,
+}
+
+struct NotifyWorkerExit(Option<oneshot::Sender<()>>);
+
+impl Drop for NotifyWorkerExit {
+    fn drop(&mut self) {
+        if let Some(sender) = self.0.take() {
+            let _ = sender.send(());
+        }
+    }
 }
 
 // Propagate stream termination (including panic) to any pending input prompt.
@@ -267,9 +362,12 @@ async fn start_stream(
     let input_cancel_task = Arc::clone(&input_cancel);
     let tx = out_tx.clone();
     let (ready_tx, ready_rx) = oneshot::channel();
+    let (finished_tx, finished_rx) = oneshot::channel();
     // Capture setup, use, and drop must all run outside async tasks: the
     // Wayland backend owns a Tokio runtime and blocks on portal operations.
     let handle = tokio::task::spawn_blocking(move || {
+        let _notify_exit = NotifyWorkerExit(Some(finished_tx));
+        let _worker_lifetime = StreamWorkerLifetime::new();
         let _cancel_input_on_exit = CancelOnDrop(Arc::clone(&input_cancel_task));
         let setup = || -> Result<_, String> {
             let capture = platform::create_capture(capture_backend.as_deref(), display_index)
@@ -286,13 +384,17 @@ async fn start_stream(
                     .map(|d| d.as_nanos())
                     .unwrap_or(0)
             );
-            tx.blocking_send(ServerMessage::StreamStarted {
-                session_id,
-                width,
-                height,
-                fps,
-                codec: "h264".into(),
-            })
+            enqueue_stream(
+                &tx,
+                ServerMessage::StreamStarted {
+                    session_id,
+                    width,
+                    height,
+                    fps,
+                    codec: "h264".into(),
+                },
+                &stop_task,
+            )
             .map_err(|_| "connection closed".to_string())?;
             info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps");
             Ok((capture, encoder))
@@ -315,6 +417,7 @@ async fn start_stream(
             input_cancel,
             monitor,
             handle,
+            finished: finished_rx,
         }),
         Ok(Err(err)) => {
             let _ = handle.await;
@@ -481,7 +584,7 @@ fn stream_loop(
                     data: encoded.data,
                 };
                 let t3 = Instant::now();
-                if tx.blocking_send(msg).is_err() {
+                if enqueue_stream(&tx, msg, &stop).is_err() {
                     break; // client gone
                 }
                 t_send_ms += Instant::now().duration_since(t3).as_millis() as u64;
@@ -490,9 +593,13 @@ fn stream_loop(
             Ok(None) => {} // encoder buffered; nothing to send yet
             Err(err) => {
                 warn!("stream stopped: {err}");
-                let _ = tx.blocking_send(ServerMessage::Error {
-                    message: format!("stream aborted: {err}"),
-                });
+                let _ = enqueue_stream(
+                    &tx,
+                    ServerMessage::Error {
+                        message: format!("stream aborted: {err}"),
+                    },
+                    &stop,
+                );
                 break;
             }
         }
@@ -526,6 +633,67 @@ fn stream_loop(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn full_stream_queue_cancels_without_a_reader() {
+        let (tx, _rx) = mpsc::channel(1);
+        tx.send(ServerMessage::Pong { seq: 1 }).await.unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let worker = tokio::task::spawn_blocking(move || {
+            enqueue_stream(&tx, ServerMessage::Pong { seq: 2 }, &worker_stop)
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        stop.store(true, Ordering::Release);
+        assert!(tokio::time::timeout(Duration::from_secs(1), worker)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn oversized_video_is_not_queued() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let message = ServerMessage::VideoFrame {
+            pts_us: 0,
+            key_frame: true,
+            data: vec![0; 2 * 1024 * 1024 + 1],
+        };
+        assert!(enqueue_stream(&tx, message, &AtomicBool::new(false)).is_err());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn full_stream_queue_expires_without_cancel() {
+        let (tx, _rx) = mpsc::channel(1);
+        tx.send(ServerMessage::Pong { seq: 1 }).await.unwrap();
+        let worker = tokio::task::spawn_blocking(move || {
+            enqueue_stream(&tx, ServerMessage::Pong { seq: 2 }, &AtomicBool::new(false))
+        });
+        assert!(tokio::time::timeout(Duration::from_secs(7), worker)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn closed_stream_queue_releases_worker() {
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        assert!(
+            enqueue_stream(&tx, ServerMessage::Pong { seq: 1 }, &AtomicBool::new(false)).is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn writer_guard_aborts_detached_task() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        let guard = AbortOnDrop(task.abort_handle());
+        drop(guard);
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
 
     // Like the portal backend, this mock owns a runtime and blocks during
     // creation, injection and teardown. Any async-thread call would panic.

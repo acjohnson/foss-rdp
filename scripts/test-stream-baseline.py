@@ -20,7 +20,7 @@ resilience = importlib.util.module_from_spec(fault_spec)
 fault_spec.loader.exec_module(resilience)
 
 
-def run(server_binary, output, duration, connections):
+def run(server_binary, output, duration, connections, stability=False, soak_seconds=30, churn=12):
     output.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment["NO_COLOR"] = "1"
@@ -41,9 +41,18 @@ def run(server_binary, output, duration, connections):
         reader.start()
         stop_animation = threading.Event()
         animator = None
+        workload = None
         animation_errors = queue.Queue()
         try:
             port = ready.get(timeout=15)
+            if stability:
+                workload = subprocess.Popen(["python3", str(Path(__file__).with_name("stability-workload.py"))], stdout=subprocess.PIPE, text=True)
+                workload_ready = queue.Queue()
+                def read_workload():
+                    workload_ready.put(workload.stdout.readline().strip())
+                threading.Thread(target=read_workload, daemon=True).start()
+                if workload_ready.get(timeout=10) != "workload ready":
+                    raise RuntimeError("stability workload failed to start")
             results = []
             for _ in range(connections):
                 results.append(benchmark.measure_connection("127.0.0.1", port, 0, duration, 0.5, 15))
@@ -68,12 +77,19 @@ def run(server_binary, output, duration, connections):
                 if result["video_frames"] < 2 or result["ping_samples"] < 1:
                     raise RuntimeError("baseline did not receive video and ping replies")
             fault_results = resilience.exercise(benchmark, port)
+            stability_result = None
+            if stability:
+                suite_spec = importlib.util.spec_from_file_location("suite", Path(__file__).with_name("stability-suite.py"))
+                suite = importlib.util.module_from_spec(suite_spec)
+                suite_spec.loader.exec_module(suite)
+                stability_result = suite.run(benchmark, port, server.pid, output / "server.log", soak_seconds, churn)
             report = {
                 "schema_version": 1,
                 "environment": "GitHub Linux runner / Xvfb / loopback / receiver without decoding",
                 "static_desktop_connections": results,
                 "changing_desktop": changing,
                 "transport_fault_probes": fault_results,
+                "extended_stability": stability_result,
                 "notes": [
                     "Consecutive connections exercise graceful stream stop and fresh connection startup.",
                     "No hardware-independent FPS or RTT gate: shared runners are noisy.",
@@ -83,10 +99,28 @@ def run(server_binary, output, duration, connections):
             }
             (output / "baseline.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             print(json.dumps(report, indent=2))
+            if stability_result is not None:
+                summary = {
+                    "profile": output.name,
+                    "resources_before": stability_result["baseline"],
+                    "resources_after": stability_result["final"],
+                    "workers": stability_result["workers"],
+                    "churn_connections": stability_result["churn_connections"],
+                    "soak_video_frames": stability_result["soak"]["video_frames"],
+                }
+                print("::notice::M4 stability accepted " + json.dumps(summary, separators=(",", ":")))
         finally:
             stop_animation.set()
             if animator is not None:
                 animator.join(7)
+            if workload is not None:
+                workload.terminate()
+                try:
+                    workload.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    workload.kill()
+                    workload.wait(timeout=5)
+                workload.stdout.close()
             server.terminate()
             try:
                 server.wait(timeout=10)
@@ -103,5 +137,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=Path("baseline-results"))
     parser.add_argument("--duration", type=benchmark.positive_float, default=5)
     parser.add_argument("--connections", type=benchmark.positive_int, default=3)
+    parser.add_argument("--stability", action="store_true", help="Linux resource/reclamation, churn and 30s soak gates")
+    parser.add_argument("--soak-seconds", type=benchmark.positive_float, default=30)
+    parser.add_argument("--churn", type=benchmark.positive_int, default=12)
     args = parser.parse_args()
-    run(args.server, args.output, args.duration, args.connections)
+    run(args.server, args.output, args.duration, args.connections, args.stability, args.soak_seconds, args.churn)
