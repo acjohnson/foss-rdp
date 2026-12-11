@@ -12,6 +12,11 @@
   <a href="ARCHITECTURE.md">Architecture</a>
 </p>
 
+<p align="center">
+  <img src="assets/screenshots/connect-desktop.png" width="920" alt="Real foss-rdp Linux Flutter client: dark connection screen with server address, port and Connect button">
+</p>
+<p align="center"><em>Actual Linux release client, captured under Xvfb. No mockup or simulated remote session.</em></p>
+
 foss-rdp is an open-source remote desktop system built for speed and stability
 on LANs (Wi-Fi and wired Ethernet). A single server runs on **Windows** or
 **Linux**; lightweight clients connect from **Windows, Linux, macOS, Android,
@@ -49,6 +54,16 @@ resizable Flutter clients, native Linux/Windows capture paths, and portal-based
 Wayland sharing. **What comes next:** measured stability under adverse network
 conditions, latency/damage work, and optional audio. No audio, clipboard sync,
 or authentication/encryption yet. See [platform support](#platform-support).
+
+<details>
+<summary><strong>A closer look at the compact layout</strong></summary>
+
+<img src="assets/screenshots/connect-compact.png" width="300" alt="Real Linux Flutter client in a compact native window">
+
+The same Linux app in a narrower window—not a mobile-device screenshot.
+[Capture method and provenance](assets/screenshots/README.md).
+
+</details>
 
 ## Design goals
 

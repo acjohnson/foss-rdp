@@ -483,30 +483,6 @@ jobs:
           sudo apt-get install -y xvfb xdotool imagemagick
           xvfb-run -a -s '-screen 0 1440x1000x24' python3 scripts/capture-client-screenshots.py
 
-      - name: Public screenshot review batch 0
-        if: runner.os == 'Linux'
-        run: python3 scripts/emit-screenshot-review.py 0
-
-      - name: Public screenshot review batch 1
-        if: runner.os == 'Linux'
-        run: python3 scripts/emit-screenshot-review.py 1
-
-      - name: Public screenshot review batch 2
-        if: runner.os == 'Linux'
-        run: python3 scripts/emit-screenshot-review.py 2
-
-      - name: Public screenshot review batch 3
-        if: runner.os == 'Linux'
-        run: python3 scripts/emit-screenshot-review.py 3
-
-      - name: Public screenshot review batch 4
-        if: runner.os == 'Linux'
-        run: python3 scripts/emit-screenshot-review.py 4
-
-      - name: Public screenshot review batch 5
-        if: runner.os == 'Linux'
-        run: python3 scripts/emit-screenshot-review.py 5
-
       - name: Upload real client screenshots
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4

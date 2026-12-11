@@ -1,0 +1,18 @@
+{
+  "source_commit": "98b328853f3a5994d770c8d538cd8b4652a3cb40",
+  "ci_run": "https://github.com/acjohnson/foss-rdp/actions/runs/48704940644",
+  "method": "Actual Linux release Flutter window / Xvfb / software renderer / ImageMagick import",
+  "remote_session": false,
+  "files": {
+    "connect-compact.png": {
+      "sha256": "7d121d05c632ce66dce80d69095542c08aff45789443a9285e080a7e4c062e21",
+      "width": 540,
+      "height": 820
+    },
+    "connect-desktop.png": {
+      "sha256": "be5b0c54d4e2ebcae4b50b7c25c5db21ae3a06c4f71d8500248a80246d96a765",
+      "width": 1200,
+      "height": 820
+    }
+  }
+}
