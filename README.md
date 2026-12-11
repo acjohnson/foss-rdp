@@ -363,7 +363,7 @@ Gatekeeper/notarization validation. Mac runners still cover iOS and native
 CLI/tests. Darling shader compatibility is deferred, not hidden behind a
 successful compile. See the [validation record](docs/apple-builds.md).
 
-### Client load measurements and upcoming Linux audio
+### Client load measurements and Linux audio
 
 The real Linux release viewer is exercised under idle, changing-screen, and
 CPU-contention workloads. [M4 load evidence](M4.md#controlled-client-load-measurement-pr-18)
@@ -371,5 +371,16 @@ reports separate decode, queue, RGBA conversion and Flutter stage costs—not
 input-to-photon latency. [Linux audio scope and acceptance](docs/linux-audio.md)
 describes default-on Linux system-output audio (PulseAudio / PipeWire-Pulse).
 Audio uses the default output monitor and plays automatically in supported Linux
-Flutter clients. Mute from the client, or use server `--no-audio` to disable it.
+Rust and Flutter viewers. Mute from the client, or use server `--no-audio` to disable it.
 It requires `pulseaudio-utils` and is best-effort—not synchronized A/V.
+
+### Unexpected connection drops
+
+Interactive Rust and Flutter viewers share a native reconnect engine. After an
+established connection drops they keep the last image visible, show reconnect
+status, and retry with a 0.5-second exponential backoff capped at 5 seconds.
+A fresh handshake, stream and decoder are created for every recovered session.
+Held/offline input is not replayed. Close the viewer (or press Escape in the
+Rust viewer) to cancel retries. Initial connection errors and explicit remote
+stream-stop/Bye messages remain terminal; headless `--smoke` / `--frames` stay
+finite, non-retrying diagnostics. See [recovery behavior](docs/client-recovery.md).

@@ -35,6 +35,9 @@ impl FrameMailbox {
         self.ready.notify_one();
         replaced
     }
+    pub fn clear(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).slot = None;
+    }
     pub fn close(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;

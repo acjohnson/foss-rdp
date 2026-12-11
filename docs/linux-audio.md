@@ -2,12 +2,11 @@
 
 ## Scope and prerequisites
 
-The initial path is Linux server → Linux **Flutter** viewer, using PulseAudio or
+The initial path is Linux server → Linux **Rust or Flutter** viewer, using PulseAudio or
 PipeWire's PulseAudio-compatible server through `parec` / `paplay`. Install
 `pulseaudio-utils` on both machines (and a running user Pulse-compatible audio
 server). Native PipeWire without Pulse compatibility, portal-only audio,
-non-Linux playback and the Rust CLI viewer are not implemented. They remain
-video-only. No new compile-time Pulse library dependency is required.
+non-Linux playback is not implemented. Non-Linux clients remain video-only. No new compile-time Pulse library dependency is required.
 
 Audio is **enabled by default** on supported Linux servers and Flutter clients.
 The server uses Pulse's `@DEFAULT_MONITOR@`: the monitor of the default output
@@ -17,7 +16,7 @@ automatically after video negotiation. There is no additional confirmation dialo
 
 Use **Mute remote audio** in the viewer to stop remote capture/playback, or click
 again to resume. The control appears only when both peers support this audio
-format. Errors are audio-only: video continues, the toggle shows an error, and
+format. The Rust viewer uses Ctrl+Alt+M for mute/resume. Errors are audio-only: video continues, the toggle shows an error, and
 retry is available through the control. Mute is per session; new connections
 default to audio enabled.
 
@@ -48,7 +47,7 @@ implemented. Physical speaker/headphone validation remains separate from CI.
 Protocol v1 Hello optionally includes `audio` with the exact capability
 `pcm_s16le_48000_stereo_20ms_v1`. Missing capability means audio unavailable.
 Older clients ignore the optional field and never receive new audio messages
-unless they send `StartAudio` with this exact format. Supported Linux Flutter
+unless they send `StartAudio` with this exact format. Supported Linux Rust and Flutter
 clients request it automatically. New clients
 never send audio controls to peers lacking the capability. Stop is explicit.
 The C ABI adds `frdp_session_set_audio`; existing frame/stream-info layouts are

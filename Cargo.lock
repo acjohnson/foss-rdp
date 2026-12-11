@@ -301,6 +301,7 @@ dependencies = [
  "minifb",
  "raw-window-handle",
  "serde",
+ "serde_json",
  "thiserror",
  "tokio",
 ]

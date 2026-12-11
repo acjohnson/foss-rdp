@@ -35,10 +35,16 @@ Future<void> main() async {
   final duration = int.parse(
     Platform.environment['FOSS_RDP_PROBE_SECONDS'] ?? '0',
   );
+  final reconnect = Platform.environment['FOSS_RDP_PROBE_RECONNECT'] == '1';
   final changing = Platform.environment['FOSS_RDP_PROBE_CHANGING'] == '1';
+  var announcedImage = false;
   try {
     while (deadline.elapsed < Duration(seconds: duration + 25)) {
       await Future<void>.delayed(const Duration(milliseconds: 200));
+      if (reconnect && !announcedImage && session.timings.imageCallbacks > 0) {
+        announcedImage = true;
+        print('FRDP_PROBE_FIRST_IMAGE');
+      }
       final report = session.diagnostics();
       final dart = report['dart_flutter']! as Map<String, Object?>;
       final raster =
@@ -48,6 +54,13 @@ Future<void> main() async {
         continue;
       }
       if (deadline.elapsed.inSeconds < duration) continue;
+      if (reconnect) {
+        final connection = (report['native'] as Map)['connection'] as Map;
+        if ((connection['generation'] as int) < 2 ||
+            session.timings.imageCallbacks < 6) {
+          continue;
+        }
+      }
       // Inspect after the pending viewer rebuild, not between setState's old
       // image disposal and RawImage receiving its replacement.
       await WidgetsBinding.instance.endOfFrame;
@@ -67,7 +80,11 @@ Future<void> main() async {
           pixels.getUint8(index + 1),
           pixels.getUint8(index + 2),
         ];
-        final colors = changing
+        final colors = reconnect
+            ? [
+                [0xaa, 0x44, 0x22],
+              ]
+            : changing
             ? [
                 [0x22, 0x66, 0xaa],
                 [0xaa, 0x44, 0x22],

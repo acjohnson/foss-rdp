@@ -1,0 +1,410 @@
+//! One reconnecting interactive session engine shared by the Rust and Flutter viewers.
+//! Headless smoke/frame commands deliberately remain finite, non-retrying checks.
+pub mod audio;
+mod input_gate;
+pub mod mailbox;
+pub mod metrics;
+
+use crate::{Client, ClientError, StreamInfo};
+use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
+use foss_rdp_protocol::{audio::AUDIO_FORMAT, ClientMessage, InputEvent, ServerMessage};
+use foss_rdp_transport::FramedWriter;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+use tokio::sync::{mpsc, watch};
+
+#[derive(Clone)]
+pub struct Options {
+    pub address: String,
+    pub name: String,
+    pub display: u32,
+    pub timeout: Duration,
+}
+#[derive(Clone)]
+pub struct Status {
+    pub phase: &'static str,
+    pub generation: u64,
+    pub reconnect_attempts: u64,
+    pub reason: Option<String>,
+    pub info: StreamInfo,
+}
+impl Status {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"state":self.phase,"generation":self.generation,
+            "reconnect_attempts":self.reconnect_attempts,"reason":self.reason,
+            "width":self.info.width,"height":self.info.height,"fps":self.info.fps})
+    }
+}
+enum Command {
+    Input(u64, InputEvent),
+    Audio,
+}
+pub struct LiveSession {
+    pub frames: Arc<mailbox::FrameMailbox>,
+    pub metrics: Arc<Mutex<metrics::ClientMetrics>>,
+    pub audio: Arc<Mutex<audio::AudioStatus>>,
+    pub status: Arc<Mutex<Status>>,
+    input_gate: Mutex<input_gate::InputGate>,
+    commands: mpsc::Sender<Command>,
+    desired_audio: Arc<AtomicBool>,
+    congested: Arc<AtomicBool>,
+    cancel: watch::Sender<bool>,
+    worker: Option<JoinHandle<()>>,
+}
+impl LiveSession {
+    pub fn start(
+        runtime: tokio::runtime::Runtime,
+        client: Client,
+        info: StreamInfo,
+        options: Options,
+    ) -> std::io::Result<Self> {
+        let frames = Arc::new(mailbox::FrameMailbox::default());
+        let metrics = Arc::new(Mutex::new(metrics::ClientMetrics::default()));
+        let available = audio_available(&client);
+        let audio = Arc::new(Mutex::new(audio::AudioStatus {
+            available,
+            requested: available,
+            ..Default::default()
+        }));
+        let status = Arc::new(Mutex::new(Status {
+            phase: "connecting",
+            generation: 0,
+            reconnect_attempts: 0,
+            reason: None,
+            info: info.clone(),
+        }));
+        let desired_audio = Arc::new(AtomicBool::new(true));
+        let congested = Arc::new(AtomicBool::new(false));
+        let (commands, rx) = mpsc::channel(256);
+        let (cancel, mut cancelled) = watch::channel(false);
+        let shared = Shared {
+            frames: frames.clone(),
+            metrics: metrics.clone(),
+            audio: audio.clone(),
+            status: status.clone(),
+            desired_audio: desired_audio.clone(),
+            congested: congested.clone(),
+        };
+        let worker = std::thread::Builder::new()
+            .name("foss-rdp-live-session".into())
+            .spawn(move || {
+                runtime.block_on(async {
+                    // Cancelling drops the entire connection/future, including a partial
+                    // send, rather than ever reusing a half-written framed transport.
+                    tokio::select! {
+                        _ = cancelled.changed() => {},
+                        _ = supervise(client, info, options, rx, &shared) => {},
+                    }
+                });
+                shared.frames.close();
+            })?;
+        Ok(Self {
+            frames,
+            metrics,
+            audio,
+            status,
+            input_gate: Mutex::default(),
+            commands,
+            desired_audio,
+            congested,
+            cancel,
+            worker: Some(worker),
+        })
+    }
+    pub fn input(&self, event: InputEvent) -> bool {
+        let state = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(event) = self
+            .input_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .accept(state.phase == "connected", state.generation, event)
+        else {
+            return false;
+        };
+        if self
+            .commands
+            .try_send(Command::Input(state.generation, event))
+            .is_err()
+        {
+            // Do not silently lose a key/button release on a saturated queue:
+            // tear down the old session, letting server cleanup release input.
+            self.congested.store(true, Ordering::Release);
+            false
+        } else {
+            true
+        }
+    }
+    pub fn set_audio(&self, enabled: bool) -> bool {
+        let mut audio = self.audio.lock().unwrap_or_else(|e| e.into_inner());
+        if !audio.available {
+            return false;
+        }
+        self.desired_audio.store(enabled, Ordering::Release);
+        audio.requested = enabled;
+        audio.error = None;
+        // Desired state is authoritative, so coalescing notifications is safe.
+        let _ = self.commands.try_send(Command::Audio);
+        true
+    }
+    pub fn snapshot(&self) -> serde_json::Value {
+        let mut value = self
+            .metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .json();
+        value["audio"] = self.audio.lock().unwrap_or_else(|e| e.into_inner()).json();
+        value["connection"] = self.status.lock().unwrap_or_else(|e| e.into_inner()).json();
+        value
+    }
+}
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        let _ = self.cancel.send(true);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+struct Shared {
+    frames: Arc<mailbox::FrameMailbox>,
+    metrics: Arc<Mutex<metrics::ClientMetrics>>,
+    audio: Arc<Mutex<audio::AudioStatus>>,
+    status: Arc<Mutex<Status>>,
+    desired_audio: Arc<AtomicBool>,
+    congested: Arc<AtomicBool>,
+}
+fn audio_available(client: &Client) -> bool {
+    cfg!(target_os = "linux") && client.audio_format.as_deref() == Some(AUDIO_FORMAT)
+}
+#[derive(Debug)]
+enum End {
+    Retry(String),
+    Stop(String),
+}
+impl From<String> for End {
+    fn from(error: String) -> Self {
+        Self::Retry(error)
+    }
+}
+async fn send(writer: &mut FramedWriter, message: ClientMessage) -> Result<(), End> {
+    tokio::time::timeout(Duration::from_secs(5), writer.send(&message))
+        .await
+        .map_err(|_| End::Retry("socket write deadline".into()))?
+        .map_err(|e| End::Retry(e.to_string()))
+}
+async fn connect(options: &Options) -> Result<(Client, StreamInfo), End> {
+    let result = tokio::time::timeout(options.timeout, async {
+        let mut client = Client::connect(&options.address, &options.name).await?;
+        let info = client.request_stream(options.display).await?;
+        Ok::<_, ClientError>((client, info))
+    })
+    .await
+    .map_err(|_| End::Retry("connect/handshake/stream deadline".into()))?;
+    result.map_err(|e| match e {
+        ClientError::Transport(_) | ClientError::Closed => End::Retry(e.to_string()),
+        _ => End::Stop(e.to_string()),
+    })
+}
+async fn supervise(
+    mut client: Client,
+    mut info: StreamInfo,
+    options: Options,
+    mut commands: mpsc::Receiver<Command>,
+    shared: &Shared,
+) {
+    let mut delay = Duration::from_millis(500);
+    loop {
+        let generation = {
+            let mut state = shared.status.lock().unwrap_or_else(|e| e.into_inner());
+            state.phase = "connected";
+            state.generation += 1;
+            state.info = info.clone();
+            state.reason = None;
+            state.generation
+        };
+        let started = Instant::now();
+        let end = connected(client, &mut commands, shared, generation).await;
+        shared.frames.clear();
+        if started.elapsed() >= Duration::from_secs(30) {
+            delay = Duration::from_millis(500);
+        }
+        let reason = match end {
+            End::Stop(reason) => {
+                shared
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .phase = "stopped";
+                shared.frames.publish(Err(reason));
+                return;
+            }
+            End::Retry(reason) => reason,
+        };
+        {
+            let mut state = shared.status.lock().unwrap_or_else(|e| e.into_inner());
+            state.phase = "reconnecting";
+            state.reason = Some(reason.clone());
+        }
+        eprintln!("connection lost: {reason}; reconnecting");
+        loop {
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_secs(5));
+            shared
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reconnect_attempts += 1;
+            match connect(&options).await {
+                Ok((next, next_info)) => {
+                    client = next;
+                    info = next_info;
+                    break;
+                }
+                Err(End::Retry(reason)) => {
+                    shared
+                        .status
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .reason = Some(reason)
+                }
+                Err(End::Stop(reason)) => {
+                    shared
+                        .status
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .phase = "stopped";
+                    shared.frames.publish(Err(reason));
+                    return;
+                }
+            }
+        }
+    }
+}
+async fn connected(
+    client: Client,
+    commands: &mut mpsc::Receiver<Command>,
+    shared: &Shared,
+    generation: u64,
+) -> End {
+    match run_connected(client, commands, shared, generation).await {
+        Ok(()) => End::Stop("remote stream ended".into()),
+        Err(end) => end,
+    }
+}
+async fn run_connected(
+    client: Client,
+    commands: &mut mpsc::Receiver<Command>,
+    shared: &Shared,
+    generation: u64,
+) -> Result<(), End> {
+    let available = audio_available(&client);
+    {
+        let mut audio = shared.audio.lock().unwrap_or_else(|e| e.into_inner());
+        audio.available = available;
+        audio.requested = available && shared.desired_audio.load(Ordering::Acquire);
+        audio.error = None;
+    }
+    let mut playback = audio::Playback::new(shared.audio.clone());
+    let (mut reader, mut writer) = client.split();
+    let mut decoder = OpenH264Decoder::new().map_err(|e| End::Stop(e.to_string()))?;
+    let mut audio_tick = tokio::time::interval(Duration::from_millis(5));
+    audio_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut pending_ping: Option<(u64, Instant)> = None;
+    let mut sequence = 0;
+    let mut last_frame = Instant::now();
+    let mut applied_audio = available && shared.desired_audio.load(Ordering::Acquire);
+    if applied_audio {
+        send(
+            &mut writer,
+            ClientMessage::StartAudio {
+                format: AUDIO_FORMAT.into(),
+            },
+        )
+        .await?;
+    }
+    loop {
+        if shared.congested.swap(false, Ordering::AcqRel) {
+            return Err(End::Retry("input queue saturated".into()));
+        }
+        tokio::select! {
+            _ = audio_tick.tick(), if playback.active() => {
+                if let Err(error) = playback.tick() { playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false; }
+            }
+            _ = heartbeat.tick() => {
+                if pending_ping.is_some_and(|(_,at)| at.elapsed() >= Duration::from_secs(6)) { return Err(End::Retry("heartbeat timeout".into())); }
+                if last_frame.elapsed() >= Duration::from_secs(10) { return Err(End::Retry("video stalled".into())); }
+                if pending_ping.is_none() { sequence += 1; send(&mut writer,ClientMessage::Ping {seq:sequence}).await?; pending_ping = Some((sequence,Instant::now())); }
+            }
+            command = commands.recv() => {
+                match command {
+                    Some(Command::Input(epoch,event)) if epoch == generation => send(&mut writer,ClientMessage::Input {event}).await?,
+                    Some(Command::Audio) => {
+                        let wanted = available && shared.desired_audio.load(Ordering::Acquire);
+                        applied_audio = wanted;
+                        if available { send(&mut writer, if wanted {ClientMessage::StartAudio {format:AUDIO_FORMAT.into()}} else {ClientMessage::StopAudio}).await?; }
+                    }
+                    Some(_) => {}, None => return Ok(()),
+                }
+            }
+            incoming = reader.recv_message::<ServerMessage>() => {
+                match incoming {
+                    Ok(Some(ServerMessage::Pong {seq})) => { if pending_ping.is_some_and(|(expected,_)| expected == seq) {pending_ping = None;} }
+                    Ok(Some(ServerMessage::AudioStarted {format})) => { if let Err(error) = playback.start(&format) {playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false;} }
+                    Ok(Some(ServerMessage::AudioPacket {packet})) => { if let Err(error) = playback.packet(packet) {playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false;} }
+                    Ok(Some(ServerMessage::AudioStopped)) => playback.stop(),
+                    Ok(Some(ServerMessage::AudioError {message})) => {playback.fail(message); applied_audio = false;}
+                    Ok(Some(ServerMessage::VideoFrame {pts_us,key_frame,data})) => {
+                        let at = Instant::now();
+                        let frame = decoder.decode(&EncodedFrame {codec:CodecId::H264, data,key_frame,pts_us});
+                        { let mut metrics = shared.metrics.lock().unwrap_or_else(|e| e.into_inner()); metrics.decode.observe(at.elapsed()); if frame.is_ok() {metrics.decoded += 1;} else {metrics.decode_errors += 1;} }
+                        let frame = frame.map_err(|e| End::Retry(e.to_string()))?;
+                        frame.sanity_check().map_err(|e| End::Stop(e.to_string()))?;
+                        last_frame = Instant::now();
+                        if shared.frames.publish(Ok(frame)) {shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).superseded += 1;}
+                    }
+                    Ok(Some(ServerMessage::Bye | ServerMessage::StreamStopped)) => return Ok(()),
+                    Ok(Some(ServerMessage::Error {message})) => return Err(End::Stop(message)),
+                    Ok(None) => return Err(End::Retry("peer closed connection".into())),
+                    Err(error) => return Err(End::Retry(error.to_string())),
+                    _ => {},
+                }
+            }
+        }
+        // Recover a coalesced/full control-channel audio notification without
+        // retrying a device error automatically on every tick.
+        let wanted = available && shared.desired_audio.load(Ordering::Acquire);
+        let requested = shared
+            .audio
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .requested;
+        if wanted != applied_audio && requested == wanted {
+            applied_audio = wanted;
+            if !wanted {
+                playback.stop();
+            }
+            send(
+                &mut writer,
+                if wanted {
+                    ClientMessage::StartAudio {
+                        format: AUDIO_FORMAT.into(),
+                    }
+                } else {
+                    ClientMessage::StopAudio
+                },
+            )
+            .await?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

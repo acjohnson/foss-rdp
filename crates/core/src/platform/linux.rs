@@ -14,7 +14,7 @@
 //! Runtime backend selection follows the active session: WAYLAND_DISPLAY
 //! selects Wayland, otherwise X11. An explicit backend always overrides it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::damage::{ConnectionExt as _, ReportLevel};
@@ -496,6 +496,8 @@ pub struct X11Input {
     screen_width: u16,
     screen_height: u16,
     keysym_to_keycode: HashMap<u32, u8>,
+    held_keys: HashSet<u8>,
+    held_buttons: HashSet<u8>,
 }
 
 impl X11Input {
@@ -537,6 +539,8 @@ impl X11Input {
             screen_width,
             screen_height,
             keysym_to_keycode,
+            held_keys: HashSet::new(),
+            held_buttons: HashSet::new(),
         })
     }
 
@@ -585,7 +589,14 @@ impl InputInjector for X11Input {
                 if !(1..=9).contains(&button) {
                     return Err(InputError::Failed(format!("bad button {button}")));
                 }
-                self.fake(if pressed { 4 } else { 5 }, button, 0, 0)
+                if pressed {
+                    self.held_buttons.insert(button);
+                }
+                self.fake(if pressed { 4 } else { 5 }, button, 0, 0)?;
+                if !pressed {
+                    self.held_buttons.remove(&button);
+                }
+                Ok(())
             }
             InputEvent::Key {
                 keysym,
@@ -599,7 +610,14 @@ impl InputInjector for X11Input {
                     .ok_or_else(|| {
                         InputError::Failed(format!("no keycode for keysym {keysym:#06x}"))
                     })?;
-                self.fake(if pressed { 2 } else { 3 }, keycode, 0, 0)
+                if pressed {
+                    self.held_keys.insert(keycode);
+                }
+                self.fake(if pressed { 2 } else { 3 }, keycode, 0, 0)?;
+                if !pressed {
+                    self.held_keys.remove(&keycode);
+                }
+                Ok(())
             }
             InputEvent::Wheel { dx, dy } => {
                 // X11 has no native wheel: synthesize the traditional
@@ -620,8 +638,61 @@ impl InputInjector for X11Input {
     }
 }
 
+impl Drop for X11Input {
+    fn drop(&mut self) {
+        // XTEST state must not outlive a lost control connection. Use the
+        // original physical keycodes, not a potentially changed keymap.
+        for code in &self.held_keys {
+            let _ = self.fake(3, *code, 0, 0);
+        }
+        for button in &self.held_buttons {
+            let _ = self.fake(5, *button, 0, 0);
+        }
+        let _ = self.conn.flush();
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires isolated Xvfb and FOSS_RDP_INPUT_RELEASE_TEST"]
+    fn x11_drop_releases_held_keys_and_buttons() {
+        if std::env::var_os("FOSS_RDP_INPUT_RELEASE_TEST").is_none() {
+            return;
+        }
+        use super::*;
+        let mut input = X11Input::open().unwrap();
+        let code = input.keysym_to_keycode[&0x61];
+        let (observer, screen) = x11rb::connect(None).unwrap();
+        let root = observer.setup().roots[screen].root;
+        input
+            .inject(&InputEvent::Key {
+                keysym: 0x61,
+                pressed: true,
+                modifiers: 0,
+            })
+            .unwrap();
+        input
+            .inject(&InputEvent::PointerButton {
+                button: 1,
+                pressed: true,
+            })
+            .unwrap();
+        let keys = observer.query_keymap().unwrap().reply().unwrap().keys;
+        assert_ne!(keys[code as usize / 8] & (1 << (code % 8)), 0);
+        assert_ne!(
+            u16::from(observer.query_pointer(root).unwrap().reply().unwrap().mask) & 256,
+            0
+        );
+        drop(input);
+        let keys = observer.query_keymap().unwrap().reply().unwrap().keys;
+        assert_eq!(keys[code as usize / 8] & (1 << (code % 8)), 0);
+        assert_eq!(
+            u16::from(observer.query_pointer(root).unwrap().reply().unwrap().mask) & 256,
+            0
+        );
+    }
+
     #[test]
     #[ignore = "requires isolated Xvfb and explicit FOSS_RDP_DAMAGE_EXPECT"]
     fn x11_damage_skips_reads_and_preserves_forced_refresh() {

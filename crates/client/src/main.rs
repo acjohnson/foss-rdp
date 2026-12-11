@@ -14,10 +14,12 @@ mod cli;
 mod input_map;
 
 use std::collections::HashSet;
-use std::sync::mpsc as std_mpsc;
 use std::time::Instant;
 
-use foss_rdp_client::Client;
+use foss_rdp_client::{
+    live::{mailbox::Poll, LiveSession, Options},
+    Client,
+};
 use foss_rdp_core::capture::Frame;
 use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
 use foss_rdp_core::input::modifiers;
@@ -59,6 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Handshake + pings + best-effort stream request. No window.
 fn smoke(config: cli::Config, pings: u32) -> Result<(), Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()?;
     rt.block_on(async move {
@@ -90,6 +93,7 @@ fn smoke(config: cli::Config, pings: u32) -> Result<(), Box<dyn std::error::Erro
 /// Headless: decode `count` frames, report throughput, exit 0 on success.
 fn frames(config: cli::Config, count: usize) -> Result<(), Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()?;
     rt.block_on(async move {
@@ -167,6 +171,7 @@ fn frames(config: cli::Config, count: usize) -> Result<(), Box<dyn std::error::E
 fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     // Phase 1: handshake and stream setup (blocking, before any window).
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()?;
     let (client, info) = rt.block_on(async {
@@ -184,71 +189,20 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         info.width, info.height, info.fps, info.codec
     );
 
-    // Phase 2: network worker — receives frames (decodes) and sends input.
-    let (frame_tx, frame_rx) = std_mpsc::channel::<Frame>();
-    let (input_tx, mut input_rx) = tokio::sync::mpsc::channel::<InputEvent>(256);
-    let (reader, mut writer) = client.split();
-
-    let worker = std::thread::spawn(move || {
-        rt.block_on(async move {
-            let mut reader = reader;
-            let writer_task = tokio::spawn(async move {
-                while let Some(event) = input_rx.recv().await {
-                    if writer.send(&ClientMessage::Input { event }).await.is_err() {
-                        break;
-                    }
-                }
-                let _ = writer.send(&ClientMessage::Bye).await;
-            });
-
-            let mut decoder = match OpenH264Decoder::new() {
-                Ok(decoder) => decoder,
-                Err(err) => {
-                    eprintln!("decoder init failed: {err}");
-                    return;
-                }
-            };
-            loop {
-                match reader.recv_message::<ServerMessage>().await {
-                    Ok(Some(ServerMessage::VideoFrame {
-                        pts_us,
-                        key_frame,
-                        data,
-                    })) => {
-                        let encoded = EncodedFrame {
-                            codec: CodecId::H264,
-                            data,
-                            key_frame,
-                            pts_us,
-                        };
-                        match decoder.decode(&encoded) {
-                            Ok(frame) => {
-                                if frame_tx.send(frame).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(err) => eprintln!("decode: {err}"),
-                        }
-                    }
-                    Ok(Some(ServerMessage::Error { message })) => {
-                        eprintln!("server: {message}");
-                    }
-                    Ok(Some(ServerMessage::StreamStopped))
-                    | Ok(Some(ServerMessage::Bye))
-                    | Ok(None) => break,
-                    Ok(Some(_)) => {}
-                    Err(err) => {
-                        eprintln!("connection: {err}");
-                        break;
-                    }
-                }
-            }
-            writer_task.abort();
-        });
-    });
+    let session = LiveSession::start(
+        rt,
+        client,
+        info.clone(),
+        Options {
+            address: config.address.clone(),
+            name: config.name.clone(),
+            display: config.display,
+            timeout: config.timeout,
+        },
+    )?;
 
     // Phase 3: UI loop on the main thread.
-    let (w, h) = (info.width as usize, info.height as usize);
+    let (mut w, mut h) = (info.width as usize, info.height as usize);
     let mut window = Window::new(
         &format!("foss-rdp — {}", config.address),
         w,
@@ -285,9 +239,45 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let mut prev_buttons = [false; 3];
     let mut prev_mouse: Option<(f32, f32)> = None;
 
+    let mut last_generation = 0;
+    let mut last_phase = String::new();
+    let mut audio_shortcut_down = false;
     while window.is_open() && !window.is_key_down(Key::Escape) {
-        while let Ok(frame) = frame_rx.try_recv() {
-            latest = Some(frame);
+        let state = session
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if state.generation != last_generation || state.phase != last_phase {
+            let target_fps = config
+                .max_fps
+                .map_or(state.info.fps, |limit| state.info.fps.min(limit));
+            window.set_target_fps(target_fps.max(1) as usize);
+            window.set_title(&format!("foss-rdp — {} — {}", config.address, state.phase));
+            println!("session {} generation {}", state.phase, state.generation);
+            prev_keys = window.get_keys().into_iter().collect();
+            prev_buttons = POINTER_BUTTONS.map(|(button, _)| window.get_mouse_down(button));
+            prev_mouse = None;
+            last_generation = state.generation;
+            last_phase = state.phase.to_owned();
+        }
+        match session.frames.poll(std::time::Duration::ZERO) {
+            Poll::Frame(queued) => {
+                {
+                    let mut metrics = session.metrics.lock().unwrap_or_else(|e| e.into_inner());
+                    metrics.polled += 1;
+                    metrics.queue_residence.observe(queued.queued_at.elapsed());
+                }
+                w = queued.frame.width as usize;
+                h = queued.frame.height as usize;
+                buf.resize(w * h, 0);
+                latest = Some(queued.frame);
+            }
+            Poll::Error(error) => {
+                eprintln!("session stopped: {error}");
+                break;
+            }
+            _ => {}
         }
         if let Some(frame) = &latest {
             rgba_to_buffer(&frame.data, &mut buf);
@@ -295,19 +285,33 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         window
             .update_with_buffer(&buf, w, h)
             .map_err(|e| format!("window update: {e}"))?;
-
+        // Ctrl+Alt+M toggles the same native audio engine used by Flutter.
+        let shortcut = window.is_key_down(Key::M)
+            && window.is_key_down(Key::LeftCtrl)
+            && window.is_key_down(Key::LeftAlt);
+        if shortcut && !audio_shortcut_down {
+            let enabled = session
+                .audio
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .requested;
+            let _ = session.set_audio(!enabled);
+        }
+        audio_shortcut_down = shortcut;
+        if state.phase != "connected" {
+            continue;
+        }
         if !config.view_only {
             // Pointer (normalized 0..=1; the server maps to screen pixels).
             if let Some((mx, my)) = window.get_mouse_pos(MouseMode::Pass) {
-                let nx = (mx / w as f32).clamp(0.0, 1.0);
-                let ny = (my / h as f32).clamp(0.0, 1.0);
+                let (window_w, window_h) = window.get_size();
+                let nx = (mx / window_w.max(1) as f32).clamp(0.0, 1.0);
+                let ny = (my / window_h.max(1) as f32).clamp(0.0, 1.0);
                 let moved = prev_mouse
                     .map(|(px, py)| (px - nx).abs() > 0.0004 || (py - ny).abs() > 0.0004)
                     .unwrap_or(true);
                 if moved {
-                    input_tx
-                        .blocking_send(InputEvent::PointerMove { x: nx, y: ny })
-                        .ok();
+                    session.input(InputEvent::PointerMove { x: nx, y: ny });
                     prev_mouse = Some((nx, ny));
                 }
             }
@@ -316,12 +320,10 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             for (idx, (mb, code)) in POINTER_BUTTONS.into_iter().enumerate() {
                 let down = window.get_mouse_down(mb);
                 if down != prev_buttons[idx] {
-                    input_tx
-                        .blocking_send(InputEvent::PointerButton {
-                            button: code,
-                            pressed: down,
-                        })
-                        .ok();
+                    session.input(InputEvent::PointerButton {
+                        button: code,
+                        pressed: down,
+                    });
                     prev_buttons[idx] = down;
                 }
             }
@@ -329,7 +331,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             if let Some((x, y)) = window.get_scroll_wheel() {
                 let (dx, dy) = normalize_scroll(x, y, scroll_backend);
                 if dx != 0.0 || dy != 0.0 {
-                    input_tx.blocking_send(InputEvent::Wheel { dx, dy }).ok();
+                    session.input(InputEvent::Wheel { dx, dy });
                 }
             }
 
@@ -337,34 +339,31 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             let current: HashSet<Key> = window.get_keys().into_iter().collect();
             let mods = modifiers_from(&current);
             for key in current.difference(&prev_keys) {
+                if shortcut && *key == Key::M {
+                    continue;
+                }
                 if let Some(keysym) = input_map::keysym(*key) {
-                    input_tx
-                        .blocking_send(InputEvent::Key {
-                            keysym,
-                            pressed: true,
-                            modifiers: mods,
-                        })
-                        .ok();
+                    session.input(InputEvent::Key {
+                        keysym,
+                        pressed: true,
+                        modifiers: mods,
+                    });
                 }
             }
             for key in prev_keys.difference(&current) {
                 if let Some(keysym) = input_map::keysym(*key) {
-                    input_tx
-                        .blocking_send(InputEvent::Key {
-                            keysym,
-                            pressed: false,
-                            modifiers: mods,
-                        })
-                        .ok();
+                    session.input(InputEvent::Key {
+                        keysym,
+                        pressed: false,
+                        modifiers: mods,
+                    });
                 }
             }
             prev_keys = current;
         }
     }
 
-    drop(input_tx);
-    drop(frame_rx);
-    let _ = worker.join();
+    drop(session);
     println!("disconnected");
     Ok(())
 }

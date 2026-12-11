@@ -1,10 +1,6 @@
 //! Session-local playback, enabled by default when negotiated. Errors are audio-only.
-use foss_rdp_protocol::{
-    audio::{AudioPacket, AUDIO_FORMAT},
-    ClientMessage,
-};
+use foss_rdp_protocol::audio::{AudioPacket, AUDIO_FORMAT};
 use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc;
 
 #[derive(Default)]
 pub struct AudioStatus {
@@ -144,12 +140,11 @@ impl Playback {
         }
         Ok(())
     }
-    pub fn fail(&mut self, message: String, tx: &mpsc::Sender<ClientMessage>) {
+    pub fn fail(&mut self, message: String) {
         self.stop();
         let mut state = self.status.lock().unwrap_or_else(|e| e.into_inner());
         state.requested = false;
         state.error = Some(message);
-        let _ = tx.try_send(ClientMessage::StopAudio);
     }
 }
 impl Drop for Playback {

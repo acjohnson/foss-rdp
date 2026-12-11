@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Actual Rust window and Flutter ViewerPage recover after a production server restart."""
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import socket
+import subprocess as S
+import threading
+import time
+
+
+def wait(check, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(.1)
+    raise AssertionError('frontend reconnect condition timed out')
+
+
+def run():
+    out = Path('client-reconnect-results')
+    out.mkdir(exist_ok=True)
+    children, files = [], []
+    def launch(args, name, **kwargs):
+        log = (out / (name + '.log')).open('w')
+        files.append(log)
+        child = S.Popen(args, stdout=log, stderr=S.STDOUT, **kwargs)
+        children.append(child)
+        return child
+    def stop(child):
+        child.terminate()
+        try:
+            child.wait(timeout=5)
+        except S.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=5)
+    try:
+        displays = []
+        for name in ('capture', 'viewer'):
+            read_fd, write_fd = os.pipe()
+            child = launch(['Xvfb', '-displayfd', str(write_fd), '-screen', '0', '640x480x24', '-noreset', '-nolisten', 'tcp'], name, pass_fds=(write_fd,))
+            os.close(write_fd)
+            ready = queue.Queue()
+            def read_display(fd=read_fd):
+                with os.fdopen(fd) as pipe:
+                    ready.put(pipe.readline().strip())
+            threading.Thread(target=read_display, daemon=True).start()
+            display = ready.get(timeout=10)
+            assert display.isdigit() and child.poll() is None
+            displays.append(':' + display)
+        source = dict(os.environ, DISPLAY=displays[0])
+        viewer = dict(os.environ, DISPLAY=displays[1], GDK_BACKEND='x11', LIBGL_ALWAYS_SOFTWARE='1')
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        def server(name, color):
+            S.run(['xsetroot', '-solid', color], env=source, check=True, timeout=5)
+            child = launch(['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', str(port), '--capture-backend', 'x11', '--no-input', '--no-audio'], name, env=source)
+            wait(lambda: 'listening on' in (out / (name + '.log')).read_text())
+            return child
+        def tool(*args):
+            return S.run(['xdotool', *args], env=viewer, capture_output=True, text=True, timeout=5)
+        cli = None
+        for kind in ('rust', 'flutter'):
+            current = server(kind + '-server-1', '#2266aa')
+            if kind == 'rust':
+                cli = launch(['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', str(port), '--view-only'], kind + '-viewer', env=viewer)
+                wait(lambda: 'session connected generation 1' in (out / 'rust-viewer.log').read_text())
+            else:
+                cli = launch([str(Path('flutter/build/linux/x64/release/bundle/foss_rdp_client').resolve())], kind + '-viewer', env=dict(viewer, FOSS_RDP_PROBE_PORT=str(port), FOSS_RDP_PROBE_RECONNECT='1'))
+                wait(lambda: 'FRDP_PROBE_FIRST_IMAGE' in (out / 'flutter-viewer.log').read_text())
+            stop(current)
+            time.sleep(1)
+            assert cli.poll() is None, f'{kind} viewer exited on drop'
+            current = server(kind + '-server-2', '#aa4422')
+            if kind == 'rust':
+                wait(lambda: 'session connected generation 2' in (out / 'rust-viewer.log').read_text())
+                window = wait(lambda: tool('search', '--name', 'foss-rdp.*127.0.0.1:' + str(port)).stdout.strip().splitlines())[-1]
+                def new_pixels():
+                    pixels = S.run(['import', '-window', window, '-depth', '8', 'rgba:-'], env=viewer, capture_output=True, timeout=5, check=True).stdout
+                    # Last row center lies inside the image, away from any WM border.
+                    if len(pixels) < 640 * 240 * 4:
+                        return False
+                    pixel = pixels[(240 * 640 + 320) * 4:][:3]
+                    return list(pixel) if len(pixel) == 3 and pixel[0] > 150 and pixel[2] < 80 else False
+                rgb = wait(new_pixels)
+                stop(current)
+                wait(lambda: 'reconnecting' in tool('getwindowname', window).stdout)
+                # Hold across UI ticks; a synthetic press+release shorter than
+                # one minifb update can be missed by its is_key_down polling.
+                tool('keydown', '--window', window, 'Escape')
+                cli.wait(timeout=5)
+                assert cli.returncode == 0
+                print('::notice::Rust viewer reconnect accepted ' + json.dumps({'generation': 2, 'rendered_rgb': rgb, 'exit_during_retry': 'pass'}))
+            else:
+                cli.wait(timeout=25)
+                assert cli.returncode == 0, (out / 'flutter-viewer.log').read_text()[-2500:]
+                match = re.search(r'FRDP_CLIENT_TIMING_JSON (\{[^\n]+\})', (out / 'flutter-viewer.log').read_text())
+                assert match, 'missing Flutter completion report'
+                report = json.loads(match[1])
+                assert report['native']['connection']['generation'] >= 2
+                (out / 'flutter-reconnect.json').write_text(json.dumps(report, indent=2) + '\n')
+                print('::notice::Flutter viewer reconnect accepted ' + json.dumps({'connection': report['native']['connection'], 'rendered_rgb': report['synthetic_ui_image_rgb']}))
+                stop(current)
+    finally:
+        for child in reversed(children):
+            stop(child)
+        for file in files:
+            file.close()
+
+
+if __name__ == '__main__':
+    try:
+        run()
+    except Exception as error:
+        logs = '\n'.join(path.name + ': ' + path.read_text(errors='replace')[-1800:] for path in Path('client-reconnect-results').glob('*viewer.log'))
+        detail = (str(error) + '\n' + logs)[-5000:].replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D')
+        print('::error::Viewer reconnect: ' + detail, flush=True)
+        raise

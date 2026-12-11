@@ -1,0 +1,265 @@
+use super::*;
+use foss_rdp_core::{
+    capture::{Frame, PixelFormat},
+    codec::{OpenH264Encoder, VideoEncoder},
+};
+use foss_rdp_protocol::PROTOCOL_VERSION;
+use foss_rdp_transport::FramedConnection;
+use std::sync::mpsc as sync;
+use tokio::net::TcpListener;
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+fn wait(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !condition() {
+        assert!(Instant::now() < deadline, "session condition timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+async fn start(connection: &mut FramedConnection, width: u32, color: [u8; 4], audio: bool) {
+    assert!(matches!(
+        connection.recv_message::<ClientMessage>().await.unwrap(),
+        Some(ClientMessage::Hello { .. })
+    ));
+    connection
+        .send(&ServerMessage::Hello {
+            version: PROTOCOL_VERSION,
+            server_name: "reconnect-test".into(),
+            auth_required: false,
+            audio: audio.then(|| AUDIO_FORMAT.into()),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        connection.recv_message::<ClientMessage>().await.unwrap(),
+        Some(ClientMessage::StartStream { display: 2 })
+    ));
+    connection
+        .send(&ServerMessage::StreamStarted {
+            session_id: "fresh".into(),
+            width,
+            height: 32,
+            fps: 30,
+            codec: "h264".into(),
+        })
+        .await
+        .unwrap();
+    let mut encoder = OpenH264Encoder::new(30, 1_000_000).unwrap();
+    let encoded = encoder
+        .encode(&Frame {
+            width,
+            height: 32,
+            stride: width as usize * 4,
+            format: PixelFormat::Bgra8,
+            data: color.repeat(width as usize * 32),
+            timestamp_us: 0,
+        })
+        .unwrap()
+        .unwrap();
+    assert!(encoded.key_frame);
+    connection
+        .send(&ServerMessage::VideoFrame {
+            pts_us: 0,
+            key_frame: true,
+            data: encoded.data,
+        })
+        .await
+        .unwrap();
+}
+fn live(port: u16) -> LiveSession {
+    let runtime = runtime();
+    let address = format!("127.0.0.1:{port}");
+    let (client, info) = runtime.block_on(async {
+        let mut client = Client::connect(&address, "test").await.unwrap();
+        let info = client.request_stream(2).await.unwrap();
+        (client, info)
+    });
+    LiveSession::start(
+        runtime,
+        client,
+        info,
+        Options {
+            address,
+            name: "test".into(),
+            display: 2,
+            timeout: Duration::from_secs(30),
+        },
+    )
+    .unwrap()
+}
+#[test]
+fn eof_reconnects_with_fresh_decoder_dimensions_safe_input_and_mute() {
+    let (ready, port) = sync::channel();
+    let (seen, events) = sync::channel();
+    let server = std::thread::spawn(move || {
+        runtime().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            ready.send(listener.local_addr().unwrap().port()).unwrap();
+            for cycle in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut conn = FramedConnection::from_stream(socket);
+                start(
+                    &mut conn,
+                    if cycle == 0 { 32 } else { 64 },
+                    if cycle == 0 {
+                        [0, 0, 255, 255]
+                    } else {
+                        [255, 0, 0, 255]
+                    },
+                    cfg!(target_os = "linux"),
+                )
+                .await;
+                loop {
+                    match conn.recv_message::<ClientMessage>().await {
+                        Ok(Some(ClientMessage::Ping { seq })) => {
+                            conn.send(&ServerMessage::Pong { seq }).await.unwrap()
+                        }
+                        Ok(Some(ClientMessage::StartAudio { .. })) => {
+                            seen.send((cycle, "audio")).unwrap();
+                            conn.send(&ServerMessage::AudioError {
+                                message: "no device in unit test".into(),
+                            })
+                            .await
+                            .unwrap();
+                        }
+                        Ok(Some(ClientMessage::Input {
+                            event:
+                                InputEvent::Key {
+                                    keysym: 97,
+                                    pressed: true,
+                                    ..
+                                },
+                        })) => {
+                            seen.send((cycle, "key")).unwrap();
+                            if cycle == 0 {
+                                break;
+                            }
+                        }
+                        Ok(None) | Err(_) => break,
+                        _ => {}
+                    }
+                }
+            }
+        })
+    });
+    let live = live(port.recv().unwrap());
+    wait(|| matches!(live.frames.poll(Duration::ZERO), mailbox::Poll::Frame(_)));
+    if cfg!(target_os = "linux") {
+        assert!(live.set_audio(false));
+    }
+    assert!(live.input(InputEvent::Key {
+        keysym: 97,
+        pressed: true,
+        modifiers: 0
+    }));
+    wait(|| live.status.lock().unwrap().phase == "reconnecting");
+    assert!(!live.input(InputEvent::Key {
+        keysym: 98,
+        pressed: true,
+        modifiers: 0
+    }));
+    wait(|| live.status.lock().unwrap().generation == 2);
+    let mut fresh = false;
+    wait(|| {
+        if let mailbox::Poll::Frame(queued) = live.frames.poll(Duration::ZERO) {
+            assert_eq!(queued.frame.width, 64);
+            assert!(queued.frame.data[2] > 180 && queued.frame.data[0] < 80);
+            fresh = true;
+        }
+        fresh
+    });
+    assert!(!live.input(InputEvent::Key {
+        keysym: 97,
+        pressed: true,
+        modifiers: 0
+    }));
+    assert!(!live.input(InputEvent::Key {
+        keysym: 98,
+        pressed: true,
+        modifiers: 0
+    }));
+    live.input(InputEvent::Key {
+        keysym: 97,
+        pressed: false,
+        modifiers: 0,
+    });
+    assert!(live.input(InputEvent::Key {
+        keysym: 97,
+        pressed: true,
+        modifiers: 0
+    }));
+    assert!(!live.audio.lock().unwrap().requested);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        assert_ne!(event, (1, "audio"));
+        if event == (1, "key") {
+            break;
+        }
+    }
+    drop(live);
+    server.join().unwrap();
+}
+#[test]
+fn heartbeat_detects_silent_socket_and_close_cancels_a_stalled_handshake() {
+    let (ready, port) = sync::channel();
+    let (accepted, second) = sync::channel();
+    let (shutdown, stop) = tokio::sync::oneshot::channel::<()>();
+    let server = std::thread::spawn(move || {
+        runtime().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            ready.send(listener.local_addr().unwrap().port()).unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut conn = FramedConnection::from_stream(socket);
+            start(&mut conn, 32, [0, 0, 255, 255], false).await;
+            // Keep the first socket open but never answer heartbeats; accept a new
+            // TCP connection and never answer its Hello either.
+            let (pending, _) = listener.accept().await.unwrap();
+            accepted.send(()).unwrap();
+            let _ = stop.await;
+            drop(pending);
+            drop(conn);
+        })
+    });
+    let live = live(port.recv().unwrap());
+    second.recv_timeout(Duration::from_secs(12)).unwrap();
+    assert_eq!(live.status.lock().unwrap().phase, "reconnecting");
+    let at = Instant::now();
+    drop(live);
+    assert!(
+        at.elapsed() < Duration::from_secs(2),
+        "cancel waited for handshake timeout"
+    );
+    let _ = shutdown.send(());
+    server.join().unwrap();
+}
+#[test]
+fn explicit_remote_bye_stops_instead_of_retrying() {
+    let (ready, port) = sync::channel();
+    let server = std::thread::spawn(move || {
+        runtime().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            ready.send(listener.local_addr().unwrap().port()).unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut conn = FramedConnection::from_stream(socket);
+            start(&mut conn, 32, [0, 0, 255, 255], false).await;
+            conn.send(&ServerMessage::Bye).await.unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), listener.accept())
+                    .await
+                    .is_err()
+            );
+        })
+    });
+    let live = live(port.recv().unwrap());
+    wait(|| live.status.lock().unwrap().phase == "stopped");
+    drop(live);
+    server.join().unwrap();
+}
