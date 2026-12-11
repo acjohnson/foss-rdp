@@ -222,7 +222,8 @@ def run():
                 session = None
             (output / 'acceptance.json').write_text(json.dumps(reports, indent=2) + '\n')
             print('::notice::Linux audio accepted ' + json.dumps([{'signal': r['signal'], 'audio': r['audio'],
-                  'video_frames_polled': r['video_frames_polled'], 'mute_tail_rms': r['mute_tail_rms']} for r in reports], separators=(',', ':')))
+                  'media_timing': r['media_timing'], 'video_frames_polled': r['video_frames_polled'],
+                  'mute_tail_rms': r['mute_tail_rms']} for r in reports], separators=(',', ':')))
         finally:
             progress('cleanup')
             faulthandler.cancel_dump_traceback_later()
