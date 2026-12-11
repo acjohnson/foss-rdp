@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Private Pulse daemon: generated source -> actual TCP/FFI playback -> recorded sink."""
+import array
+import ctypes as C
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess as S
+import tempfile
+import threading
+import time
+
+
+class Info(C.Structure):
+    _fields_ = [('width', C.c_uint32), ('height', C.c_uint32), ('fps', C.c_uint32)]
+
+
+class Frame(C.Structure):
+    _fields_ = [('width', C.c_uint32), ('height', C.c_uint32), ('stride', C.c_size_t),
+                ('len', C.c_size_t), ('data', C.c_void_p)]
+
+
+def wait_for(check, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(.02)
+    raise AssertionError('audio acceptance condition timed out')
+
+
+def verify_tone(raw):
+    samples = array.array('h', raw[:len(raw) // 4 * 4])[::2]
+    best = (0, 0)
+    for start in range(0, len(samples) - 4800, 2400):
+        block = samples[start:start + 4800]
+        rms = math.sqrt(sum(x * x for x in block) / len(block))
+        if rms < 500:
+            continue
+        # Sine/cosine projection discriminates the expected tone from arbitrary noise.
+        power = sum(x * x for x in block)
+        real = sum(x * math.cos(2 * math.pi * 440 * i / 48000) for i, x in enumerate(block))
+        imag = sum(x * math.sin(2 * math.pi * 440 * i / 48000) for i, x in enumerate(block))
+        ratio = 2 * (real * real + imag * imag) / (len(block) * power)
+        best = max(best, (ratio, rms))
+    if best[0] < .75:
+        raise AssertionError(f'remote playback did not contain expected 440 Hz tone: {best}')
+    return {'tone_power_ratio': round(best[0], 4), 'rms': round(best[1], 1), 'recorded_frames': len(samples)}
+
+
+def run():
+    output = Path('linux-audio-results')
+    output.mkdir(exist_ok=True)
+    children = []
+    logs = []
+    session = None
+    with tempfile.TemporaryDirectory(prefix='frdp-audio-') as temp:
+        os.chmod(temp, 0o700)
+        env = dict(os.environ, PULSE_SERVER='unix:' + temp + '/pulse.sock', XDG_RUNTIME_DIR=temp)
+        os.environ.update(PULSE_SERVER=env['PULSE_SERVER'], XDG_RUNTIME_DIR=temp)
+        def launch(args, name, **kwargs):
+            log = (output / (name + '.log')).open('wb')
+            logs.append(log)
+            child = S.Popen(args, stderr=log, **kwargs)
+            children.append(child)
+            return child
+        def pactl(*args):
+            return S.run(['pactl', *args], env=env, capture_output=True, text=True, timeout=5)
+        try:
+            pulse = launch(['pulseaudio', '-n', '--daemonize=no', '--use-pid-file=no', '--exit-idle-time=-1',
+                            '--load=module-native-protocol-unix socket=' + temp + '/pulse.sock auth-anonymous=1',
+                            '--load=module-null-sink sink_name=frdp_source rate=48000 channels=2',
+                            '--load=module-null-sink sink_name=frdp_playback rate=48000 channels=2'],
+                           'pulse', env=env, stdout=S.DEVNULL)
+            wait_for(lambda: pactl('info').returncode == 0)
+            assert pactl('set-default-sink', 'frdp_playback').returncode == 0
+            xvfb = launch(['Xvfb', '-displayfd', '1', '-screen', '0', '640x480x24', '-noreset', '-nolisten', 'tcp'],
+                          'xvfb', stdout=S.PIPE, text=True)
+            display = xvfb.stdout.readline().strip()
+            assert display.isdigit()
+            env['DISPLAY'] = ':' + display
+            server = launch(['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', '0',
+                             '--capture-backend', 'x11', '--no-input', '--audio-monitor', 'frdp_source.monitor'],
+                            'server', env=env, stdout=S.PIPE, text=True)
+            ready = []
+            def read_server():
+                for line in server.stdout:
+                    (output / 'server-output.log').open('a').write(line)
+                    match = re.search(r'listening on 127\.0\.0\.1:(\d+)', line)
+                    if match:
+                        ready.append(int(match[1]))
+            threading.Thread(target=read_server, daemon=True).start()
+            port = wait_for(lambda: ready and ready[0])
+            api = C.CDLL(str(Path('target/release/libfoss_rdp_ffi.so').resolve()))
+            api.frdp_session_connect.argtypes = [C.c_char_p, C.c_uint16, C.c_uint32, C.POINTER(Info), C.POINTER(C.c_void_p)]
+            api.frdp_session_connect.restype = C.c_void_p
+            api.frdp_session_disconnect.argtypes = [C.c_void_p]
+            api.frdp_session_metrics_json.argtypes = [C.c_void_p]
+            api.frdp_session_metrics_json.restype = C.c_void_p
+            api.frdp_string_free.argtypes = [C.c_void_p]
+            api.frdp_session_set_audio.argtypes = [C.c_void_p, C.c_uint8]
+            api.frdp_session_poll_frame.argtypes = [C.c_void_p, C.c_uint32, C.POINTER(C.POINTER(Frame)), C.POINTER(C.c_void_p)]
+            api.frdp_frame_free.argtypes = [C.POINTER(Frame)]
+            frames = 0
+            def snapshot():
+                nonlocal frames
+                error = C.c_void_p()
+                frame = C.POINTER(Frame)()
+                result = api.frdp_session_poll_frame(session, 0, C.byref(frame), C.byref(error))
+                if error.value:
+                    message = C.string_at(error).decode()
+                    api.frdp_string_free(error)
+                    raise AssertionError('video failed during audio test: ' + message)
+                if result == 0:
+                    assert frame.contents.width == 640
+                    api.frdp_frame_free(frame)
+                    frames += 1
+                pointer = api.frdp_session_metrics_json(session)
+                assert pointer
+                try:
+                    return json.loads(C.string_at(pointer))
+                finally:
+                    api.frdp_string_free(pointer)
+            tone = array.array('h')
+            for i in range(48000 * 6):
+                value = int(10000 * math.sin(2 * math.pi * 440 * i / 48000))
+                tone.extend([value, value])
+            tone_file = Path(temp) / 'tone.raw'
+            tone_file.write_bytes(tone.tobytes())
+            reports = []
+            for cycle in range(2):
+                info, error = Info(), C.c_void_p()
+                session = api.frdp_session_connect(b'127.0.0.1', port, 0, C.byref(info), C.byref(error))
+                assert session, C.string_at(error).decode() if error.value else 'connect failed'
+                initial = snapshot()['audio']
+                assert initial['available'] and not initial['requested'] and initial['received_packets'] == 0
+                record_path = output / f'playback-{cycle}.raw'
+                record_file = record_path.open('wb')
+                logs.append(record_file)
+                recorder = launch(['parec', '--raw', '--format=s16le', '--rate=48000', '--channels=2',
+                                   '--device=frdp_playback.monitor', '--latency-msec=40'],
+                                  f'recorder-{cycle}', env=env, stdout=record_file)
+                assert api.frdp_session_set_audio(session, 1) == 0
+                tone_player = launch(['paplay', '--raw', '--format=s16le', '--rate=48000', '--channels=2',
+                                      '--device=frdp_source', str(tone_file)], f'tone-{cycle}', env=env, stdout=S.DEVNULL)
+                def enough():
+                    report = snapshot()
+                    if report['audio']['error']:
+                        raise AssertionError(report['audio']['error'])
+                    return report if report['audio']['received_packets'] >= 100 and frames >= 3 else None
+                report = wait_for(enough, 15)
+                assert api.frdp_session_set_audio(session, 0) == 0
+                wait_for(lambda: not snapshot()['audio']['playing'])
+                # Allow utility/backend/OS buffers to drain, then verify no remote
+                # paplay/parec remains (the test's recorder/source are separate).
+                time.sleep(.5)
+                inputs = pactl('list', 'sink-inputs').stdout
+                assert 'application.name = "foss-rdp"' not in inputs
+                tone_player.terminate()
+                tone_player.wait(timeout=5)
+                recorder.terminate()
+                recorder.wait(timeout=5)
+                record_file.flush()
+                report['signal'] = verify_tone(record_path.read_bytes())
+                report['video_frames_polled'] = frames
+                reports.append(report)
+                if cycle == 1:
+                    # Device/daemon loss must become audio-only; video continues.
+                    assert api.frdp_session_set_audio(session, 1) == 0
+                    wait_for(lambda: snapshot()['audio']['playing'])
+                    pulse.terminate()
+                    pulse.wait(timeout=5)
+                    wait_for(lambda: snapshot()['audio']['error'])
+                    before = frames
+                    wait_for(lambda: snapshot() and frames > before, 5)
+                api.frdp_session_disconnect(session)
+                session = None
+            (output / 'acceptance.json').write_text(json.dumps(reports, indent=2) + '\n')
+            print('::notice::Linux audio accepted ' + json.dumps([{'signal': r['signal'], 'audio': r['audio'],
+                  'video_frames_polled': r['video_frames_polled']} for r in reports], separators=(',', ':')))
+        finally:
+            if session:
+                api.frdp_session_disconnect(session)
+            for child in reversed(children):
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except S.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
+            for log in logs:
+                log.close()
+
+
+if __name__ == '__main__':
+    try:
+        run()
+    except Exception as error:
+        message = str(error).replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D')
+        print('::error::Linux audio acceptance failed: ' + message, flush=True)
+        raise

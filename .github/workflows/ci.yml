@@ -532,6 +532,21 @@ jobs:
           python3 scripts/test-client-timing.py --load
           python3 scripts/client-load-report.py client-timing-results/load-summary.json
 
+      - name: Verify Linux system audio through private virtual sinks
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: |
+          sudo apt-get install -y pulseaudio pulseaudio-utils
+          python3 scripts/test-linux-audio.py
+
+      - name: Upload Linux audio evidence (not a release asset)
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-audio-evidence
+          path: linux-audio-results/
+          if-no-files-found: warn
+
       - name: Upload client timing evidence (not a release asset)
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
@@ -622,7 +637,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' ! -path '*/client-screenshots/*' ! -path '*/client-timing-evidence/*' | sort)
+          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' ! -path '*/client-screenshots/*' ! -path '*/client-timing-evidence/*' ! -path '*/linux-audio-evidence/*' | sort)
           # Evidence is deliberately not a ninth release asset. Require all
           # synchronized assets before moving the public edge tag.
           test "${#assets[@]}" -eq 8

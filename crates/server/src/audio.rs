@@ -1,13 +1,13 @@
-use foss_rdp_protocol::{
-    audio::{AudioPacket, AUDIO_FORMAT},
-    ServerMessage,
-};
+#[cfg(target_os = "linux")]
+use foss_rdp_protocol::audio::AudioPacket;
+use foss_rdp_protocol::{audio::AUDIO_FORMAT, ServerMessage};
 use tokio::sync::mpsc;
 
 #[derive(Default)]
 pub struct AudioSession {
     #[cfg(target_os = "linux")]
     capture: Option<foss_rdp_core::audio::PulseCapture>,
+    #[cfg(target_os = "linux")]
     sequence: u64,
 }
 impl AudioSession {

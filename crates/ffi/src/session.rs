@@ -197,6 +197,7 @@ pub unsafe extern "C" fn frdp_session_connect(
     }))
 }
 
+#[allow(clippy::too_many_arguments)] // owns the split session resources on a dedicated runtime
 fn run_session_worker(
     runtime: tokio::runtime::Runtime,
     mut reader: foss_rdp_transport::FramedReader,
