@@ -9,8 +9,10 @@
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 #include "virtual-keyboard-client.h"
+#include "virtual-pointer-client.h"
 
 static struct wl_seat *seat;
+static struct zwlr_virtual_pointer_manager_v1 *pointer_manager;
 static struct zwp_virtual_keyboard_manager_v1 *manager;
 static void capabilities(void *data, struct wl_seat *s, uint32_t caps) {
     (void)data; (void)s; (void)caps;
@@ -26,6 +28,9 @@ static void global(void *data, struct wl_registry *registry, uint32_t name,
         seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
         wl_seat_add_listener(seat, &seat_listener, NULL);
     }
+    if (!strcmp(interface, "zwlr_virtual_pointer_manager_v1"))
+        pointer_manager = wl_registry_bind(registry, name,
+            &zwlr_virtual_pointer_manager_v1_interface, 1);
     if (!strcmp(interface, "zwp_virtual_keyboard_manager_v1"))
         manager = wl_registry_bind(registry, name,
             &zwp_virtual_keyboard_manager_v1_interface, 1);
@@ -44,6 +49,13 @@ int main(void) {
         fprintf(stderr, "registry incomplete: seat=%p manager=%p error=%d\n", (void *)seat, (void *)manager, wl_display_get_error(display));
         return 2;
     }
+    // minifb opens a wl_pointer as well as a keyboard; give this hardware-free
+    // source seat a pointer capability before creating the real viewer window.
+    if (!pointer_manager) return 8;
+    struct zwlr_virtual_pointer_v1 *pointer =
+        zwlr_virtual_pointer_manager_v1_create_virtual_pointer(pointer_manager, seat);
+    zwlr_virtual_pointer_v1_motion_absolute(pointer, 0, 32768, 32768, 65535, 65535);
+    zwlr_virtual_pointer_v1_frame(pointer);
     struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, NULL, 0);
     if (!keymap) return 3;

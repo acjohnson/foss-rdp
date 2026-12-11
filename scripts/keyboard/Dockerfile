@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --uid 1001 --create-home tester
 COPY scripts/keyboard /opt/keyboard
-COPY crates/core/protocols/virtual-keyboard-unstable-v1.xml /opt/keyboard/
+COPY crates/core/protocols/virtual-keyboard-unstable-v1.xml crates/core/protocols/wlr-virtual-pointer-unstable-v1.xml /opt/keyboard/
 RUN cp /opt/keyboard/foss_test /usr/share/X11/xkb/symbols/foss_test && \
     for rules in evdev base; do \
       printf '\n! option = symbols\n  foss:extended = +foss_test(extended)\n' >> /usr/share/X11/xkb/rules/$rules; \
@@ -17,7 +17,9 @@ RUN cp /opt/keyboard/foss_test /usr/share/X11/xkb/symbols/foss_test && \
 RUN cd /opt/keyboard && \
     wayland-scanner client-header virtual-keyboard-unstable-v1.xml virtual-keyboard-client.h && \
     wayland-scanner private-code virtual-keyboard-unstable-v1.xml virtual-keyboard-code.c && \
-    gcc -Wall -Wextra -Werror driver.c virtual-keyboard-code.c -o driver $(pkg-config --cflags --libs wayland-client xkbcommon)
+    wayland-scanner client-header wlr-virtual-pointer-unstable-v1.xml virtual-pointer-client.h && \
+    wayland-scanner private-code wlr-virtual-pointer-unstable-v1.xml virtual-pointer-code.c && \
+    gcc -Wall -Wextra -Werror driver.c virtual-keyboard-code.c virtual-pointer-code.c -o driver $(pkg-config --cflags --libs wayland-client xkbcommon)
 RUN dpkg-query -W budgie-desktop labwc libxkbcommon0 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' budgie-desktop)" ge 10.10 \
     && command -v startbudgielabwc

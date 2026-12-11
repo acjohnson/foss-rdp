@@ -128,8 +128,11 @@ def main():
         viewer_env = dict(os.environ, WAYLAND_DISPLAY=source_socket.name)
         viewer_env.pop('DISPLAY', None)
         source_driver = native_driver('source-keyboard', viewer_env)
-    launch('viewer', ['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', port, '--max-fps', '10'], viewer_env)
-    wait(lambda: 'input backend ready' in text('server'), 'production Wayland input ready', 45)
+    viewer = launch('viewer', ['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', port, '--max-fps', '10'], viewer_env)
+    def input_ready():
+        assert viewer.poll() is None, 'viewer exited before input readiness: ' + text('viewer')[-3500:]
+        return 'input backend ready' in text('server')
+    wait(input_ready, 'production Wayland input ready', 45)
     wait(lambda: 'session connected generation 1' in text('viewer'), 'actual viewer event loop ready')
     if SOURCE == 'x11':
         checked(['xdotool', 'search', '--sync', '--name', 'foss-rdp', 'windowfocus'], env=viewer_env)
