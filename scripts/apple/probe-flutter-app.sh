@@ -54,7 +54,9 @@ cat "$output/app-runtime.log"
 # for actual application execution. This gate does not assert presentation/input.
 for marker in FRDP_APPKIT_INITIALIZED FRDP_FLUTTER_ENGINE_INSTANCE_CREATED \
   FRDP_NATIVE_WINDOW_CREATED_NOT_PRESENTATION_PROOF FRDP_DART_MAIN_ENTERED \
-  FRDP_DART_FIRST_FRAME_BUILT_NOT_PRESENTED FRDP_DART_EVENT_LOOP_ALIVE FRDP_APP_SHELL_LOOP_COMPLETED; do
+  FRDP_DART_FIRST_FRAME_BUILT_NOT_PRESENTED FRDP_DART_EVENT_LOOP_ALIVE \
+  FRDP_DART_RASTER_TIMING_RECEIVED_NOT_PRESENTATION_PROOF FRDP_NATIVE_SYNTHETIC_INPUT_POSTED \
+  FRDP_DART_POINTER_CENTER_DOWN FRDP_DART_KEY_X_DOWN FRDP_APP_SHELL_LOOP_COMPLETED; do
   grep -Fq "$marker" "$output/app-runtime.log"
 done
-printf '::notice::Real foss-rdp debug Dart startup and first framework frame-build passed in Linux-built macOS shell. Presentation and input are NOT yet proven.\n'
+printf '::notice::Real foss-rdp debug Dart startup, frame-build, raster timing, and synthetic AppKit pointer/key delivery to Dart passed in Linux-built macOS shell. Visible presentation and hardware/X11 input are NOT proven.\n'

@@ -7,6 +7,10 @@ on:
       - '.github/workflows/apple-linux-experiment.yml'
       - 'scripts/apple/**'
       - 'scripts/test_apple_experiment.py'
+      - 'flutter/tool/apple_runtime_probe.dart'
+      - 'flutter/lib/**'
+      - 'flutter/pubspec.yaml'
+      - 'flutter/pubspec.lock'
 
 permissions:
   contents: read

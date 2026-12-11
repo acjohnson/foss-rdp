@@ -28,7 +28,10 @@ typedef struct { NSPoint origin; NSSize size; } NSRect;
 - (double)timeIntervalSinceNow;
 @end
 @interface NSBundle : NSObject @end
-@interface NSEvent : NSObject @end
+@interface NSEvent : NSObject
++ (id)mouseEventWithType:(NSUInteger)type location:(NSPoint)point modifierFlags:(NSUInteger)flags timestamp:(double)timestamp windowNumber:(long)number context:(id)context eventNumber:(long)eventNumber clickCount:(long)clickCount pressure:(float)pressure;
++ (id)keyEventWithType:(NSUInteger)type location:(NSPoint)point modifierFlags:(NSUInteger)flags timestamp:(double)timestamp windowNumber:(long)number context:(id)context characters:(NSString *)characters charactersIgnoringModifiers:(NSString *)plain isARepeat:(BOOL)repeat keyCode:(unsigned short)code;
+@end
 @interface NSApplication : NSObject
 + (id)sharedApplication;
 - (BOOL)setActivationPolicy:(long)policy;
@@ -36,6 +39,7 @@ typedef struct { NSPoint origin; NSSize size; } NSRect;
 - (void)activateIgnoringOtherApps:(BOOL)flag;
 - (id)nextEventMatchingMask:(NSUInteger)mask untilDate:(NSDate *)date inMode:(NSString *)mode dequeue:(BOOL)dequeue;
 - (void)sendEvent:(NSEvent *)event;
+- (void)postEvent:(NSEvent *)event atStart:(BOOL)atStart;
 - (void)updateWindows;
 @end
 @interface NSViewController : NSObject @end
@@ -45,6 +49,7 @@ typedef struct { NSPoint origin; NSSize size; } NSRect;
 - (void)setContentViewController:(NSViewController *)controller;
 - (void)makeKeyAndOrderFront:(id)sender;
 - (void)close;
+- (long)windowNumber;
 @end
 @interface FlutterDartProject : NSObject
 - (id)initWithPrecompiledDartBundle:(NSBundle *)bundle;
@@ -93,7 +98,24 @@ int main(void) {
         (void)[engine runWithEntrypoint:(id)0];
         puts("FRDP_ENGINE_RUN_REQUESTED");
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:25];
+        BOOL inputPosted = 0;
         while ([deadline timeIntervalSinceNow] > 0) {
+            if (!inputPosted && [deadline timeIntervalSinceNow] < 20) {
+                // Native synthetic input through the real NSApplication event
+                // queue and NSWindow responder chain, not a direct Dart call.
+                // This is NOT proof of X11/hardware input translation.
+                NSPoint center = {480,320};
+                long number = [window windowNumber];
+                NSEvent *down = [NSEvent mouseEventWithType:1 location:center modifierFlags:0 timestamp:1 windowNumber:number context:(id)0 eventNumber:1 clickCount:1 pressure:1.0f];
+                NSEvent *up = [NSEvent mouseEventWithType:2 location:center modifierFlags:0 timestamp:1.1 windowNumber:number context:(id)0 eventNumber:2 clickCount:1 pressure:0.0f];
+                NSEvent *keyDown = [NSEvent keyEventWithType:10 location:center modifierFlags:0 timestamp:1.2 windowNumber:number context:(id)0 characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:0 keyCode:7];
+                NSEvent *keyUp = [NSEvent keyEventWithType:11 location:center modifierFlags:0 timestamp:1.3 windowNumber:number context:(id)0 characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:0 keyCode:7];
+                if (!down || !up || !keyDown || !keyUp) return 14;
+                [app postEvent:down atStart:0]; [app postEvent:up atStart:0];
+                [app postEvent:keyDown atStart:0]; [app postEvent:keyUp atStart:0];
+                puts("FRDP_NATIVE_SYNTHETIC_INPUT_POSTED");
+                inputPosted = 1;
+            }
             NSAutoreleasePool *iteration = [NSAutoreleasePool new];
             NSEvent *event = [app nextEventMatchingMask:~(NSUInteger)0 untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05] inMode:NSDefaultRunLoopMode dequeue:1];
             if (event) [app sendEvent:event];
