@@ -104,7 +104,7 @@ def main():
     wait(lambda: 'configure' in text('receiver'), 'Wayland receiver window')
     launch('xvfb', ['Xvfb', ':91', '-screen', '0', '1280x720x24', '-noreset', '-nolisten', 'tcp'])
     viewer_env = dict(os.environ, DISPLAY=':91')
-    viewer_env.pop('WAYLAND_DISPLAY', None)
+    viewer_env['WAYLAND_DISPLAY'] = '/nonexistent/foss-rdp-force-x11'
     wait(lambda: S.run(['xdpyinfo'], env=viewer_env, capture_output=True).returncode == 0, 'viewer X display')
     checked(['setxkbmap', '-layout', 'foss_test'], env=viewer_env)
     with socket.socket() as sock:
