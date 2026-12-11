@@ -318,7 +318,8 @@ Flutter macOS engine now loads with isolated compatibility additions, including
 a real MPS bilinear compute resize checked against CPU reference pixels in 48
 shared/private-texture cases. Linux also builds the actual debug Dart assets and
 a macOS app shell that starts Dart under Darling. **Correct UI rendering and
-presentation remain blocked by shader compiler/translator gaps**; pointer geometry
-and complete input are also unproven. Complete ARM64 apps and iOS packaging/runtime
+presentation are hard blocked by independently reproduced shader compiler/translator
+gaps**. Synthetic native pointer/key delivery now passes with an isolated AppKit
+backing-coordinate correction; complete host input is still unproven. Complete ARM64 apps and iOS packaging/runtime
 are not established, so production Mac jobs remain. See [evidence, reproduction, and remaining gates](docs/apple-builds.md).
 Flutter screenshots are on hold while this experiment is prioritized.

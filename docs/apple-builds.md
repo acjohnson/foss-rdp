@@ -7,6 +7,60 @@ and smoke-tests the macOS Flutter bundle. Linux, Windows, and Android still wait
 for that job before a synchronized eight-asset edge release. Consolidation reduced
 runner demand but has not eliminated GitHub's ARM capacity timeouts.
 
+## Current hard block: Flutter's shaders need missing compiler support
+
+[Run 48693996854](https://github.com/acjohnson/foss-rdp/actions/runs/48693996854)
+(`953ea3e`) establishes a **real rendering hard block in the pinned upstream
+compiler stack**, not another missing export, Dart build failure, or event-loop
+problem. This is not a claim that implementing those compiler features is
+impossible; it means the current runtime cannot render this app faithfully and
+must not replace a Mac release runner.
+
+- **Native pointer translation is now corrected in the isolated probe.**
+  Cocotron's pinned `NSView` backing transforms scaled without accounting for a
+  flipped view. Flutter's native controller expects unflipped backing coordinates
+  and deliberately negates Y. `view-backing-fix.m` supplies reflected/scaled
+  rectangle transforms and their inverse as an experimental NSView category,
+  linked only into the probe. It has detached real-NSView point checks plus pure
+  rectangle round-trip checks at 1×/2× for flipped/unflipped views. The actual
+  NSApplication→NSWindow→Flutter→Dart path now delivers `(480,320)` and the X key
+  correctly, with no negative-coordinate workaround or Dart event injection.
+  No physical-Mac/high-DPI host conformance or full input behavior is claimed.
+- **Impeller is blocked by real AIR translation.** A separate native Linux
+  reproducer builds the exact pinned Iridium sources (diagnostic text additions
+  only), extracts bounded/deduplicated Metal libraries from the actual matching
+  Flutter framework, and independently reproduces `unsupported LLVM value kind
+  0`. It does not involve Darling's windowing, our AppKit correction, or our MPS
+  implementation. No compiler replacement is installed in the guest. Fixing this
+  requires a correct AIR→SPIR-V translation implementation with compiler tests,
+  not ignoring an unknown value or supplying an arbitrary constant/result.
+- **Skia is independently blocked by real MSL compilation.** Its audit has **no
+  missing positive markers**: native geometry, actual Dart app startup/frame-build,
+  raster timing, timers, intended pointer coordinates, key, and completion all
+  occur. Nevertheless it correctly fails on the unsupported pointer-containing
+  `Globals` value struct and texture/sampler-containing `sampler2D` value struct.
+  A raster timing callback must not be mistaken for correctly compiled shaders
+  or a correct frame. Switching renderers is therefore not an adequate fix.
+- Runtime, project FFI streaming/decode/reconnect, both ARM object audits, and
+  MPS/official engine loading still pass in the same run. Both app gates remain
+  **visibly red**, without `continue-on-error`. The native reproducer is green
+  only because it verifies the expected compiler failure; its job name and
+  notice explicitly say this is **not rendering success**.
+
+The compiler reproducer records the immutable source revision, source archive
+SHA-256, LLVM version, actual engine revision/framework hash, each extracted
+library's offset/size/SHA-256, translator exit code, and enriched diagnostics in
+`apple-linux-shader-reproducer`. It publishes logs/metadata, not shader payloads,
+source dumps, screenshots, or a binary app. Its extractor has malformed-boundary
+and deduplication tests; the local Python suite now has **38 passing tests**.
+
+The remaining substantial work is upstream compiler lowering/translation plus
+regression tests against these real shader inputs, followed by genuine frame
+presentation validation and integrated-session/release-build validation. Until
+then, this experiment is **hard blocked for a usable rendered Flutter client**.
+No production Mac job, release asset, or synchronized eight-asset gate changes.
+Screenshots remain on hold.
+
 ## App-shell follow-up: Dart executes; shader compilation still blocks rendering
 
 After PR #12 merged, the next probe built the **real project's debug Dart kernel
@@ -62,7 +116,7 @@ and [mslc](https://github.com/darlinghq/mslc/tree/ceedcbe7a35692d1609f90a26a12f7
 A tested translation/compiler fix is needed; exporting more symbols cannot
 solve these shader failures.
 
-Latest full verification [48691814232](https://github.com/acjohnson/foss-rdp/actions/runs/48691814232)
+Earlier full verification [48691814232](https://github.com/acjohnson/foss-rdp/actions/runs/48691814232)
 (`a2ca83a`) reproduces both shader failures with **native root and Flutter view
 bounds explicitly verified as 960×640** after window appearance. The pointer
 still arrives at `(480,-320)`, so merely giving the shell a nonzero view does not
@@ -93,7 +147,7 @@ The workflow is **red because the new app/render gates genuinely fail**.
   It rejects Flutter errors, error widgets, unhandled exceptions, **and plain
   Skia/mslc shader compilation errors**, even if all positive markers exist.
   Its JSON always leaves visible presentation, host input, and release proof
-  false. Local Python tests now total **36**, including false-pass rejection.
+  false. Local Python tests at that revision totalled **36**, including false-pass rejection.
 - Root/Flutter view sizes are explicitly restored and checked after native
   appearance (960×640 passes) to investigate the inverted pointer coordinates without relaxing the expected
   coordinates. Geometry/pointer failures must remain visible, not compensated
@@ -103,8 +157,9 @@ The workflow is **red because the new app/render gates genuinely fail**.
   execution, and **no screenshots or binary app publication**. The original
   container/token/non-root isolation limits below still apply.
 
-Next promotion requires correct pointer coordinate/input translation and a faithfully implemented
-shader path, then independent evidence of presentation. A debug shell starting
+The later probe fixes the tested backing-coordinate translation, but promotion
+still requires a faithfully implemented shader path and independent evidence of
+presentation. A debug shell starting
 Dart is useful progress but not a working release app. Apple production jobs and
 the synchronized eight-asset release gate remain unchanged.
 
@@ -482,7 +537,7 @@ Important reproduction/security limits:
    physical macOS compatibility are separate questions.
 2. **Flutter:** official engine loading, limited real MPS resize, debug Dart
    kernel/assets, a Linux-linked native shell, and actual Dart startup are proven.
-   Correct shader rendering, pointer geometry, visible presentation, complete input,
+   Correct shader rendering, visible presentation, complete host input,
    integrated FFI session, AOT/release packaging/signing are **not complete**.
 3. **ARM64/iOS:** real static-library builds and platform audits passed, but
    final dylib/app links, ARM runtime, iOS app packaging/signing, and device
