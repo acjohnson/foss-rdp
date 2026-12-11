@@ -13,6 +13,7 @@ typedef struct { NSPoint origin; NSSize size; } NSRect;
 + (id)alloc;
 + (id)new;
 - (id)init;
+- (BOOL)isKindOfClass:(Class)classObject;
 - (oneway void)release;
 @end
 @interface NSString : NSObject @end
@@ -75,6 +76,7 @@ typedef struct { NSPoint origin; NSSize size; } NSRect;
 - (id)initWithEngine:(FlutterEngine *)engine nibName:(NSString *)name bundle:(NSBundle *)bundle;
 @end
 extern NSString *const NSDefaultRunLoopMode;
+extern Class NSClassFromString(NSString *name);
 extern int puts(const char *);
 extern void NSLog(NSString *, ...);
 extern void setbuf(void *, char *);
@@ -101,23 +103,28 @@ int main(void) {
         if (!window) return 13;
         [window setTitle:@"foss-rdp Darling experiment"];
         [window setContentViewController:controller];
-        // Restore explicit content geometry after attaching a controller with a
-        // zero-sized initial view (the generated macOS runner also restores the
-        // window frame after installing its Flutter controller).
+        [window makeKeyAndOrderFront:(id)0];
+        [app activateIgnoringOtherApps:1];
+        // Restore explicit content geometry after the controller has appeared.
         NSSize contentSize = {960,640};
         [window setContentSize:contentSize];
         NSRect viewFrame = {{0,0}, contentSize};
         [[controller view] setFrame:viewFrame];
         NSRect rootBounds = [[controller view] bounds];
         NSArray *children = [[controller view] subviews];
-        if ([children count] != 1) return 15;
-        NSRect flutterBounds = [(NSView *)[children objectAtIndex:0] bounds];
+        NSView *flutterView = (id)0;
+        Class flutterViewClass = NSClassFromString(@"FlutterView");
+        for (NSUInteger i = 0; i < [children count]; ++i) {
+            id child = [children objectAtIndex:i];
+            if ([child isKindOfClass:flutterViewClass]) flutterView = child;
+        }
+        NSLog(@"FRDP_NATIVE_ROOT_GEOMETRY %gx%g children=%lu", rootBounds.size.width, rootBounds.size.height, [children count]);
+        if (!flutterView) { puts("FRDP_APP_SHELL_NO_FLUTTER_VIEW"); return 15; }
+        NSRect flutterBounds = [flutterView bounds];
         NSLog(@"FRDP_NATIVE_VIEW_GEOMETRY root=%gx%g flutter=%gx%g", rootBounds.size.width, rootBounds.size.height, flutterBounds.size.width, flutterBounds.size.height);
         if (rootBounds.size.width != 960 || rootBounds.size.height != 640 ||
             flutterBounds.size.width != 960 || flutterBounds.size.height != 640) return 16;
         puts("FRDP_NATIVE_VIEW_GEOMETRY_OK");
-        [window makeKeyAndOrderFront:(id)0];
-        [app activateIgnoringOtherApps:1];
         puts("FRDP_NATIVE_WINDOW_CREATED_NOT_PRESENTATION_PROOF");
         // Loading the controller view may already start the engine. Its documented
         // run method returns NO on a second call, so success is proven by Dart
