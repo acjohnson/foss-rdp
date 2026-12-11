@@ -46,10 +46,13 @@ PLIST
 sysroot=/usr/libexec/darling
 "$llvm_bin/clang" -target x86_64-apple-macos12 -fno-objc-arc -fobjc-exceptions -fexceptions \
   -fno-stack-protector -Wall -Wextra -Werror -c scripts/apple/flutter-app-shell.m -o "$output/app-shell.o"
+"$llvm_bin/clang" -target x86_64-apple-macos12 -fno-objc-arc -fno-stack-protector \
+  -Wall -Wextra -Werror -Wno-objc-protocol-method-implementation \
+  -c scripts/apple/view-backing-fix.m -o "$output/view-backing-fix.o"
 "$llvm_bin/ld64.lld" -arch x86_64 -platform_version macos 12.0 12.0 \
   -syslibroot "$sysroot" -F "$app/Contents/Frameworks" -F "$sysroot/System/Library/Frameworks" \
   -rpath @executable_path/../Frameworks -rpath /usr/lib/swift \
-  -o "$app/Contents/MacOS/FossRdpExperiment" "$output/app-shell.o" \
+  -o "$app/Contents/MacOS/FossRdpExperiment" "$output/app-shell.o" "$output/view-backing-fix.o" \
   -framework FlutterMacOS -framework AppKit -framework Foundation -lobjc -lSystem
 file "$app/Contents/MacOS/FossRdpExperiment" > "$output/app-shell-file.txt"
 sha256sum "$app/Contents/MacOS/FossRdpExperiment" > "$output/app-shell.sha256"

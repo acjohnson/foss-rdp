@@ -78,6 +78,7 @@ typedef struct { NSPoint origin; NSSize size; } NSRect;
 extern NSString *const NSDefaultRunLoopMode;
 extern Class NSClassFromString(NSString *name);
 extern int puts(const char *);
+extern int frdp_test_backing_coordinates(void);
 extern void NSLog(NSString *, ...);
 extern void setbuf(void *, char *);
 extern void *__stdoutp;
@@ -92,6 +93,8 @@ int main(void) {
         [app setActivationPolicy:0];
         [app finishLaunching];
         puts("FRDP_APPKIT_INITIALIZED");
+        if (frdp_test_backing_coordinates()) return 17;
+        puts("FRDP_NATIVE_BACKING_TRANSFORMS_TESTED");
         FlutterDartProject *project = [[FlutterDartProject alloc] initWithPrecompiledDartBundle:(id)0];
         FlutterEngine *engine = [[FlutterEngine alloc] initWithName:@"foss-rdp-darling-probe" project:project allowHeadlessExecution:0];
         if (!engine) return 11;
