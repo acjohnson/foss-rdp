@@ -65,7 +65,7 @@ jobs:
             -e GH_TOKEN -w /workspace ubuntu:26.04 \
             bash scripts/apple/release-container.sh 2>&1 | tee experiment-results/release-container.log || {
             scripts/ci-failure-tail.sh experiment-results/release-container.log
-            python3 -c 'from pathlib import Path; text=Path("experiment-results/release-container.log").read_text(errors="replace")[-10000:]; print("::error::Release final diagnostics: " + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))' 
+            python3 -c 'from pathlib import Path; text=Path("experiment-results/release-container.log").read_text(errors="replace")[-1800:]; print("::error::Release final diagnostics: " + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
             exit 1
           }
       - name: Upload build evidence (not a release archive yet)

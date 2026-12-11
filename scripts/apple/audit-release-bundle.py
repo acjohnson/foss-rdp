@@ -186,6 +186,10 @@ if __name__ == '__main__':
     parser.add_argument('app', type=Path)
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
-    result = audit(args.app)
+    try:
+        result = audit(args.app)
+    except (ValueError, OSError, KeyError) as error:
+        print(f'::error::Release bundle audit: {error}', flush=True)
+        raise
     args.output.write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))
