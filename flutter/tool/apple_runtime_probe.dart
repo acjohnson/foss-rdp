@@ -7,7 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-import '../lib/main.dart' as application;
+import 'package:foss_rdp_client/main.dart' as application;
 
 void main() {
   final binding = WidgetsFlutterBinding.ensureInitialized();

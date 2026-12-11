@@ -280,6 +280,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # flutter-action extracts the Windows SDK with unzip from Git Bash;
+      # current hosted images do not necessarily include that executable.
+      - name: Install Flutter archive prerequisite on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install unzip --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Windows Flutter archive prerequisite
+        if: runner.os == 'Windows'
+        shell: bash
+        run: unzip -v
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable

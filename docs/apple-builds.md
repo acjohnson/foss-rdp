@@ -602,3 +602,13 @@ and iOS packaging remain on the existing runner to avoid dropping assets or
 claiming unsupported iOS cross-packaging. Those are separate remaining migration
 work, not shader prerequisites. Runtime/presentation, complete input,
 Gatekeeper/notarization, and ARM64 physical-machine validation remain deferred.
+
+
+#### Integrated CI prerequisites
+
+The first integrated PR check exposed two non-packaging failures: the Windows
+hosted image lacked `unzip`, required by Flutter action SDK extraction, and
+`flutter analyze` rejected the opt-in runtime probe's relative import into `lib`.
+The desktop Windows job now explicitly installs and verifies `unzip` before
+Flutter setup; the probe uses the normal package import. Neither fix relaxes
+analysis or release gates, and neither changes the production Dart entrypoint.
