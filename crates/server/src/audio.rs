@@ -11,6 +11,16 @@ pub struct AudioSession {
     sequence: u64,
 }
 impl AudioSession {
+    pub fn active(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.capture.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
     pub fn start(&mut self, monitor: Option<&str>, format: &str) -> Result<(), String> {
         self.stop();
         if format != AUDIO_FORMAT {

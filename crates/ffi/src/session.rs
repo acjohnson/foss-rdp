@@ -241,7 +241,7 @@ fn run_session_worker(
         loop {
             tokio::select! {
                 _ = &mut cancel_rx => break,
-                _ = audio_tick.tick() => {
+                _ = audio_tick.tick(), if playback.active() => {
                     if let Err(error) = playback.tick() { playback.fail(error, &outbound); }
                 }
                 incoming = reader.recv_message::<ServerMessage>() => {
@@ -681,6 +681,9 @@ mod tests {
             frdp_session_connect(host.as_ptr(), address.port(), 2, &mut info, &mut error)
         };
         assert!(!session.is_null());
+        // An old/video-only Hello must never receive even StopAudio controls.
+        assert_eq!(unsafe { frdp_session_set_audio(session, 1) }, -1);
+        assert_eq!(unsafe { frdp_session_set_audio(session, 0) }, -1);
         assert!(error.is_null());
         assert_eq!((info.width, info.height, info.fps), (640, 480, 30));
         let deadline = Instant::now() + Duration::from_secs(10);

@@ -181,7 +181,7 @@ async fn handle_client(stream: TcpStream, config: Arc<cli::Config>) -> Result<()
 
     let result = loop {
         let received = tokio::select! {
-            _ = audio_tick.tick() => {
+            _ = audio_tick.tick(), if audio.active() => {
                 if let Err(message) = audio.tick(&out_tx) {
                     audio.stop();
                     let _ = out_tx.send(ServerMessage::AudioError { message }).await;

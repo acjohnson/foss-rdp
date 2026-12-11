@@ -49,9 +49,10 @@ The C ABI adds `frdp_session_set_audio`; existing frame/stream-info layouts are
 unchanged. Ship the Flutter client with its matching native bridge.
 
 Packets are 48 kHz, stereo, signed 16-bit little-endian PCM, exactly 960 sample
-frames / 3840 bytes / 20 ms. Deserialization enforces length while reading the
-byte array, rather than allocating an arbitrary PCM payload first. The framing
-layer's existing total-message bound still applies. Uncompressed PCM costs
+frames / 3840 bytes / 20 ms. The PCM field deserializer enforces exact length and bounds its own output
+allocation. The internally tagged JSON envelope may still buffer intermediate
+values up to the existing **16 MiB** framed-message limit before field decoding;
+this is not a 3840-byte total deserialization-memory limit. Uncompressed PCM costs
 192 kB/s before the current JSON byte-array overhead (potentially roughly
 0.8 MB/s before framing), per enabled viewer. Compressed audio is future work.
 

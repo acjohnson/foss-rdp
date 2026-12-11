@@ -28,6 +28,8 @@ pub struct Playback {
     #[cfg(target_os = "linux")]
     device: Option<foss_rdp_core::audio::PulsePlayback>,
     sequence: Option<u64>,
+    #[cfg(target_os = "linux")]
+    dropped_seen: u64,
 }
 impl Playback {
     pub fn new(status: Arc<Mutex<AudioStatus>>) -> Self {
@@ -36,11 +38,30 @@ impl Playback {
             #[cfg(target_os = "linux")]
             device: None,
             sequence: None,
+            #[cfg(target_os = "linux")]
+            dropped_seen: 0,
+        }
+    }
+    pub fn active(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.device.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
         }
     }
     pub fn stop(&mut self) {
         #[cfg(target_os = "linux")]
         {
+            if let Some(device) = &self.device {
+                self.status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .dropped += device.dropped - self.dropped_seen;
+            }
+            self.dropped_seen = 0;
             self.device = None;
         }
         self.sequence = None;
@@ -118,7 +139,8 @@ impl Playback {
             self.status
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .dropped = device.dropped;
+                .dropped += device.dropped - self.dropped_seen;
+            self.dropped_seen = device.dropped;
         }
         Ok(())
     }

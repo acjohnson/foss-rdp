@@ -537,7 +537,15 @@ jobs:
         timeout-minutes: 3
         run: |
           sudo apt-get install -y pulseaudio pulseaudio-utils
-          python3 scripts/test-linux-audio.py
+          set +e
+          timeout -k 10s 90s python3 -u scripts/test-linux-audio.py > /tmp/linux-audio-probe.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/linux-audio-probe.log
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/linux-audio-probe.log
+            exit "$code"
+          fi
 
       - name: Upload Linux audio evidence (not a release asset)
         if: always() && runner.os == 'Linux'
