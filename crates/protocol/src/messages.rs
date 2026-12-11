@@ -32,6 +32,8 @@ pub enum ClientMessage {
     StartResumableStream {
         display: u32,
     },
+    /// Confirm receipt of StreamStarted before a stream may be retained.
+    ConfirmResumption,
     /// Consume a detached session's single-use token for the same display.
     ResumeStream {
         token: String,

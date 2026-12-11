@@ -239,7 +239,9 @@ mod future_size_tests {
     #[tokio::test]
     async fn receive_future_does_not_embed_the_socket_scratch_buffer() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let socket = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
         let mut connection = FramedConnection::from_stream(socket);
         let receive = connection.recv_message::<foss_rdp_protocol::ServerMessage>();
         assert!(std::mem::size_of_val(&receive) < 4096);

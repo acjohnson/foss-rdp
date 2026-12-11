@@ -89,7 +89,8 @@ the fresh-session behavior. This implementation is **not yet merge-validated**.
 - The server issues an OS-random 256-bit bearer capability, private to the viewer
   and process. It is not the public stream ID, client name, or peer IP. Tokens
   are kept in memory, omitted from diagnostics, and redacted in message Debug.
-- Only an opted-in stream can park. At most eight detached sessions are held
+- Only an opted-in stream whose StreamStarted was confirmed by the client can
+  park. Disconnecting during a capture prompt does not create a resumable lease. At most eight detached sessions are held
   for 30 seconds each; a one-second reaper destroys expired resources. A claim
   checks the exact deadline, so reaper scheduling cannot extend authorization.
 - Claiming atomically consumes the old capability and rotates to the newly

@@ -202,6 +202,7 @@ async fn handle_client_with_leases(
     let mut input_disabled = false;
     let mut job: Option<StreamJob> = None;
     let mut resumable = false;
+    let mut resume_offered = false;
     let mut stream_display = 0;
     let mut unexpected_loss = true;
     let mut revoke_tick = tokio::time::interval(Duration::from_millis(100));
@@ -271,6 +272,9 @@ async fn handle_client_with_leases(
                     break Ok(());
                 }
             }
+            ClientMessage::ConfirmResumption => {
+                resumable = resume_offered && job.is_some();
+            }
             ClientMessage::RevokeResume { token } => {
                 leases.revoke(&token);
                 if resume_token.as_deref() == Some(&token) {
@@ -318,7 +322,8 @@ async fn handle_client_with_leases(
                     job = Some(session.job);
                     input = session.input;
                     input_disabled = false;
-                    resumable = resume_token.is_some();
+                    resume_offered = resume_token.is_some();
+                    resumable = false;
                     stream_display = display;
                     info!("resumed retained capture/control session");
                 } else {
@@ -345,7 +350,8 @@ async fn handle_client_with_leases(
                     Ok(new_job) => {
                         job = Some(new_job);
                         input_disabled = false;
-                        resumable = opted_in && resume_token.is_some();
+                        resume_offered = opted_in && resume_token.is_some();
+                        resumable = false;
                         stream_display = config.display.unwrap_or(display);
                     }
                     Err(message) => {
@@ -354,12 +360,13 @@ async fn handle_client_with_leases(
                 }
             }
             ClientMessage::StopStream => {
-                if resumable {
+                if resume_offered {
                     if let Some(token) = &resume_token {
                         leases.revoke(token);
                     }
                 }
                 resumable = false;
+                resume_offered = false;
                 audio.stop();
                 drop(input.take());
                 stop_stream(&mut job).await;
@@ -1287,6 +1294,7 @@ mod tests {
                 else {
                     panic!("missing stream parameters")
                 };
+                connection.send(&ClientMessage::ConfirmResumption).await.unwrap();
                 let Some(ServerMessage::VideoFrame {
                     key_frame: true,
                     data,

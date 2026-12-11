@@ -692,6 +692,9 @@ impl InputInjector for PortalInput {
             InputEvent::Key { pressed: true, .. } | InputEvent::PointerButton { pressed: true, .. }
         ) && !self.held.iter().any(|held| identity(held, event))
         {
+            if self.held.len() >= 512 {
+                return Err(input_failed("too many held input identities"));
+            }
             self.held.push(*event);
         }
         use ashpd::desktop::remote_desktop::{KeyState, NotifyPointerAxisOptions};

@@ -296,6 +296,7 @@ fn shared_engine_negotiates_rotates_and_falls_back_only_after_rejection() {
                     }
                 }
                 picture(&mut connection, 32, [0, 0, 255, 255]).await;
+                assert!(matches!(connection.recv_message::<ClientMessage>().await.unwrap(), Some(ClientMessage::ConfirmResumption)));
                 if cycle < 2 {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     continue; // real EOF triggers the shared recovery engine

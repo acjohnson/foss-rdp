@@ -195,4 +195,38 @@ mod tests {
         assert!(leases.entries.lock().unwrap().is_empty());
         assert_eq!(Leases::<usize>::default().take("replacement", 0), None);
     }
+
+    #[test]
+    fn revoke_before_park_cannot_be_lost_in_a_disconnect_race() {
+        let leases = Leases::default();
+        let signal = leases.register("approved");
+        assert!(leases.request_detach("approved"));
+        assert!(signal.detach.load(Ordering::Acquire));
+        leases.revoke("approved");
+        assert!(!leases.park("approved".into(), 0, 42));
+        assert!(!leases.request_detach("approved"));
+        assert_eq!(leases.take("approved", 0), None);
+        assert!(!leases.request_detach("unknown"));
+    }
+
+    #[test]
+    fn concurrent_claims_have_exactly_one_owner() {
+        let leases = Arc::new(Leases::default());
+        let _signal = leases.register("approved");
+        assert!(leases.park("approved".into(), 0, 42));
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        let mut claimants = Vec::new();
+        for _ in 0..2 {
+            let leases = Arc::clone(&leases);
+            let barrier = Arc::clone(&barrier);
+            claimants.push(std::thread::spawn(move || {
+                barrier.wait();
+                leases.take("approved", 0)
+            }));
+        }
+        barrier.wait();
+        let wins = claimants.into_iter().filter_map(|task| task.join().unwrap()).count();
+        assert_eq!(wins, 1);
+    }
+
 }

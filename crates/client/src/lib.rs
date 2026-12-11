@@ -120,13 +120,18 @@ impl Client {
                 height,
                 fps,
                 codec,
-            }) => Ok(StreamInfo {
-                session_id,
-                width,
-                height,
-                fps,
-                codec,
-            }),
+            }) => {
+                if self.resume_token.is_some() {
+                    self.conn.send(&ClientMessage::ConfirmResumption).await?;
+                }
+                Ok(StreamInfo {
+                    session_id,
+                    width,
+                    height,
+                    fps,
+                    codec,
+                })
+            }
             Some(ServerMessage::Error { message }) => Err(ClientError::Server(message)),
             Some(other) => Err(ClientError::Unexpected(other)),
             None => Err(ClientError::Closed),
@@ -153,13 +158,18 @@ impl Client {
                 height,
                 fps,
                 codec,
-            }) => Ok(StreamInfo {
-                session_id,
-                width,
-                height,
-                fps,
-                codec,
-            }),
+            }) => {
+                if self.resume_token.is_some() {
+                    self.conn.send(&ClientMessage::ConfirmResumption).await?;
+                }
+                Ok(StreamInfo {
+                    session_id,
+                    width,
+                    height,
+                    fps,
+                    codec,
+                })
+            }
             Some(ServerMessage::ResumeRejected) => self.request_stream(display).await,
             Some(ServerMessage::Error { message }) => Err(ClientError::Server(message)),
             Some(other) => Err(ClientError::Unexpected(other)),
