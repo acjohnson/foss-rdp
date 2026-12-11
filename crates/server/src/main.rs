@@ -106,7 +106,7 @@ async fn handle_client_with_leases(
     // write to the socket concurrently.
     let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(8);
     let (writer_finished_tx, mut writer_finished) = oneshot::channel();
-    let writer_task = tokio::spawn(async move {
+    let mut writer_task = tokio::spawn(async move {
         let mut write_time = pipeline_metrics::Histogram::default();
         let mut stamp_age = pipeline_metrics::Histogram::default();
         while let Some(msg) = out_rx.recv().await {
@@ -429,6 +429,7 @@ async fn handle_client_with_leases(
     // Cancel before awaiting capture teardown: a permission prompt must not
     // remain live after the connection has gone away.
     audio.stop();
+    let mut writer_joined = false;
     if unexpected_loss && resumable && !input_disabled {
         if let Some(active) = job.as_ref() {
             active.detach();
@@ -437,6 +438,8 @@ async fn handle_client_with_leases(
         // new owner. Detach first so a blocked worker sees a route change,
         // not a fatal channel closure, when this writer is cancelled.
         writer_task.abort();
+        let _ = (&mut writer_task).await;
+        writer_joined = true;
         // No queued/offline event may cross the transport generation. The
         // synchronous injector acknowledges release before it becomes claimable.
         let released = match input.as_ref() {
@@ -462,7 +465,9 @@ async fn handle_client_with_leases(
     drop(input.take());
     stop_stream(&mut job).await;
     drop(out_tx);
-    writer_task.await.ok();
+    if !writer_joined {
+        writer_task.await.ok();
+    }
     result
 }
 
