@@ -10,6 +10,7 @@ REQUIRED = (
     'FRDP_APPKIT_INITIALIZED',
     'FRDP_FLUTTER_ENGINE_INSTANCE_CREATED',
     'FRDP_NATIVE_WINDOW_CREATED_NOT_PRESENTATION_PROOF',
+    'FRDP_NATIVE_VIEW_GEOMETRY_OK',
     'FRDP_DART_MAIN_ENTERED',
     'FRDP_DART_FIRST_FRAME_BUILT_NOT_PRESENTED',
     'FRDP_DART_EVENT_LOOP_ALIVE',
@@ -21,7 +22,9 @@ REQUIRED = (
 )
 ERRORS = ('FRDP_DART_FRAMEWORK_ERROR', 'FRDP_DART_UNHANDLED_ERROR',
           'FRDP_APP_SHELL_EXCEPTION', 'Unhandled Exception',
-          'EXCEPTION CAUGHT BY WIDGETS', '[ERROR:flutter/')
+          'EXCEPTION CAUGHT BY WIDGETS', '[ERROR:flutter/',
+          'Shader compilation error', 'mslc could not compile the source',
+          'Iridium: translation failed:', 'Resize timed out')
 
 
 def audit(text, renderer="impeller"):

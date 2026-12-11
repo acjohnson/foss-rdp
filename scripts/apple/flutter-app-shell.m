@@ -42,10 +42,22 @@ typedef struct { NSPoint origin; NSSize size; } NSRect;
 - (void)postEvent:(NSEvent *)event atStart:(BOOL)atStart;
 - (void)updateWindows;
 @end
-@interface NSViewController : NSObject @end
+@interface NSArray : NSObject
+- (NSUInteger)count;
+- (id)objectAtIndex:(NSUInteger)index;
+@end
+@interface NSView : NSObject
+- (void)setFrame:(NSRect)frame;
+- (NSRect)bounds;
+- (NSArray *)subviews;
+@end
+@interface NSViewController : NSObject
+- (NSView *)view;
+@end
 @interface NSWindow : NSObject
 - (id)initWithContentRect:(NSRect)rect styleMask:(NSUInteger)mask backing:(NSUInteger)backing defer:(BOOL)defer;
 - (void)setTitle:(NSString *)title;
+- (void)setContentSize:(NSSize)size;
 - (void)setContentViewController:(NSViewController *)controller;
 - (void)makeKeyAndOrderFront:(id)sender;
 - (void)close;
@@ -89,6 +101,21 @@ int main(void) {
         if (!window) return 13;
         [window setTitle:@"foss-rdp Darling experiment"];
         [window setContentViewController:controller];
+        // Restore explicit content geometry after attaching a controller with a
+        // zero-sized initial view (the generated macOS runner also restores the
+        // window frame after installing its Flutter controller).
+        NSSize contentSize = {960,640};
+        [window setContentSize:contentSize];
+        NSRect viewFrame = {{0,0}, contentSize};
+        [[controller view] setFrame:viewFrame];
+        NSRect rootBounds = [[controller view] bounds];
+        NSArray *children = [[controller view] subviews];
+        if ([children count] != 1) return 15;
+        NSRect flutterBounds = [(NSView *)[children objectAtIndex:0] bounds];
+        NSLog(@"FRDP_NATIVE_VIEW_GEOMETRY root=%gx%g flutter=%gx%g", rootBounds.size.width, rootBounds.size.height, flutterBounds.size.width, flutterBounds.size.height);
+        if (rootBounds.size.width != 960 || rootBounds.size.height != 640 ||
+            flutterBounds.size.width != 960 || flutterBounds.size.height != 640) return 16;
+        puts("FRDP_NATIVE_VIEW_GEOMETRY_OK");
         [window makeKeyAndOrderFront:(id)0];
         [app activateIgnoringOtherApps:1];
         puts("FRDP_NATIVE_WINDOW_CREATED_NOT_PRESENTATION_PROOF");
