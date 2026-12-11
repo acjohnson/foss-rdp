@@ -57,8 +57,9 @@ Future<void> main() async {
       if (reconnect) {
         final connection = (report['native'] as Map)['connection'] as Map;
         if ((connection['generation'] as int) < 2 ||
-            session.timings.imageCallbacks < 6)
+            session.timings.imageCallbacks < 6) {
           continue;
+        }
       }
       // Inspect after the pending viewer rebuild, not between setState's old
       // image disposal and RawImage receiving its replacement.

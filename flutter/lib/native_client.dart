@@ -205,7 +205,7 @@ final class NativeSession {
   final ffi.Pointer<_NativeSession> _handle;
   int width;
   int height;
-  final int fps;
+  int fps;
   bool _closed = false;
   final timings = ClientTimings();
 

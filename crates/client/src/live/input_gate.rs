@@ -96,7 +96,15 @@ mod tests {
             },
         );
         assert!(matches!(
-            gate.accept(true, 2, key(true)),
+            gate.accept(
+                true,
+                2,
+                InputEvent::Key {
+                    keysym: 97,
+                    pressed: true,
+                    modifiers: 1
+                }
+            ),
             Some(InputEvent::Key { modifiers: 0, .. })
         ));
     }

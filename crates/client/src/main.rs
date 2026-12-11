@@ -249,6 +249,10 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if state.generation != last_generation || state.phase != last_phase {
+            let target_fps = config
+                .max_fps
+                .map_or(state.info.fps, |limit| state.info.fps.min(limit));
+            window.set_target_fps(target_fps.max(1) as usize);
             window.set_title(&format!("foss-rdp — {} — {}", config.address, state.phase));
             println!("session {} generation {}", state.phase, state.generation);
             prev_keys = window.get_keys().into_iter().collect();

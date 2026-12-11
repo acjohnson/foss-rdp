@@ -247,6 +247,9 @@ class _ViewerPageState extends State<ViewerPage> {
     _audioTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       final status = _session.audioStatus;
       final connection = _session.connectionStatus;
+      if (connection['generation'] != _connection['generation']) {
+        _startPolling();
+      }
       if (mounted) {
         setState(() {
           _audio = status;
@@ -259,6 +262,11 @@ class _ViewerPageState extends State<ViewerPage> {
       add: WidgetsBinding.instance.addTimingsCallback,
       remove: WidgetsBinding.instance.removeTimingsCallback,
     );
+    _startPolling();
+  }
+
+  void _startPolling() {
+    _timer?.cancel();
     final interval = (1000 ~/ _session.fps.clamp(1, 60))
         .clamp(16, 1000)
         .toInt();

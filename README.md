@@ -363,7 +363,7 @@ Gatekeeper/notarization validation. Mac runners still cover iOS and native
 CLI/tests. Darling shader compatibility is deferred, not hidden behind a
 successful compile. See the [validation record](docs/apple-builds.md).
 
-### Client load measurements and upcoming Linux audio
+### Client load measurements and Linux audio
 
 The real Linux release viewer is exercised under idle, changing-screen, and
 CPU-contention workloads. [M4 load evidence](M4.md#controlled-client-load-measurement-pr-18)
@@ -371,7 +371,7 @@ reports separate decode, queue, RGBA conversion and Flutter stage costs—not
 input-to-photon latency. [Linux audio scope and acceptance](docs/linux-audio.md)
 describes default-on Linux system-output audio (PulseAudio / PipeWire-Pulse).
 Audio uses the default output monitor and plays automatically in supported Linux
-Flutter clients. Mute from the client, or use server `--no-audio` to disable it.
+Rust and Flutter viewers. Mute from the client, or use server `--no-audio` to disable it.
 It requires `pulseaudio-utils` and is best-effort—not synchronized A/V.
 
 ### Unexpected connection drops
