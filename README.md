@@ -316,7 +316,9 @@ streaming, H.264 decoding, pixel validation, and reconnect checks in Linux CI.
 ARM64 macOS and iOS-device static-library object builds also pass. The official
 Flutter macOS engine now loads with isolated compatibility additions, including
 a real MPS bilinear compute resize checked against CPU reference pixels in 48
-shared/private-texture cases. **Flutter app launch, presentation, and input are
-not yet established**, nor are complete ARM64 apps or iOS packaging/runtime, so
-production Mac jobs remain. See [evidence, reproduction, and remaining gates](docs/apple-builds.md).
+shared/private-texture cases. Linux also builds the actual debug Dart assets and
+a macOS app shell that starts Dart under Darling. **Correct UI rendering and
+presentation remain blocked by shader compiler/translator gaps**; pointer geometry
+and complete input are also unproven. Complete ARM64 apps and iOS packaging/runtime
+are not established, so production Mac jobs remain. See [evidence, reproduction, and remaining gates](docs/apple-builds.md).
 Flutter screenshots are on hold while this experiment is prioritized.
