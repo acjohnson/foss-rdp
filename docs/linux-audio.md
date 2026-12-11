@@ -63,8 +63,10 @@ this is not a 3840-byte total deserialization-memory limit. Uncompressed PCM cos
 0.8 MB/s before framing), per enabled viewer. Compressed audio is future work.
 
 Server capture uses a nonblocking utility pipe and bounded drain work (at most
-32 packets/tick). On backlog it keeps the newest complete PCM packet; a full
-shared eight-message transport queue drops audio, **not H.264 video deltas**.
+32 packets/tick). Complete packets are admitted in order, including bursts from utility pipe
+buffering; a full shared eight-message transport queue drops audio, **not H.264
+video deltas**. Discarding all but one packet per normal pipe burst would create
+unnecessary audible gaps and is deliberately avoided.
 Client playback has at most five packets (100 ms) queued in application memory.
 Unstarted packets older than 100 ms are discarded; overflow removes the oldest
 unstarted packet. A partially written packet is retained to preserve channel /

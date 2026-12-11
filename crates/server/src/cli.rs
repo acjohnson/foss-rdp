@@ -358,4 +358,27 @@ mod tests {
             15
         );
     }
+    #[test]
+    fn audio_defaults_and_explicit_disable_are_platform_correct() {
+        let default = config(&[], &[]).unwrap();
+        if cfg!(target_os = "linux") {
+            assert_eq!(default.audio_monitor.as_deref(), Some("@DEFAULT_MONITOR@"));
+            assert_eq!(
+                config(&["--audio-monitor", "test.monitor"], &[])
+                    .unwrap()
+                    .audio_monitor
+                    .as_deref(),
+                Some("test.monitor")
+            );
+        } else {
+            assert!(default.audio_monitor.is_none());
+            assert!(config(&["--audio-monitor", "test.monitor"], &[]).is_err());
+        }
+        assert!(config(&["--no-audio"], &[])
+            .unwrap()
+            .audio_monitor
+            .is_none());
+        assert!(config(&["--no-audio", "--audio-monitor", "test.monitor"], &[]).is_err());
+        assert!(config(&["--audio-monitor", "@DEFAULT_SOURCE@"], &[]).is_err());
+    }
 }

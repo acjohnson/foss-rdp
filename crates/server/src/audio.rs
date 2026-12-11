@@ -49,24 +49,23 @@ impl AudioSession {
     pub fn tick(&mut self, tx: &mpsc::Sender<ServerMessage>) -> Result<(), String> {
         #[cfg(target_os = "linux")]
         if let Some(capture) = &mut self.capture {
-            // Drain bounded work and retain freshest complete PCM packet. Never
-            // block capture/video on the audio queue, never drop encoded video.
-            let mut newest = None;
+            // Pulse utility stdout can arrive in multi-packet bursts. Preserve
+            // all complete packets in order while the bounded writer has room;
+            // keeping only the newest packet here creates audible periodic gaps
+            // even without overload. Only full-queue PCM is discarded.
             for _ in 0..32 {
                 match capture.read_packet().map_err(|e| e.to_string())? {
                     Some(data) => {
-                        newest = Some(AudioPacket {
+                        let packet = AudioPacket {
                             sequence: self.sequence,
                             pts_us: foss_rdp_core::capture::now_us(),
                             data,
-                        });
+                        };
                         self.sequence += 1;
+                        let _ = tx.try_send(ServerMessage::AudioPacket { packet });
                     }
                     None => break,
                 }
-            }
-            if let Some(packet) = newest {
-                let _ = tx.try_send(ServerMessage::AudioPacket { packet });
             }
         }
         #[cfg(not(target_os = "linux"))]
