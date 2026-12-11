@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Short real Rust viewer -> TCP server -> Wayland wev keyboard acceptance.
+
+Only an isolated disposable session may run this: local control approval is
+stubbed there. No protocol messages or server injection APIs are used by the
+keyboard driver. Source keys are native XTEST events into the real viewer.
+"""
+import ctypes as C
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess as S
+import tempfile
+import time
+
+OUT = Path('keyboard-results')
+OUT.mkdir(exist_ok=True)
+children = []
+files = []
+
+
+def wait(check, label, seconds=25):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = check()
+        if result:
+            return result
+        time.sleep(.05)
+    raise AssertionError('timeout: ' + label)
+
+
+def text(name):
+    path = OUT / (name + '.log')
+    return path.read_text(errors='replace') if path.exists() else ''
+
+
+def launch(name, argv, env=None):
+    log = (OUT / (name + '.log')).open('w')
+    files.append(log)
+    child = S.Popen(argv, stdout=log, stderr=S.STDOUT, env=env)
+    children.append(child)
+    return child
+
+
+def checked(argv, **kw):
+    return S.run(argv, check=True, text=True, capture_output=True, timeout=10, **kw).stdout
+
+
+def main():
+    runtime = tempfile.mkdtemp(prefix='keyboard-')
+    os.chmod(runtime, 0o700)
+    os.environ.update(XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=runtime + '/config',
+                      XDG_CURRENT_DESKTOP='Budgie', XDG_SESSION_TYPE='wayland',
+                      WLR_BACKENDS='headless', WLR_HEADLESS_OUTPUTS='1',
+                      WLR_LIBINPUT_NO_DEVICES='1', WLR_RENDERER='pixman')
+    config = Path(os.environ['XDG_CONFIG_HOME'])
+    # No compositor shortcuts: this tests transport, not Budgie's reserved
+    # global shortcuts. All other Budgie session components run normally.
+    lab = config / 'budgie-desktop/labwc'
+    lab.mkdir(parents=True)
+    (lab / 'rc.xml').write_text('<labwc_config><keyboard><keybind key="W-F24"><action name="None"/></keybind></keyboard></labwc_config>')
+    portals = config / 'xdg-desktop-portal'
+    portals.mkdir()
+    (portals / 'budgie-portals.conf').write_text('[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.ScreenCast=wlr\n')
+    wlr = config / 'xdg-desktop-portal-wlr'
+    wlr.mkdir()
+    (wlr / 'config').write_text('[screencast]\nchooser_type=none\nmax_fps=10\n')
+    fake = Path(runtime) / 'bin'
+    fake.mkdir()
+    (fake / 'zenity').write_text('#!/bin/sh\nexit 0\n')
+    (fake / 'zenity').chmod(0o755)
+    os.environ['PATH'] = str(fake) + ':' + os.environ['PATH']
+    launch('pipewire', ['pipewire'])
+    wait(lambda: Path(runtime, 'pipewire-0').exists(), 'PipeWire')
+    launch('wireplumber', ['wireplumber'])
+    launch('budgie', ['startbudgielabwc'])
+    display = wait(lambda: next(Path(runtime).glob('wayland-*'), None), 'Budgie Wayland socket')
+    os.environ['WAYLAND_DISPLAY'] = display.name
+    checked(['dbus-update-activation-environment', 'WAYLAND_DISPLAY', 'XDG_CURRENT_DESKTOP', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME'])
+    # Fail rather than silently calling a compositor-only run "Budgie".
+    wait(lambda: S.run(['pgrep', '-x', 'budgie-panel'], capture_output=True).returncode == 0, 'full Budgie panel')
+    wait(lambda: S.run(['pgrep', '-f', '^budgie-session'], capture_output=True).returncode == 0, 'Budgie session manager')
+    checked(['wtype', '-k', 'space'])  # establish the headless seat's US keymap
+    launch('receiver', ['stdbuf', '-oL', '-eL', 'wev'])
+    wait(lambda: 'configure' in text('receiver'), 'Wayland receiver window')
+    launch('xvfb', ['Xvfb', ':91', '-screen', '0', '1280x720x24', '-noreset', '-nolisten', 'tcp'])
+    viewer_env = dict(os.environ, DISPLAY=':91')
+    viewer_env.pop('WAYLAND_DISPLAY', None)
+    wait(lambda: S.run(['xdpyinfo'], env=viewer_env, capture_output=True).returncode == 0, 'viewer X display')
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = str(sock.getsockname()[1])
+    launch('server', ['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', port,
+                      '--capture-backend', 'wayland', '--input-backend', 'wayland', '--no-audio'])
+    wait(lambda: 'listening on' in text('server'), 'production server listen')
+    launch('viewer', ['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', port], viewer_env)
+    wait(lambda: 'input backend ready' in text('server'), 'production Wayland input ready', 45)
+    checked(['xdotool', 'search', '--sync', '--name', 'foss-rdp', 'windowfocus'], env=viewer_env)
+    exercise(viewer_env)
+
+
+def exercise(env):
+    # Independent XKB resolution gives expected physical remote keycodes.
+    xkb = C.CDLL('libxkbcommon.so.0')
+    xkb.xkb_context_new.restype = C.c_void_p
+    xkb.xkb_keymap_new_from_names.argtypes = [C.c_void_p, C.c_void_p, C.c_int]
+    xkb.xkb_keymap_new_from_names.restype = C.c_void_p
+    xkb.xkb_keymap_key_get_syms_by_level.argtypes = [C.c_void_p, C.c_uint, C.c_uint, C.c_uint, C.POINTER(C.POINTER(C.c_uint))]
+    ctx = xkb.xkb_context_new(0)
+    keymap = xkb.xkb_keymap_new_from_names(ctx, None, 0)
+    assert ctx and keymap
+    codes = {}
+    for level in range(4):
+        for code in range(8, 256):
+            syms = C.POINTER(C.c_uint)()
+            count = xkb.xkb_keymap_key_get_syms_by_level(keymap, code, 0, level, C.byref(syms))
+            for i in range(count):
+                codes.setdefault(syms[i], code)
+    x11 = C.CDLL('libX11.so.6')
+    xtst = C.CDLL('libXtst.so.6')
+    x11.XOpenDisplay.argtypes = [C.c_char_p]
+    x11.XOpenDisplay.restype = C.c_void_p
+    x11.XSync.argtypes = [C.c_void_p, C.c_int]
+    xtst.XTestFakeKeyEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
+    display = x11.XOpenDisplay(env['DISPLAY'].encode())
+    assert display
+    def edge(code, down):
+        assert xtst.XTestFakeKeyEvent(display, code, down, 0)
+        x11.XSync(display, 0)
+    def observed():
+        return [(int(code), int(down)) for code, down in re.findall(r'key: (\d+); state: ([01])', text('receiver'))]
+    rows = re.findall(r'Key::(\w+) => (0x[0-9a-f]+)', Path('crates/client/src/input_map.rs').read_text())
+    assert len(rows) == 106, f'update full keyboard contract: {len(rows)} mapped keys'
+    results = []
+    failures = []
+    def case(name, sequence):
+        start = len(observed())
+        for code, down in sequence:
+            edge(code, down)
+        expected = sequence
+        try:
+            wait(lambda: len(observed()) >= start + len(expected), name, 2)
+            actual = observed()[start:]
+            assert actual == expected, f'expected {expected}, observed {actual}'
+            results.append({'key': name, 'result': 'pass', 'events': actual})
+        except AssertionError as error:
+            failures.append({'key': name, 'error': str(error), 'expected': expected, 'observed': observed()[start:]})
+        time.sleep(.03)
+    for name, sym in rows:
+        if name == 'Escape':
+            continue  # local close, tested last
+        code = codes.get(int(sym, 16))
+        if code is None:
+            failures.append({'key': name, 'error': 'absent from US XKB keymap'})
+            continue
+        case(name, [(code, 1), (code, 0)])
+    for modifier in [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe9, 0xffea, 0xffeb, 0xffec]:
+        m, a = codes[modifier], codes[0x61]
+        case(f'modifier-{modifier:x}+A', [(m, 1), (a, 1), (a, 0), (m, 0)])
+    # A burst shorter than a single 10fps video frame must preserve all taps.
+    a = codes[0x61]
+    case('20-fast-taps', [(a, down) for _ in range(20) for down in (1, 0)])
+    # Local Escape must close the actual viewer, never reach the remote app.
+    before = len(observed())
+    edge(codes[0xff1b], 1)
+    viewer = children[-1]
+    viewer.wait(timeout=5)
+    assert viewer.returncode == 0
+    edge(codes[0xff1b], 0)
+    assert len(observed()) == before, 'local Escape leaked to remote application'
+    results.append({'key': 'Escape', 'result': 'local-close-pass'})
+    (OUT / 'results.json').write_text(json.dumps({'passed': results, 'failures': failures}, indent=2))
+    for failure in failures:
+        print('::error::' + json.dumps(failure), flush=True)
+    assert not failures, f'{len(failures)} keyboard cases failed'
+    print(f'::notice::Forky/Budgie real Rust viewer keyboard: {len(results)} cases passed', flush=True)
+
+
+try:
+    main()
+finally:
+    for child in reversed(children):
+        child.terminate()
+    for child in reversed(children):
+        try:
+            child.wait(timeout=3)
+        except S.TimeoutExpired:
+            child.kill()
+    for log in files:
+        log.close()

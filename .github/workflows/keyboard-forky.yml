@@ -28,3 +28,26 @@ jobs:
           }
       - name: Record exact installed desktop versions
         run: docker run --rm --entrypoint bash foss-rdp-keyboard -c 'cat /etc/os-release; dpkg-query -W budgie-desktop labwc libxkbcommon0; command -v startbudgielabwc'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build production Rust viewer and server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev
+          cargo build --release -p foss-rdp-client -p foss-rdp-server
+      - name: Full keyboard through actual viewer and Wayland server
+        run: |
+          mkdir -p keyboard-results
+          chmod 777 keyboard-results
+          set -o pipefail
+          timeout -k 10s 180s docker run --rm --init --shm-size=256m \
+            -v "$PWD:/work" foss-rdp-keyboard 2>&1 | tee /tmp/keyboard.log || {
+            scripts/ci-failure-tail.sh /tmp/keyboard.log
+            for log in keyboard-results/*.log; do scripts/ci-failure-tail.sh "$log"; done
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: forky-keyboard-evidence
+          path: keyboard-results/
