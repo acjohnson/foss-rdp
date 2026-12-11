@@ -554,6 +554,9 @@ jobs:
             scripts/ci-failure-tail.sh /tmp/linux-audio-probe.log
             exit "$code"
           fi
+          # Require both reconnect cycles and the daemon-loss check to have reached
+          # the explicit completion report, not merely a zero process exit status.
+          python3 -c 'import json; from pathlib import Path; r=json.loads(Path("linux-audio-results/acceptance.json").read_text()); assert len(r)==2 and all(x["signal"]["recorded_frames"] > 0 and x["mute_tail_rms"] < 100 for x in r)'
 
       - name: Upload Linux audio evidence (not a release asset)
         if: always() && runner.os == 'Linux'

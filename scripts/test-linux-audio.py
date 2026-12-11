@@ -58,7 +58,7 @@ def verify_tone(raw):
 def run():
     faulthandler.dump_traceback_later(60)
     def progress(label):
-        print('::notice::Audio probe ' + label, flush=True)
+        print('Audio probe ' + label, flush=True)
     output = Path('linux-audio-results')
     output.mkdir(exist_ok=True)
     children = []
@@ -111,12 +111,15 @@ def run():
             api.frdp_session_connect.argtypes = [C.c_char_p, C.c_uint16, C.c_uint32, C.POINTER(Info), C.POINTER(C.c_void_p)]
             api.frdp_session_connect.restype = C.c_void_p
             api.frdp_session_disconnect.argtypes = [C.c_void_p]
+            api.frdp_session_disconnect.restype = None
             api.frdp_session_metrics_json.argtypes = [C.c_void_p]
             api.frdp_session_metrics_json.restype = C.c_void_p
             api.frdp_string_free.argtypes = [C.c_void_p]
+            api.frdp_string_free.restype = None
             api.frdp_session_set_audio.argtypes = [C.c_void_p, C.c_uint8]
             api.frdp_session_poll_frame.argtypes = [C.c_void_p, C.c_uint32, C.POINTER(C.POINTER(Frame)), C.POINTER(C.c_void_p)]
             api.frdp_frame_free.argtypes = [C.POINTER(Frame)]
+            api.frdp_frame_free.restype = None
             frames = 0
             def snapshot():
                 nonlocal frames
@@ -204,7 +207,7 @@ def run():
                 session = None
             (output / 'acceptance.json').write_text(json.dumps(reports, indent=2) + '\n')
             print('::notice::Linux audio accepted ' + json.dumps([{'signal': r['signal'], 'audio': r['audio'],
-                  'video_frames_polled': r['video_frames_polled']} for r in reports], separators=(',', ':')))
+                  'video_frames_polled': r['video_frames_polled'], 'mute_tail_rms': r['mute_tail_rms']} for r in reports], separators=(',', ':')))
         finally:
             progress('cleanup')
             faulthandler.cancel_dump_traceback_later()
