@@ -1,48 +1,108 @@
-# Linux audio implementation boundary
+# Linux system-output audio (M4, PR #19)
 
-Status: **planned; not implemented or advertised yet**. Load measurement is
-tracked in PR #18; audio is the next implementation slice. Video and remote
-input currently do not capture or play audio.
+## Scope and prerequisites
 
-## Initial Linux scope
+The initial path is Linux server → Linux **Flutter** viewer, using PulseAudio or
+PipeWire's PulseAudio-compatible server through `parec` / `paplay`. Install
+`pulseaudio-utils` on both machines (and a running user Pulse-compatible audio
+server). Native PipeWire without Pulse compatibility, portal-only audio,
+non-Linux playback and the Rust CLI viewer are not implemented. They remain
+video-only. No new compile-time Pulse library dependency is required.
 
-- Optional system-output audio, not microphone capture. Support PulseAudio and
-  PipeWire's PulseAudio-compatible server first. Native PipeWire/portal-only
-  environments must be reported separately rather than silently selecting a
-  microphone or claiming support.
-- Explicit server-local opt-in and an explicitly selected output monitor;
-  separately enabled client playback. Existing video/input permissions are not
-  blanket audio consent. Disabling audio, stopping the stream or disconnecting
-  must terminate capture and playback and release worker/device resources.
-- Negotiate availability and an agreed format before transmitting audio. Older
-  peers must remain video-only without receiving unknown audio messages. Avoid
-  silently changing existing required wire fields or the C frame ABI.
-- Start with a fixed, validated sample format, bounded packet duration/size,
-  timestamps/sequence numbers and bounded capture/playout queues. Document
-  bandwidth (including the current JSON byte-array overhead), queue limits,
-  overflow behavior and stale-audio policy. PCM dropping is different from
-  dropping dependent H.264 deltas.
-- Audio failures should be visible and disable audio without freezing video or
-  pretending playback succeeded. A shared TCP stream can head-of-line block;
-  do not describe it as independent low-latency delivery.
-- Establish an audio/video timing policy with explicit jitter/skew limits before
-  claiming synchronization. Rust/Dart/server clocks are not interchangeable.
+Audio is **enabled by default** on supported Linux servers and Flutter clients.
+The server uses Pulse's `@DEFAULT_MONITOR@`: the monitor of the default output
+sink, **not** the default recording source or microphone. Capture starts when an
+audio-capable client requests playback; the Linux Flutter client does this
+automatically after video negotiation. There is no additional confirmation dialog.
 
-## Required validation before calling audio working
+Use **Mute remote audio** in the viewer to stop remote capture/playback, or click
+again to resume. The control appears only when both peers support this audio
+format. Errors are audio-only: video continues, the toggle shows an error, and
+retry is available through the control. Mute is per session; new connections
+default to audio enabled.
 
-1. Protocol negotiation/default-off/older-peer tests; reject malformed or
-   oversized packets and unsupported formats before allocation/playback.
-2. Generated tone into a private virtual output sink, monitor capture through
-   the production transport, playback into a different virtual sink, and
-   recorded output verification (frequency, duration, channel/sample format).
-   Starting a subprocess or seeing a nonempty PCM buffer alone is not proof
-   that the remote playback path works.
-3. Mute/unmute, repeated start/stop and reconnect; errors when a server/device
-   disappears; bounded backlog under slow playback and CPU/network contention.
-4. Verify video continues and queues/resources remain bounded, and quantify A/V
-   skew using generated audiovisual stimuli. Report any remaining sync limit.
-5. Preserve all-platform builds with Linux-only platform dependencies gated.
-   Synthetic virtual-sink proof is not physical speaker/headphone validation.
+Server overrides:
 
-No microphone recording, automatic device fallback, automatic audio telemetry,
-or cross-platform playback support is implied by this first Linux scope.
+```sh
+foss-rdp-server --no-audio                         # video/input only
+foss-rdp-server --audio-monitor YOUR_OUTPUT.monitor # specific output monitor
+```
+
+The server's audio setting applies to all connections to that instance. System
+output may contain private notifications or conversations. Explicit monitor
+names must end in `.monitor`; there is no microphone/default-source fallback.
+Unavailable devices or missing utilities report an audio error rather than
+selecting a recording source. Default monitor selection happens when capture
+starts; an already running stream does not automatically switch output devices.
+Use ordinary desktop audio settings to choose the client's output device;
+`paplay` follows the default Pulse output (or `PULSE_SINK`). Avoid routing that
+output back into the server's selected monitor on the same machine.
+
+**There is still no network authentication/encryption.** Use only on trusted
+networks or over an independently secured tunnel. Capture/input permission is
+not audio permission. No microphone recording or automatic device fallback is
+implemented. Physical speaker/headphone validation remains separate from CI.
+
+## Negotiation, format and bounds
+
+Protocol v1 Hello optionally includes `audio` with the exact capability
+`pcm_s16le_48000_stereo_20ms_v1`. Missing capability means audio unavailable.
+Older clients ignore the optional field and never receive new audio messages
+unless they send `StartAudio` with this exact format. Supported Linux Flutter
+clients request it automatically. New clients
+never send audio controls to peers lacking the capability. Stop is explicit.
+The C ABI adds `frdp_session_set_audio`; existing frame/stream-info layouts are
+unchanged. Ship the Flutter client with its matching native bridge.
+
+Packets are 48 kHz, stereo, signed 16-bit little-endian PCM, exactly 960 sample
+frames / 3840 bytes / 20 ms. The PCM field deserializer enforces exact length and bounds its own output
+allocation. The internally tagged JSON envelope may still buffer intermediate
+values up to the existing **16 MiB** framed-message limit before field decoding;
+this is not a 3840-byte total deserialization-memory limit. Uncompressed PCM costs
+192 kB/s before the current JSON byte-array overhead (potentially roughly
+0.8 MB/s before framing), per enabled viewer. Compressed audio is future work.
+
+Server capture uses a nonblocking utility pipe and bounded drain work (at most
+32 packets/tick). Complete packets are admitted in order, including bursts from utility pipe
+buffering; a full shared eight-message transport queue drops audio, **not H.264
+video deltas**. Discarding all but one packet per normal pipe burst would create
+unnecessary audible gaps and is deliberately avoided.
+Client playback has at most five packets (100 ms) queued in application memory.
+Unstarted packets older than 100 ms are discarded; overflow removes the oldest
+unstarted packet. A partially written packet is retained to preserve channel /
+sample alignment. Nonblocking writes cannot hold the receive loop waiting for
+an audio device. Utility/OS pipes and the Pulse backend have their own buffers:
+100 ms is **not a global audio latency bound**. Utility requested latency is
+40 ms, not a guaranteed hardware latency. Closing playback discards the utility
+and its pending application queue rather than draining old sound indefinitely.
+
+Sequence numbers detect backwards/repeated packets and count gaps. Timestamps
+are server-local **packet collection times**, not hardware capture timestamps;
+they are never subtracted from a client clock. Audio and video share TCP, so
+video traffic can head-of-line block sound. Clock-drift correction, a common A/V
+playout clock and a synchronization guarantee are **not implemented**. This is
+best-effort live audio, not the final synchronized M4 audio feature. Gaps under
+load are preferable to unbounded stale-audio accumulation, but may be audible.
+
+## Automated acceptance and remaining work
+
+`python3 scripts/test-linux-audio.py` requires built release server/FFI, Xvfb,
+PulseAudio and its utilities. It starts a **private** Pulse daemon with two
+virtual sinks. Distinct 440/660 Hz left/right tones go to the source sink; the
+production Rust server captures only its monitor, transmits PCM over the real
+transport, and the production native FFI receives/plays into a separate sink.
+Recorded output must contain the correct tones in both channels. Video frames
+are polled and checked concurrently. The probe covers default-on operation, mute,
+reconnect and audio-daemon loss while video continues. It saves only generated
+synthetic data to `linux-audio-evidence`, excluded from release assets.
+
+Unit tests cover bounded packet deserialization, old Hello defaults, monitor
+validation, bounded/stale playout queues, partial-write alignment and the tone
+verifier's rejection of silence/wrong-channel content. All-platform builds gate
+Linux-only code. The existing loaded-video probe remains enabled in CI.
+
+Still required for full M4 synchronized-audio acceptance: measured A/V skew with
+generated audiovisual stimuli, an explicit jitter/clock-drift synchronization
+policy, long-running slow-device/network/CPU-contention soak and physical Linux
+device testing. Virtual-sink tone proof is deliberately not called physical
+speaker, synchronized A/V, or cross-platform certification.

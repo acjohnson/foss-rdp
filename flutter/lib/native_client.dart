@@ -37,83 +37,69 @@ final class _NativeFrame extends ffi.Struct {
   external ffi.Pointer<ffi.Uint8> data;
 }
 
-typedef _ConnectNative = ffi.Pointer<_NativeSession> Function(
-  ffi.Pointer<Utf8>,
-  ffi.Uint16,
-  ffi.Uint32,
-  ffi.Pointer<_NativeStreamInfo>,
-  ffi.Pointer<ffi.Pointer<ffi.Int8>>,
-);
-typedef _ConnectDart = ffi.Pointer<_NativeSession> Function(
-  ffi.Pointer<Utf8>,
-  int,
-  int,
-  ffi.Pointer<_NativeStreamInfo>,
-  ffi.Pointer<ffi.Pointer<ffi.Int8>>,
-);
+typedef _ConnectNative =
+    ffi.Pointer<_NativeSession> Function(
+      ffi.Pointer<Utf8>,
+      ffi.Uint16,
+      ffi.Uint32,
+      ffi.Pointer<_NativeStreamInfo>,
+      ffi.Pointer<ffi.Pointer<ffi.Int8>>,
+    );
+typedef _ConnectDart =
+    ffi.Pointer<_NativeSession> Function(
+      ffi.Pointer<Utf8>,
+      int,
+      int,
+      ffi.Pointer<_NativeStreamInfo>,
+      ffi.Pointer<ffi.Pointer<ffi.Int8>>,
+    );
 
-typedef _PollNative = ffi.Int32 Function(
-  ffi.Pointer<_NativeSession>,
-  ffi.Uint32,
-  ffi.Pointer<ffi.Pointer<_NativeFrame>>,
-  ffi.Pointer<ffi.Pointer<ffi.Int8>>,
-);
-typedef _PollDart = int Function(
-  ffi.Pointer<_NativeSession>,
-  int,
-  ffi.Pointer<ffi.Pointer<_NativeFrame>>,
-  ffi.Pointer<ffi.Pointer<ffi.Int8>>,
-);
-typedef _MetricsNative = ffi.Pointer<ffi.Int8> Function(ffi.Pointer<_NativeSession>);
-typedef _MetricsDart = ffi.Pointer<ffi.Int8> Function(ffi.Pointer<_NativeSession>);
+typedef _PollNative =
+    ffi.Int32 Function(
+      ffi.Pointer<_NativeSession>,
+      ffi.Uint32,
+      ffi.Pointer<ffi.Pointer<_NativeFrame>>,
+      ffi.Pointer<ffi.Pointer<ffi.Int8>>,
+    );
+typedef _PollDart =
+    int Function(
+      ffi.Pointer<_NativeSession>,
+      int,
+      ffi.Pointer<ffi.Pointer<_NativeFrame>>,
+      ffi.Pointer<ffi.Pointer<ffi.Int8>>,
+    );
+typedef _MetricsNative =
+    ffi.Pointer<ffi.Int8> Function(ffi.Pointer<_NativeSession>);
+typedef _MetricsDart =
+    ffi.Pointer<ffi.Int8> Function(ffi.Pointer<_NativeSession>);
+typedef _SetAudioNative =
+    ffi.Int32 Function(ffi.Pointer<_NativeSession>, ffi.Uint8);
+typedef _SetAudioDart = int Function(ffi.Pointer<_NativeSession>, int);
 typedef _DisconnectNative = ffi.Void Function(ffi.Pointer<_NativeSession>);
 typedef _DisconnectDart = void Function(ffi.Pointer<_NativeSession>);
 typedef _FrameFreeNative = ffi.Void Function(ffi.Pointer<_NativeFrame>);
 typedef _FrameFreeDart = void Function(ffi.Pointer<_NativeFrame>);
 typedef _StringFreeNative = ffi.Void Function(ffi.Pointer<ffi.Int8>);
 typedef _StringFreeDart = void Function(ffi.Pointer<ffi.Int8>);
-typedef _PointerMoveNative = ffi.Int32 Function(
-  ffi.Pointer<_NativeSession>,
-  ffi.Float,
-  ffi.Float,
-);
-typedef _PointerMoveDart = int Function(
-  ffi.Pointer<_NativeSession>,
-  double,
-  double,
-);
-typedef _PointerButtonNative = ffi.Int32 Function(
-  ffi.Pointer<_NativeSession>,
-  ffi.Uint8,
-  ffi.Uint8,
-);
-typedef _PointerButtonDart = int Function(
-  ffi.Pointer<_NativeSession>,
-  int,
-  int,
-);
-typedef _KeyNative = ffi.Int32 Function(
-  ffi.Pointer<_NativeSession>,
-  ffi.Uint32,
-  ffi.Uint8,
-  ffi.Uint8,
-);
-typedef _KeyDart = int Function(
-  ffi.Pointer<_NativeSession>,
-  int,
-  int,
-  int,
-);
-typedef _WheelNative = ffi.Int32 Function(
-  ffi.Pointer<_NativeSession>,
-  ffi.Float,
-  ffi.Float,
-);
-typedef _WheelDart = int Function(
-  ffi.Pointer<_NativeSession>,
-  double,
-  double,
-);
+typedef _PointerMoveNative =
+    ffi.Int32 Function(ffi.Pointer<_NativeSession>, ffi.Float, ffi.Float);
+typedef _PointerMoveDart =
+    int Function(ffi.Pointer<_NativeSession>, double, double);
+typedef _PointerButtonNative =
+    ffi.Int32 Function(ffi.Pointer<_NativeSession>, ffi.Uint8, ffi.Uint8);
+typedef _PointerButtonDart =
+    int Function(ffi.Pointer<_NativeSession>, int, int);
+typedef _KeyNative =
+    ffi.Int32 Function(
+      ffi.Pointer<_NativeSession>,
+      ffi.Uint32,
+      ffi.Uint8,
+      ffi.Uint8,
+    );
+typedef _KeyDart = int Function(ffi.Pointer<_NativeSession>, int, int, int);
+typedef _WheelNative =
+    ffi.Int32 Function(ffi.Pointer<_NativeSession>, ffi.Float, ffi.Float);
+typedef _WheelDart = int Function(ffi.Pointer<_NativeSession>, double, double);
 
 /// Loaded Rust FFI entry points. Create one instance per isolate.
 final class _NativeApi {
@@ -124,7 +110,12 @@ final class _NativeApi {
     _poll = _library.lookupFunction<_PollNative, _PollDart>(
       'frdp_session_poll_frame',
     );
-    _metrics = _library.lookupFunction<_MetricsNative, _MetricsDart>('frdp_session_metrics_json');
+    _setAudio = _library.lookupFunction<_SetAudioNative, _SetAudioDart>(
+      'frdp_session_set_audio',
+    );
+    _metrics = _library.lookupFunction<_MetricsNative, _MetricsDart>(
+      'frdp_session_metrics_json',
+    );
     _disconnect = _library.lookupFunction<_DisconnectNative, _DisconnectDart>(
       'frdp_session_disconnect',
     );
@@ -134,14 +125,14 @@ final class _NativeApi {
     _stringFree = _library.lookupFunction<_StringFreeNative, _StringFreeDart>(
       'frdp_string_free',
     );
-    _pointerMove =
-        _library.lookupFunction<_PointerMoveNative, _PointerMoveDart>(
-      'frdp_session_pointer_move',
-    );
-    _pointerButton =
-        _library.lookupFunction<_PointerButtonNative, _PointerButtonDart>(
-      'frdp_session_pointer_button',
-    );
+    _pointerMove = _library
+        .lookupFunction<_PointerMoveNative, _PointerMoveDart>(
+          'frdp_session_pointer_move',
+        );
+    _pointerButton = _library
+        .lookupFunction<_PointerButtonNative, _PointerButtonDart>(
+          'frdp_session_pointer_button',
+        );
     _key = _library.lookupFunction<_KeyNative, _KeyDart>('frdp_session_key');
     _wheel = _library.lookupFunction<_WheelNative, _WheelDart>(
       'frdp_session_wheel',
@@ -153,6 +144,7 @@ final class _NativeApi {
   late final _PollDart _poll;
   late final _DisconnectDart _disconnect;
   late final _MetricsDart _metrics;
+  late final _SetAudioDart _setAudio;
   late final _FrameFreeDart _frameFree;
   late final _StringFreeDart _stringFree;
   late final _PointerMoveDart _pointerMove;
@@ -160,23 +152,13 @@ final class _NativeApi {
   late final _KeyDart _key;
   late final _WheelDart _wheel;
 
-  static Map<String, int> connectInWorker(
-    String host,
-    int port,
-    int display,
-  ) {
+  static Map<String, int> connectInWorker(String host, int port, int display) {
     final api = _NativeApi();
     final nativeHost = host.toNativeUtf8();
     final info = calloc<_NativeStreamInfo>();
     final error = calloc<ffi.Pointer<ffi.Int8>>();
     try {
-      final handle = api._connect(
-        nativeHost,
-        port,
-        display,
-        info,
-        error,
-      );
+      final handle = api._connect(nativeHost, port, display, info, error);
       if (handle.address == 0) {
         final message = error.value.address == 0
             ? 'Could not connect to the server.'
@@ -232,11 +214,21 @@ final class NativeSession {
     if (!_closed) {
       final pointer = _api._metrics(_handle);
       if (pointer.address != 0) {
-        try { native = jsonDecode(pointer.cast<Utf8>().toDartString()) as Map<String, dynamic>; }
-        finally { _api._stringFree(pointer); }
+        try {
+          native =
+              jsonDecode(pointer.cast<Utf8>().toDartString())
+                  as Map<String, dynamic>;
+        } finally {
+          _api._stringFree(pointer);
+        }
       }
     }
-    return {'schema_version': 1, 'closed': _closed, 'native': native, 'dart_flutter': timings.snapshot()};
+    return {
+      'schema_version': 1,
+      'closed': _closed,
+      'native': native,
+      'dart_flutter': timings.snapshot(),
+    };
   }
 
   static Future<NativeSession> connect({
@@ -275,7 +267,9 @@ final class NativeSession {
       final frame = frameOut.value;
       try {
         final copyWatch = Stopwatch()..start();
-        final rgba = Uint8List.fromList(frame.ref.data.asTypedList(frame.ref.len));
+        final rgba = Uint8List.fromList(
+          frame.ref.data.asTypedList(frame.ref.len),
+        );
         timings.rgbaCopy.observeMicroseconds(copyWatch.elapsedMicroseconds);
         return NativeVideoFrame(
           width: frame.ref.width,
@@ -294,8 +288,18 @@ final class NativeSession {
     }
   }
 
-  int pointerMove(double x, double y) =>
-      _api._pointerMove(_handle, x, y);
+  Map<String, dynamic> get audioStatus {
+    final native = diagnostics()['native'] as Map<String, dynamic>?;
+    return native?['audio'] as Map<String, dynamic>? ?? <String, dynamic>{};
+  }
+
+  void setAudio(bool enabled) {
+    if (_closed || _api._setAudio(_handle, enabled ? 1 : 0) != 0) {
+      throw StateError('Audio unavailable or control queue full');
+    }
+  }
+
+  int pointerMove(double x, double y) => _api._pointerMove(_handle, x, y);
 
   int pointerButton(int button, bool pressed) =>
       _api._pointerButton(_handle, button, pressed ? 1 : 0);

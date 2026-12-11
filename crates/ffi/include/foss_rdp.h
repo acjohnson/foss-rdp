@@ -46,6 +46,9 @@ void frdp_frame_free(FrdpFrame *frame);
 /* Owned schema-versioned client-local metrics JSON, or NULL. Free with frdp_string_free.
  * Session use must be synchronized, including against disconnect. */
 char *frdp_session_metrics_json(const FrdpSession *session);
+/* Enable/mute negotiated playback (default enabled on supported Linux peers). 0 success, -1 unavailable.
+ * Check audio status/error in metrics JSON. Session use synchronized with disconnect. */
+int32_t frdp_session_set_audio(FrdpSession *session, uint8_t enabled);
 
 /* Input APIs return 0 when queued and -1 for invalid/closed sessions. */
 int32_t frdp_session_pointer_move(FrdpSession *session, float x, float y);

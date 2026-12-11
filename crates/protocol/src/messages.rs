@@ -15,17 +15,33 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     /// First message on every connection; declares the protocol version.
-    Hello { version: u16, client_name: String },
+    Hello {
+        version: u16,
+        client_name: String,
+    },
     /// Response to a server auth challenge (pairing/token; planned).
-    Auth { token: String },
+    Auth {
+        token: String,
+    },
     /// Request a video stream for the given display index.
-    StartStream { display: u32 },
+    StartStream {
+        display: u32,
+    },
     /// Stop the current stream; connection remains open.
     StopStream,
+    /// Only send after Hello advertises the exact optional format.
+    StartAudio {
+        format: String,
+    },
+    StopAudio,
     /// Input event (pointer, keyboard, wheel).
-    Input { event: InputEvent },
+    Input {
+        event: InputEvent,
+    },
     /// Liveness/RTT probe; server echoes [`ServerMessage::Pong`].
-    Ping { seq: u64 },
+    Ping {
+        seq: u64,
+    },
     /// Graceful shutdown of the connection.
     Bye,
 }
@@ -40,11 +56,17 @@ pub enum ServerMessage {
         server_name: String,
         /// Whether the server demands a pairing/token before streaming.
         auth_required: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio: Option<String>,
     },
     /// Authentication accepted; carries the session id.
-    AuthOk { session_id: String },
+    AuthOk {
+        session_id: String,
+    },
     /// Authentication rejected.
-    AuthDenied { reason: String },
+    AuthDenied {
+        reason: String,
+    },
     /// Stream parameters once encoding has started.
     StreamStarted {
         session_id: String,
@@ -64,12 +86,27 @@ pub enum ServerMessage {
         key_frame: bool,
         data: Vec<u8>,
     },
+    AudioStarted {
+        format: String,
+    },
+    AudioPacket {
+        packet: crate::audio::AudioPacket,
+    },
+    AudioStopped,
+    /// Audio-only failure: video/input can continue.
+    AudioError {
+        message: String,
+    },
     /// Stream ended (response to `StopStream` or server-side shutdown).
     StreamStopped,
     /// Echo of [`ClientMessage::Ping`].
-    Pong { seq: u64 },
+    Pong {
+        seq: u64,
+    },
     /// Recoverable error description; connection may continue.
-    Error { message: String },
+    Error {
+        message: String,
+    },
     /// Graceful shutdown acknowledgement.
     Bye,
 }

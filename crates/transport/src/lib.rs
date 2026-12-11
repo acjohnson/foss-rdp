@@ -141,6 +141,7 @@ mod tests {
                 version: PROTOCOL_VERSION,
                 server_name: "test-server".into(),
                 auth_required: false,
+                audio: None,
             })
             .await
             .unwrap();
@@ -190,6 +191,7 @@ mod tests {
                     version: PROTOCOL_VERSION,
                     server_name: "split-server".into(),
                     auth_required: false,
+                    audio: None,
                 })
                 .await
                 .unwrap();

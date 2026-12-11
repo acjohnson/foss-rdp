@@ -77,9 +77,7 @@ class _ConnectPageState extends State<ConnectPage> {
         return;
       }
       await Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (_) => ViewerPage(session: session),
-        ),
+        MaterialPageRoute<void>(builder: (_) => ViewerPage(session: session)),
       );
     } catch (error) {
       if (mounted) setState(() => _error = _friendlyError(error));
@@ -129,16 +127,15 @@ class _ConnectPageState extends State<ConnectPage> {
                     const SizedBox(height: 28),
                     Text(
                       'Connect to a desktop',
-                      style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
+                      style: Theme.of(context).textTheme.headlineMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 8),
                     Text(
                       'Enter the address of a foss-rdp server on your local network.',
                       style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
+                        color: colors.onSurfaceVariant,
+                      ),
                     ),
                     const SizedBox(height: 28),
                     TextFormField(
@@ -151,7 +148,8 @@ class _ConnectPageState extends State<ConnectPage> {
                         hintText: '192.168.1.10 or desktop.local',
                         prefixIcon: Icon(Icons.dns_outlined),
                       ),
-                      validator: (value) => value == null || value.trim().isEmpty
+                      validator: (value) =>
+                          value == null || value.trim().isEmpty
                           ? 'Enter a server address'
                           : null,
                     ),
@@ -204,8 +202,8 @@ class _ConnectPageState extends State<ConnectPage> {
                       'Direct connections. Trusted networks only.',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
+                        color: colors.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ),
@@ -230,6 +228,8 @@ class ViewerPage extends StatefulWidget {
 class _ViewerPageState extends State<ViewerPage> {
   final _surfaceKey = GlobalKey();
   Timer? _timer;
+  Timer? _audioTimer;
+  Map<String, dynamic> _audio = {};
   late final FrameTimingsSubscription _frameTimings;
   ui.Image? _image;
   bool _creatingImage = false;
@@ -242,18 +242,26 @@ class _ViewerPageState extends State<ViewerPage> {
   @override
   void initState() {
     super.initState();
-    _frameTimings = FrameTimingsSubscription(_session.timings,
+    _audio = _session.audioStatus;
+    _audioTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final status = _session.audioStatus;
+      if (mounted) setState(() => _audio = status);
+    });
+    _frameTimings = FrameTimingsSubscription(
+      _session.timings,
       add: WidgetsBinding.instance.addTimingsCallback,
       remove: WidgetsBinding.instance.removeTimingsCallback,
     );
-    final interval =
-        (1000 ~/ _session.fps.clamp(1, 60)).clamp(16, 1000).toInt();
+    final interval = (1000 ~/ _session.fps.clamp(1, 60))
+        .clamp(16, 1000)
+        .toInt();
     _timer = Timer.periodic(Duration(milliseconds: interval), (_) => _poll());
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _audioTimer?.cancel();
     _frameTimings.dispose();
     _image?.dispose();
     _session.disconnect();
@@ -284,7 +292,9 @@ class _ViewerPageState extends State<ViewerPage> {
             image.dispose();
             return;
           }
-          _session.timings.rgbaToImageCallback.observeMicroseconds(imageWatch.elapsedMicroseconds);
+          _session.timings.rgbaToImageCallback.observeMicroseconds(
+            imageWatch.elapsedMicroseconds,
+          );
           _session.timings.imageCallbacks++;
           setState(() {
             _image?.dispose();
@@ -300,21 +310,52 @@ class _ViewerPageState extends State<ViewerPage> {
     }
   }
 
+  void _toggleAudio() {
+    final enabled = _audio['requested'] == true;
+    try {
+      _session.setAudio(!enabled);
+      setState(() => _audio = _session.audioStatus);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
   void _showTimings() {
-    final snapshot = const JsonEncoder.withIndent('  ').convert(_session.diagnostics());
-    showDialog<void>(context: context, builder: (context) => AlertDialog(
-      title: const Text('Client timing'),
-      content: SizedBox(width: 600, child: SingleChildScrollView(child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Text('Client-local observations, not input-to-photon latency. Flutter timings cover app frames reported while the viewer is active, not individually matched video frames.'),
-          const SizedBox(height: 16),
-          SelectableText(snapshot),
+    final snapshot = const JsonEncoder.withIndent(
+      '  ',
+    ).convert(_session.diagnostics());
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Client timing'),
+        content: SizedBox(
+          width: 600,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Client-local observations, not input-to-photon latency. Flutter timings cover app frames reported while the viewer is active, not individually matched video frames.',
+                ),
+                const SizedBox(height: 16),
+                SelectableText(snapshot),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close'),
+          ),
         ],
-      ))),
-      actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close'))],
-    ));
+      ),
+    );
   }
 
   void _sendPointer(PointerEvent event) {
@@ -398,6 +439,22 @@ class _ViewerPageState extends State<ViewerPage> {
                 ),
               ),
             ),
+            if (_audio['available'] == true)
+              IconButton(
+                tooltip: _audio['error'] != null
+                    ? 'Audio error: ${_audio['error']}'
+                    : _audio['requested'] == true
+                    ? 'Mute remote audio'
+                    : 'Play remote audio',
+                onPressed: _toggleAudio,
+                icon: Icon(
+                  _audio['error'] != null
+                      ? Icons.volume_off
+                      : _audio['playing'] == true
+                      ? Icons.volume_up
+                      : Icons.volume_mute,
+                ),
+              ),
             IconButton(
               tooltip: 'Client timing',
               onPressed: _showTimings,
@@ -431,15 +488,15 @@ class _ViewerPageState extends State<ViewerPage> {
                       ),
                     )
                   : _image == null
-                      ? const Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            CircularProgressIndicator(),
-                            SizedBox(height: 16),
-                            Text('Waiting for the first frame…'),
-                          ],
-                        )
-                      : RawImage(image: _image, fit: BoxFit.contain),
+                  ? const Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(),
+                        SizedBox(height: 16),
+                        Text('Waiting for the first frame…'),
+                      ],
+                    )
+                  : RawImage(image: _image, fit: BoxFit.contain),
             ),
           ),
         ),

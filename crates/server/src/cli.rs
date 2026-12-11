@@ -20,6 +20,8 @@ OPTIONS:
       --capture-backend NAME  auto, x11, wayland, dxgi, or screenkit (platform-dependent)
       --input-backend NAME    auto, x11, wayland, sendinput, or cgevent (platform-dependent)
       --no-input              Ignore all remote input (view-only)
+      --audio-monitor NAME    Choose Linux output .monitor (default: default output)
+      --no-audio              Disable system-output audio
       --log FILTER            tracing filter, e.g. info or foss_rdp_server=debug
 
 CLI options override FOSS_RDP_ADDR, FOSS_RDP_FPS, FOSS_RDP_BITRATE,
@@ -29,6 +31,16 @@ This server has no authentication or encryption: use only on a trusted network.
 ";
 
 const SPECS: &[OptionSpec] = &[
+    OptionSpec {
+        name: "no-audio",
+        short: None,
+        takes_value: false,
+    },
+    OptionSpec {
+        name: "audio-monitor",
+        short: None,
+        takes_value: true,
+    },
     OptionSpec {
         name: "help",
         short: Some('h'),
@@ -116,6 +128,7 @@ pub struct Config {
     pub capture_backend: Option<String>,
     pub input_backend: Option<String>,
     pub no_input: bool,
+    pub audio_monitor: Option<String>,
     pub log: String,
 }
 
@@ -206,6 +219,27 @@ where
         .map(str::to_owned)
         .or_else(|| env("RUST_LOG"))
         .unwrap_or_else(|| "foss_rdp_server=info,info".into());
+    if args.flag("no-audio") && args.value("audio-monitor").is_some() {
+        return Err("--no-audio cannot be combined with --audio-monitor".into());
+    }
+    let audio_monitor = if args.flag("no-audio") {
+        None
+    } else {
+        args.value("audio-monitor")
+            .map(str::to_owned)
+            .or_else(|| cfg!(target_os = "linux").then(|| "@DEFAULT_MONITOR@".to_owned()))
+    };
+    if let Some(name) = &audio_monitor {
+        #[cfg(target_os = "linux")]
+        if !foss_rdp_core::audio::valid_monitor(name) {
+            return Err("--audio-monitor requires an explicit output .monitor source".into());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = name;
+            return Err("--audio-monitor is Linux-only".into());
+        }
+    }
     Ok(Action::Run(Config {
         address: endpoint.address(),
         fps,
@@ -215,6 +249,7 @@ where
         capture_backend,
         input_backend,
         no_input: args.flag("no-input"),
+        audio_monitor,
         log,
     }))
 }
@@ -322,5 +357,28 @@ mod tests {
                 .fps,
             15
         );
+    }
+    #[test]
+    fn audio_defaults_and_explicit_disable_are_platform_correct() {
+        let default = config(&[], &[]).unwrap();
+        if cfg!(target_os = "linux") {
+            assert_eq!(default.audio_monitor.as_deref(), Some("@DEFAULT_MONITOR@"));
+            assert_eq!(
+                config(&["--audio-monitor", "test.monitor"], &[])
+                    .unwrap()
+                    .audio_monitor
+                    .as_deref(),
+                Some("test.monitor")
+            );
+        } else {
+            assert!(default.audio_monitor.is_none());
+            assert!(config(&["--audio-monitor", "test.monitor"], &[]).is_err());
+        }
+        assert!(config(&["--no-audio"], &[])
+            .unwrap()
+            .audio_monitor
+            .is_none());
+        assert!(config(&["--no-audio", "--audio-monitor", "test.monitor"], &[]).is_err());
+        assert!(config(&["--audio-monitor", "@DEFAULT_SOURCE@"], &[]).is_err());
     }
 }

@@ -28,7 +28,7 @@ scrolling, arrows, and Shift are user-verified in both Linux clients on
 Budgie 10.10 / Wayland / labwc. Other platform builds do not imply equivalent
 hands-on verification. The [M4 plan](M4.md) tracks repeatable baselines,
 automated stability gates and soaks, server/client stage timing and damage-driven
-capture/encode suppression, and audio (not implemented yet). Client-local timing
+capture/encode suppression, and default-on Linux audio (best-effort; A/V synchronization pending). Client-local timing
 snapshots are available from the viewer toolbar; they are not input-to-photon
 measurements.
 
@@ -369,4 +369,7 @@ The real Linux release viewer is exercised under idle, changing-screen, and
 CPU-contention workloads. [M4 load evidence](M4.md#controlled-client-load-measurement-pr-18)
 reports separate decode, queue, RGBA conversion and Flutter stage costs—not
 input-to-photon latency. [Linux audio scope and acceptance](docs/linux-audio.md)
-defines the next opt-in system-output audio slice; audio is not implemented yet.
+describes default-on Linux system-output audio (PulseAudio / PipeWire-Pulse).
+Audio uses the default output monitor and plays automatically in supported Linux
+Flutter clients. Mute from the client, or use server `--no-audio` to disable it.
+It requires `pulseaudio-utils` and is best-effort—not synchronized A/V.
