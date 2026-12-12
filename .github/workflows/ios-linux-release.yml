@@ -3,18 +3,12 @@ name: iOS app packaging on Linux (unsigned; static validation)
 on:
   workflow_dispatch:
   workflow_call:
-  pull_request:
-    paths:
-      - '.github/workflows/ios-linux-aot.yml'
-      - 'scripts/apple/*ios*'
-      - 'scripts/test_ios_aot.py'
-      - 'scripts/test_ios_app.py'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-linux-aot-${{ github.ref }}
+  group: ios-linux-release-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -72,6 +66,11 @@ jobs:
             scripts/ci-failure-tail.sh ios-aot-results/container.log
             exit 1
           }
+      # Do not let Flutter's broad post-cache glob traverse the build-only SDK
+      # (large symlinked SDK tree). Evidence retains its pinned revision/license.
+      - name: Remove build-only SDK before SDK cache post-processing
+        if: always()
+        run: sudo rm -rf ios-aot-results/sdk
       - name: Upload static build evidence (not runtime certification)
         if: always()
         uses: actions/upload-artifact@v4

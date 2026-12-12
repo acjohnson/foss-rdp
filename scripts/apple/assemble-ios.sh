@@ -9,9 +9,10 @@ app="$output/Payload/foss_rdp_client.app"
 mkdir -p "$app/Frameworks/App.framework"
 cp -a "$output/engine/Flutter.xcframework/ios-arm64/Flutter.framework" "$app/Frameworks/"
 # Never ship engine debug symbols, simulator slices, SDK headers or build tools.
-rm -rf "$app/Frameworks/Flutter.framework/Headers" "$app/Frameworks/Flutter.framework/Modules"
+rm -rf "$app/Frameworks/Flutter.framework/Headers" "$app/Frameworks/Flutter.framework/Modules" "$app/Frameworks/Flutter.framework/_CodeSignature"
 cp "$output/App.framework/App" "$app/Frameworks/App.framework/App"
 cp -a "$output/flutter_assets" "$app/Frameworks/App.framework/"
+chmod 755 "$app/Frameworks/App.framework/App" "$app/Frameworks/Flutter.framework/Flutter"
 cp assets/icons/foss-rdp-client-120.png "$app/AppIcon60x60@2x.png"
 cp assets/icons/foss-rdp-client-180.png "$app/AppIcon60x60@3x.png"
 cp assets/icons/foss-rdp-client-152.png "$app/AppIcon76x76@2x~ipad.png"
@@ -30,7 +31,7 @@ info = dict(common, CFBundleExecutable='foss_rdp_client', CFBundleIdentifier='io
             NSLocalNetworkUsageDescription='Connect to foss-rdp servers on your local network.',
             UILaunchScreen={}, CADisableMinimumFrameDurationOnPhone=True,
             UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'],
-            CFBundleIcons={'CFBundlePrimaryIcon':{'CFBundleIconName':'AppIcon','CFBundleIconFiles':['AppIcon60x60']}})
+            CFBundleIcons={'CFBundlePrimaryIcon':{'CFBundleIconFiles':['AppIcon60x60']}})
 info['CFBundleIcons~ipad']={'CFBundlePrimaryIcon':{'CFBundleIconFiles':['AppIcon60x60','AppIcon76x76','AppIcon83.5x83.5']}}
 (app/'Info.plist').write_bytes(plistlib.dumps(info))
 (app/'PkgInfo').write_bytes(b'APPL????')

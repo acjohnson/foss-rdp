@@ -610,17 +610,21 @@ jobs:
 
   # Production ARM64 Flutter compilation/signing/static archive audits run on
   # Linux. Native Apple runtime/workspace tests, native macOS CLI archives and
-  # complete iOS app packaging are not provided without macOS runners.
+  # iOS device runtime tests remain unprovided; both app packages build on Linux.
   macos-linux-release:
     name: macOS Flutter release (Linux host; static validation only)
     uses: ./.github/workflows/macos-linux-release.yml
+
+  ios-linux-release:
+    name: iOS Flutter app (Linux host; unsigned, static validation only)
+    uses: ./.github/workflows/ios-linux-release.yml
 
   # Every merge to main moves the rolling `edge` prerelease to the merge
   # commit and refreshes its assets with everything built above.
   publish:
     name: Publish edge release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rust, flutter, flutter-android, flutter-desktop, macos-linux-release]
+    needs: [rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -638,12 +642,11 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' ! -path '*/client-screenshots/*' ! -path '*/client-timing-evidence/*' ! -path '*/linux-audio-evidence/*' ! -path '*/client-reconnect-evidence/*' | sort)
-          # Six synchronized assets: Rust Linux/Windows, Flutter Android and
-          # Linux/Windows/macOS. No native macOS CLI or full iOS app archive.
-          # Cross-build evidence/static iOS objects are not app release assets.
-          test "${#assets[@]}" -eq 6
-          test "$(find dist -type f -name '*ios*' | wc -l)" -eq 0
+          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' ! -path '*/ios-linux-release-evidence/*' ! -path '*/client-screenshots/*' ! -path '*/client-timing-evidence/*' ! -path '*/linux-audio-evidence/*' ! -path '*/client-reconnect-evidence/*' | sort)
+          # Seven synchronized assets, including the complete unsigned iOS IPA.
+          # Build-only SDKs, static archives and audit evidence are never releases.
+          test "${#assets[@]}" -eq 7
+          test "$(find dist -type f -name foss-rdp-flutter-ios-unsigned.ipa | wc -l)" -eq 1
           test "$(find dist -type f -name 'foss-rdp-*-macos-arm64.tar.gz' | wc -l)" -eq 0
           test "$(find dist -type f -name foss-rdp-flutter-macos-arm64.zip | wc -l)" -eq 1
           git tag -f edge "$GITHUB_SHA"
@@ -651,9 +654,11 @@ jobs:
           short_sha="${GITHUB_SHA:0:7}"
           notes="Automated build of \`${short_sha}\` merged to main (run ${GITHUB_RUN_ID})."
           notes+=$'\n\n'
-          notes+="Assets: \`foss-rdp-<version>-<platform>\` archives contain the server and CLI client binaries; the \`foss-rdp-flutter-*\` assets are the Flutter clients (Android APK and desktop bundles for Linux/Windows/macOS). All builds execute on Linux/Windows hosts; native macOS CLI archives and complete iOS app packages are not produced."
+          notes+="Assets: \`foss-rdp-<version>-<platform>\` archives contain the server and CLI client binaries; the \`foss-rdp-flutter-*\` assets are the Flutter clients (Android APK, desktop bundles for Linux/Windows/macOS, and an unsigned iOS device IPA). All builds execute on Linux/Windows hosts; native macOS CLI archives are not produced."
           notes+=$'\n\n'
           notes+="macOS Flutter: built on Linux with genuine ARM64 release AOT and ad-hoc signing; static bundle/ZIP audits only. ARM64 execution, rendering, complete input and Gatekeeper/notarization are unvalidated. See BUILD-VALIDATION.md in the app and docs/apple-builds.md."
+          notes+=$'\n\n'
+          notes+="iOS: complete ARM64 iOS 17+ app linked on Linux with production release AOT and Rust FFI. Unsigned/unprovisioned; re-sign the app/frameworks with your own valid identity and provisioning before installation. Static bundle/IPA audits only, not device launch/render/input/streaming or App Store certification. SDK is build-only, not shipped; see docs/apple-builds.md."
           if gh release view edge >/dev/null 2>&1; then
             gh release upload edge "${assets[@]}" --clobber
             gh release edit edge --prerelease --title "edge" --notes "$notes"
