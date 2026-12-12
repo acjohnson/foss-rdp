@@ -32,7 +32,11 @@ EOF
   done
   cat > "$output/$architecture-link" <<EOF
 #!/bin/sh
-exec "$output/$architecture-cc" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld "\$@"
+log="$output/$architecture-link-\$\$.log"
+"$output/$architecture-cc" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld "\$@" > "\$log" 2>&1
+result=\$?
+cat "\$log"
+exit "\$result"
 EOF
   chmod +x "$output/$architecture-link"
   key="${target//-/_}"
