@@ -14,6 +14,11 @@ type Ptr = *mut c_void;
 const ADJUST_LATENCY: c_int = 0x2000;
 const STREAM_TIMING: c_int = 0x0002 | 0x0008; // INTERPOLATE_TIMING | AUTO_TIMING_UPDATE
 
+fn capture_time(now: u64, latency: Option<i64>, peek_offset: usize) -> Option<u64> {
+    let offset = peek_offset as i128 * 1_000_000 / 192_000;
+    u64::try_from(now as i128 - latency? as i128 + offset).ok()
+}
+
 fn signed_latency(value: u64, negative: bool) -> i64 {
     let value = if negative {
         -(value as i128)
@@ -239,10 +244,7 @@ impl Stream {
     /// queue but not this owner-local offset. Invalid/early timing stays absent.
     pub fn capture_sample_time(&mut self) -> Option<u64> {
         let (_, latency) = self.timing();
-        let now = crate::capture::now_us() as i128;
-        let offset = self.peek_offset as i128 * 1_000_000 / 192_000;
-        let sample = now - latency? as i128 + offset;
-        u64::try_from(sample).ok()
+        capture_time(crate::capture::now_us(), latency, self.peek_offset)
     }
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if !self.ready {
@@ -326,6 +328,15 @@ impl Drop for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capture_timestamp_accounts_for_latency_and_consumed_peek_offset() {
+        assert_eq!(capture_time(1_000_000, Some(40_000), 0), Some(960_000));
+        assert_eq!(capture_time(1_000_000, Some(40_000), 1920), Some(970_000));
+        assert_eq!(capture_time(100, Some(1000), 0), None);
+        assert_eq!(capture_time(100, None, 0), None);
+        assert_eq!(capture_time(u64::MAX, Some(-1), 0), None);
+        assert_eq!(capture_time(1000, Some(-100), 0), Some(1100));
+    }
     #[test]
     fn native_latency_sign_and_extremes_are_preserved() {
         assert_eq!(signed_latency(123, false), 123);

@@ -42,9 +42,15 @@ impl PulseCapture {
     pub fn read_packet(&mut self) -> io::Result<Option<CapturedAudio>> {
         self.device.poll()?;
         let was_empty = self.partial.is_empty();
-        let sample_time = if was_empty { self.device.capture_sample_time() } else { None };
+        let sample_time = if was_empty {
+            self.device.capture_sample_time()
+        } else {
+            None
+        };
         self.device.read(&mut self.partial)?;
-        if was_empty && !self.partial.is_empty() { self.sample_time_us = sample_time; }
+        if was_empty && !self.partial.is_empty() {
+            self.sample_time_us = sample_time;
+        }
         if self.partial.len() == AUDIO_PACKET_BYTES {
             Ok(Some(CapturedAudio {
                 data: std::mem::replace(&mut self.partial, Vec::with_capacity(AUDIO_PACKET_BYTES)),
@@ -134,7 +140,9 @@ impl PulsePlayback {
             submitted_frames: self.submitted_bytes / 4,
             estimated_server_sample_time_us: if backend_latency_us.is_some_and(|v| v > 0) {
                 self.timeline.at(stream_time_us)
-            } else { None },
+            } else {
+                None
+            },
         }
     }
     pub fn pump(&mut self) -> io::Result<()> {
@@ -157,8 +165,13 @@ impl PulsePlayback {
                 Ok(0) => return Err(io::Error::other("native audio playback closed")),
                 Ok(n) => {
                     self.submitted_bytes = self.submitted_bytes.saturating_add(n as u64);
-                    let server_start = packet.sample_time_us.and_then(|pts| pts.checked_add(packet.offset as u64 * 1_000_000 / 192_000));
-                    let (time, latency) = self.device.as_mut().map_or((None, None), native::Stream::timing);
+                    let server_start = packet.sample_time_us.and_then(|pts| {
+                        pts.checked_add(packet.offset as u64 * 1_000_000 / 192_000)
+                    });
+                    let (time, latency) = self
+                        .device
+                        .as_mut()
+                        .map_or((None, None), native::Stream::timing);
                     self.timeline.submitted(server_start, n / 4, time, latency);
                     packet.offset += n;
                     if packet.offset == packet.data.len() {

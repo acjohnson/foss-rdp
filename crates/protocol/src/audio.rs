@@ -53,10 +53,14 @@ mod tests {
     use super::*;
     #[test]
     fn legacy_packet_without_sample_time_still_decodes_and_omits_metadata() {
-        let value = serde_json::json!({"sequence":0,"pts_us":42,"data":vec![0; AUDIO_PACKET_BYTES]});
+        let value =
+            serde_json::json!({"sequence":0,"pts_us":42,"data":vec![0; AUDIO_PACKET_BYTES]});
         let packet: AudioPacket = serde_json::from_value(value).unwrap();
         assert_eq!(packet.sample_time_us, None);
-        assert!(serde_json::to_value(packet).unwrap().get("sample_time_us").is_none());
+        assert!(serde_json::to_value(packet)
+            .unwrap()
+            .get("sample_time_us")
+            .is_none());
     }
     #[test]
     fn pcm_length_is_bounded_during_deserialization() {

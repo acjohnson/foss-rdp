@@ -131,7 +131,9 @@ impl Playback {
         self.sequence = Some(packet.sequence);
         #[cfg(target_os = "linux")]
         if let Some(device) = &mut self.device {
-            device.enqueue_timed(packet.data, packet.sample_time_us).map_err(|e| e.to_string())?;
+            device
+                .enqueue_timed(packet.data, packet.sample_time_us)
+                .map_err(|e| e.to_string())?;
             self.status
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
