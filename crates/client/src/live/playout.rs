@@ -41,42 +41,84 @@ struct Clock {
 }
 impl Clock {
     fn observe(&mut self, source: Option<u64>, now: u64) -> Option<u64> {
-        let Some(source) = source else { *self = Self::default(); return None; };
+        let Some(source) = source else {
+            *self = Self::default();
+            return None;
+        };
         let Some((previous, previous_at)) = self.last else {
-            self.last = Some((source, now)); self.high_water = source; self.progressed_at = now;
+            self.last = Some((source, now));
+            self.high_water = source;
+            self.progressed_at = now;
             return None;
         };
         let delta = source as i128 - previous as i128;
         let elapsed = now.checked_sub(previous_at);
-        if elapsed.is_none() || delta < -(STALLED_CLOCK_US as i128)
-            || delta > elapsed.unwrap_or(0) as i128 + MAX_SKEW_US {
+        if elapsed.is_none()
+            || delta < -(STALLED_CLOCK_US as i128)
+            || delta > elapsed.unwrap_or(0) as i128 + MAX_SKEW_US
+        {
             *self = Self::default();
-            self.last = Some((source, now)); self.high_water = source; self.progressed_at = now;
+            self.last = Some((source, now));
+            self.high_water = source;
+            self.progressed_at = now;
             return None;
         }
         self.last = Some((source, now));
         if source > self.high_water {
-            self.high_water = source; self.progressed_at = now; self.established = true;
+            self.high_water = source;
+            self.progressed_at = now;
+            self.established = true;
         }
-        (self.established && now.saturating_sub(self.progressed_at) <= STALLED_CLOCK_US).then_some(source)
+        (self.established && now.saturating_sub(self.progressed_at) <= STALLED_CLOCK_US)
+            .then_some(source)
     }
 }
-struct Pending<T> { value: T, pts: u64, since: u64, held: bool }
-pub(super) struct Scheduler<T> { slot: Option<Pending<T>>, clock: Clock, stats: Stats }
+struct Pending<T> {
+    value: T,
+    pts: u64,
+    since: u64,
+    held: bool,
+}
+pub(super) struct Scheduler<T> {
+    slot: Option<Pending<T>>,
+    clock: Clock,
+    stats: Stats,
+}
 impl<T> Default for Scheduler<T> {
-    fn default() -> Self { Self { slot: None, clock: Clock::default(), stats: Stats::default() } }
+    fn default() -> Self {
+        Self {
+            slot: None,
+            clock: Clock::default(),
+            stats: Stats::default(),
+        }
+    }
 }
 impl<T> Scheduler<T> {
-    pub fn pending(&self) -> bool { self.slot.is_some() }
-    pub fn reset_clock(&mut self) { self.clock = Clock::default(); }
-    pub fn stats(&self) -> Stats { self.stats }
-    pub fn offer(&mut self, value: T, pts: u64, now: u64) {
+    pub fn pending(&self) -> bool {
+        self.slot.is_some()
+    }
+    pub fn reset_clock(&mut self) {
+        self.clock = Clock::default();
+    }
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+    pub fn offer(&mut self, value: T, pts: u64, now: u64) -> bool {
         // Replacing a held frame must NOT extend the batch's maximum hold.
         let since = self.slot.as_ref().map_or(now, |old| old.since);
-        if self.slot.is_some() { self.stats.superseded = self.stats.superseded.saturating_add(1); }
-        self.slot = Some(Pending { value, pts, since, held: false });
+        let replaced = self.slot.is_some();
+        if replaced {
+            self.stats.superseded = self.stats.superseded.saturating_add(1);
+        }
+        self.slot = Some(Pending {
+            value,
+            pts,
+            since,
+            held: false,
+        });
         self.stats.offered = self.stats.offered.saturating_add(1);
         self.stats.pending = true;
+        replaced
     }
     pub fn poll(&mut self, source: Option<u64>, now: u64) -> Option<T> {
         let source = self.clock.observe(source, now);
@@ -85,18 +127,28 @@ impl<T> Scheduler<T> {
         let age = now.checked_sub(pending.since).unwrap_or(u64::MAX);
         if let Some(skew) = skew {
             if skew.abs() <= MAX_SKEW_US && age < MAX_HOLD_US && skew > TOLERANCE_US {
-                if !pending.held { self.stats.held = self.stats.held.saturating_add(1); pending.held = true; }
+                if !pending.held {
+                    self.stats.held = self.stats.held.saturating_add(1);
+                    pending.held = true;
+                }
                 return None;
             }
         }
         match skew {
             None => self.stats.fallback = self.stats.fallback.saturating_add(1),
-            Some(skew) if skew.abs() > MAX_SKEW_US => self.stats.fallback = self.stats.fallback.saturating_add(1),
-            Some(skew) if skew > TOLERANCE_US => self.stats.deadline = self.stats.deadline.saturating_add(1),
-            Some(skew) if skew < -TOLERANCE_US => self.stats.late = self.stats.late.saturating_add(1),
+            Some(skew) if skew.abs() > MAX_SKEW_US => {
+                self.stats.fallback = self.stats.fallback.saturating_add(1)
+            }
+            Some(skew) if skew > TOLERANCE_US => {
+                self.stats.deadline = self.stats.deadline.saturating_add(1)
+            }
+            Some(skew) if skew < -TOLERANCE_US => {
+                self.stats.late = self.stats.late.saturating_add(1)
+            }
             _ => self.stats.aligned = self.stats.aligned.saturating_add(1),
         }
-        self.stats.last_release_skew_us = skew.map(|v| v.clamp(i64::MIN as i128, i64::MAX as i128) as i64);
+        self.stats.last_release_skew_us =
+            skew.map(|v| v.clamp(i64::MIN as i128, i64::MAX as i128) as i64);
         if pending.held {
             self.stats.held_releases = self.stats.held_releases.saturating_add(1);
             self.stats.max_hold_us = self.stats.max_hold_us.max(age);
@@ -114,7 +166,8 @@ mod tests {
     }
     #[test]
     fn early_video_waits_for_audio_while_late_video_catches_up_immediately() {
-        let mut scheduler = Scheduler::default(); ready(&mut scheduler);
+        let mut scheduler = Scheduler::default();
+        ready(&mut scheduler);
         scheduler.offer(1, 1_080_000, 5_000);
         assert_eq!(scheduler.poll(Some(1_005_000), 5_000), None);
         assert_eq!(scheduler.poll(Some(1_040_000), 40_000), None);
@@ -127,10 +180,14 @@ mod tests {
     }
     #[test]
     fn replacement_is_single_slot_and_cannot_extend_hold_deadline() {
-        let mut scheduler = Scheduler::default(); ready(&mut scheduler);
+        let mut scheduler = Scheduler::default();
+        ready(&mut scheduler);
         for n in 0..20 {
             scheduler.offer(n, 1_200_000 + n * 5_000, 5_000 + n * 5_000);
-            assert_eq!(scheduler.poll(Some(1_005_000 + n * 5_000), 5_000 + n * 5_000), None);
+            assert_eq!(
+                scheduler.poll(Some(1_005_000 + n * 5_000), 5_000 + n * 5_000),
+                None
+            );
         }
         assert_eq!(scheduler.poll(Some(1_105_000), 105_000), Some(19));
         assert_eq!(scheduler.stats().superseded, 19);
@@ -139,7 +196,8 @@ mod tests {
     }
     #[test]
     fn missing_frozen_discontinuous_and_extreme_clocks_never_freeze_video() {
-        let mut scheduler = Scheduler::default(); ready(&mut scheduler);
+        let mut scheduler = Scheduler::default();
+        ready(&mut scheduler);
         scheduler.offer(1, 1_200_000, 5_000);
         assert_eq!(scheduler.poll(Some(1_005_000), 5_000), None);
         assert_eq!(scheduler.poll(Some(1_005_000), 60_000), Some(1));
@@ -153,7 +211,8 @@ mod tests {
     }
     #[test]
     fn restart_and_small_clock_jitter_have_bounded_safe_fallbacks() {
-        let mut scheduler = Scheduler::default(); ready(&mut scheduler);
+        let mut scheduler = Scheduler::default();
+        ready(&mut scheduler);
         scheduler.offer(1, 1_080_000, 5_000);
         assert_eq!(scheduler.poll(Some(1_004_000), 6_000), None);
         scheduler.reset_clock();

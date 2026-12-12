@@ -145,11 +145,25 @@ impl Playback {
     /// Fresh native estimate for scheduling. Never use the last JSON snapshot
     /// as a clock, and never schedule against a muted/inactive audio stream.
     pub fn source_time(&mut self) -> Option<u64> {
-        if !self.status.lock().unwrap_or_else(|e| e.into_inner()).requested { return None; }
+        if !self
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .requested
+        {
+            return None;
+        }
         #[cfg(target_os = "linux")]
-        { self.device.as_mut()?.timing().estimated_server_sample_time_us }
+        {
+            self.device
+                .as_mut()?
+                .timing()
+                .estimated_server_sample_time_us
+        }
         #[cfg(not(target_os = "linux"))]
-        { None }
+        {
+            None
+        }
     }
     pub fn tick(&mut self) -> Result<(), String> {
         if !self

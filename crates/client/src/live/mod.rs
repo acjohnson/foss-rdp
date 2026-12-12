@@ -4,8 +4,8 @@ pub mod audio;
 mod input_gate;
 pub mod mailbox;
 mod media_timing;
-mod playout;
 pub mod metrics;
+mod playout;
 
 use crate::{Client, ClientError, StreamInfo};
 use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
@@ -395,7 +395,11 @@ async fn run_connected(
     let mut playback = audio::Playback::new(shared.audio.clone());
     let mut scheduler = playout::Scheduler::default();
     let playout_origin = Instant::now();
-    shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).video_playout = Default::default();
+    shared
+        .metrics
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .video_playout = Default::default();
     let (mut reader, mut writer) = client.split();
     let mut decoder = OpenH264Decoder::new().map_err(|e| End::Stop(e.to_string()))?;
     let mut audio_tick = tokio::time::interval(Duration::from_millis(5));
@@ -467,7 +471,9 @@ async fn run_connected(
                         frame.sanity_check().map_err(|e| End::Stop(e.to_string()))?;
                         shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).media_timing.video(pts_us);
                         last_frame = Instant::now();
-                        scheduler.offer(frame, pts_us, playout_origin.elapsed().as_micros().min(u64::MAX as u128) as u64);
+                        if scheduler.offer(frame, pts_us, playout_origin.elapsed().as_micros().min(u64::MAX as u128) as u64) {
+                            shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).superseded += 1;
+                        }
                     }
                     Ok(Some(ServerMessage::Bye | ServerMessage::StreamStopped)) => return Ok(()),
                     Ok(Some(ServerMessage::Error {message})) => return Err(End::Stop(message)),
@@ -506,10 +512,18 @@ async fn run_connected(
         let source = playback.source_time();
         let now = playout_origin.elapsed().as_micros().min(u64::MAX as u128) as u64;
         let released = scheduler.poll(source, now);
-        shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).video_playout = scheduler.stats();
+        shared
+            .metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .video_playout = scheduler.stats();
         if let Some(frame) = released {
             if shared.frames.publish(Ok(frame)) {
-                shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).superseded += 1;
+                shared
+                    .metrics
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .superseded += 1;
             }
         }
     }
