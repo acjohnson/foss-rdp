@@ -1,4 +1,5 @@
 import importlib.util
+import os
 from pathlib import Path
 import struct
 import tempfile
@@ -10,6 +11,7 @@ native = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(native)
 
 
+@unittest.skipUnless(os.name == "posix", "Linux-hosted archive audits require POSIX executable modes and symlinks")
 class NativeArchiveTests(unittest.TestCase):
     def test_metal_device_has_one_definition_not_two_common_symbols(self):
         root = Path(__file__).parents[1] / 'vendor/minifb/src/native/macosx'
