@@ -2,6 +2,7 @@
  * client handles portal consent and PipeWire buffers; no frames are synthesized.
  * Keep host pthread callbacks inside the host library, not in Darwin TLS. */
 #include <pthread.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
@@ -16,6 +17,7 @@ struct grab {
 };
 static void frame(const struct darling_screen_capture_frame *source, void *context) {
     struct grab *grab = context;
+    fprintf(stderr, "host capture: frame callback\n");
     pthread_mutex_lock(&grab->lock);
     if (!grab->done) {
         grab->converted = darling_screen_capture_convert_bgra_rect(source, grab->pixels,
@@ -31,12 +33,15 @@ int foss_capture_copy_bgra(int32_t x, int32_t y, uint32_t width, uint32_t height
         (uint64_t)width * height * 4 > 512 * 1024 * 1024) return -1;
     /* Preflight never prompts: this call cannot obtain consent on its own. */
     if (!darling_screen_capture_permitted()) return -2;
+    fprintf(stderr, "host capture: initialize\n");
     struct grab grab = { .pixels = pixels, .width = width, .height = height };
     pthread_mutex_init(&grab.lock, NULL);
     pthread_cond_init(&grab.ready, NULL);
     struct darling_screen_capture_stream *stream = NULL;
     const struct darling_screen_capture_callbacks callbacks = { .frame = frame };
+    fprintf(stderr, "host capture: open\n");
     int result = darling_screen_capture_open(x, y, width, height, 0, 0, &callbacks, &grab, &stream);
+    fprintf(stderr, "host capture: open result=%d stream=%p\n", result, (void *)stream);
     if (!result && stream) {
         if (!darling_screen_capture_start(stream, 1) && !darling_screen_capture_wait(stream, 5000)) {
             struct timespec deadline;
@@ -46,6 +51,7 @@ int foss_capture_copy_bgra(int32_t x, int32_t y, uint32_t width, uint32_t height
             while (!grab.done && !pthread_cond_timedwait(&grab.ready, &grab.lock, &deadline)) { }
             pthread_mutex_unlock(&grab.lock);
         }
+        fprintf(stderr, "host capture: close done=%d converted=%d\n", grab.done, grab.converted);
         darling_screen_capture_start(stream, 0);
         darling_screen_capture_close(stream);
     }
