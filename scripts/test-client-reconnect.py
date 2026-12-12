@@ -230,7 +230,7 @@ def run():
                     # between restart/retained cases. Never leave Escape held
                     # for the next actual viewer process.
                     tool('keyup', 'Escape')
-                print('::notice::Rust viewer reconnect accepted ' + json.dumps({'generation': 2, 'rendered_rgb': rgb, 'exit_during_retry': 'pass'}))
+                print('::notice::Rust viewer reconnect accepted ' + json.dumps({'generation': 2, 'rendered_rgb': rgb, 'exit_during_retry': 'not_applicable' if retain else 'pass'}))
             else:
                 cli.wait(timeout=25)
                 assert cli.returncode == 0, (out / 'flutter-viewer.log').read_text()[-2500:]

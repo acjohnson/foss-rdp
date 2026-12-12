@@ -15,6 +15,9 @@ The macOS server capture/input backends are NOT IMPLEMENTED: a packaged server e
 is not a working macOS remote-desktop host. Native audio remains Linux-only.
 Supplementary x86_64 macOS binaries/tests execute under Linux-hosted Darling as recorded
 in CI, not as evidence that ARM64 code or Apple's actual runtime executed.
+Publication requires real Darwin CLI/shared-session suites, network pings/H264 decode,
+independent AppKit/Metal presentation controls, actual viewer pixels after server
+restart, native Escape exit and retained capture/input reconnect acceptance.
 The disposable runtime uses the documented real Metal diagnostic-key/MPS compute
 extensions from scripts/apple; these x86_64 compatibility additions are not shipped.
 See docs/apple-builds.md for current automated coverage and remaining execution gaps.

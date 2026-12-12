@@ -23,18 +23,22 @@ for relative in json.loads((out/'darwin-test-executables.json').read_text()):
         raise RuntimeError('unexpected test executable path')
     executables.append(path)
 assert len(set(executables)) >= 2, 'require actual CLI and shared session library suites'
+suites=[]
 for index,exe in enumerate(sorted(set(executables))):
     result=subprocess.run(['darling','shell','/Volumes/SystemRoot'+str(exe),'--test-threads=1'],capture_output=True,text=True,timeout=150)
     text=result.stdout+result.stderr
     (out/f'darwin-suite-{index}.log').write_text(text)
     print(text,flush=True)
-    assert result.returncode==0 and re.search(r'test result: ok\. [1-9][0-9]* passed;',text)
+    counts=re.search(r'test result: ok\. ([1-9][0-9]*) passed; (0) failed; ([0-9]+) ignored;',text)
+    assert result.returncode==0 and counts, 'actual Darwin test suite did not pass'
+    suites.append({'executable':str(exe.relative_to(root)), 'passed':int(counts[1]), 'failed':int(counts[2]), 'ignored':int(counts[3])})
+(out/'darwin-suite-summary.json').write_text(json.dumps({'execution_target':'x86_64-apple-darwin','host':'linux-x86_64','apple_hardware':False,'suites':suites},indent=2)+'\n')
 for name in ('foss-rdp-client','foss-rdp-server'):
     exe='/Volumes/SystemRoot'+str(root/'target/x86_64-apple-darwin/release'/name)
     for option in ('--help','--version'):
         result=subprocess.run(['darling','shell',exe,option],capture_output=True,text=True,timeout=30)
         assert result.returncode==0 and name in result.stdout,(name,option,result.stdout,result.stderr)
-print('::notice::Actual x86_64 Darwin CLI/shared-session suites and both native entrypoints passed under Darling; not ARM64 execution.',flush=True)
+print('::notice::Actual x86_64 Darwin CLI/shared-session suites and both native entrypoints passed under Darling; not ARM64 execution. '+json.dumps(suites),flush=True)
 PY
 python3 -u scripts/apple/test-darwin-cli.py "$output"
 python3 -u scripts/apple/probe-appkit-presentation.py "$output"

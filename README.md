@@ -90,7 +90,7 @@ The same Linux app in a narrower window—not a mobile-device screenshot.
 | Server    | Linux     | X11, Xlibre              | **working (M1)**  |
 | Server    | Linux     | Wayland (portals + PipeWire) | **implemented (M2)** |
 | Client    | Windows, Linux | —             | CLI and Flutter implemented; CI builds |
-| Client    | macOS | — | Flutter release cross-built on Linux (static validation only); native CLI CI/archives suspended |
+| Client    | macOS | — | Flutter/CLI ARM64 builds on Linux; Darwin x86_64 CLI/window/reconnect/input acceptance under Darling, not ARM64 runtime |
 | Client    | Android | — | Flutter implemented; CI builds |
 | Client    | iOS | — | Unsigned ARM64 app cross-built on Linux; static app/IPA audits, device runtime untested |
 
@@ -303,6 +303,7 @@ with artifacts built by CI:
 | Asset | Contents |
 | ----- | -------- |
 | `foss-rdp-<version>-linux-x86_64.tar.gz` / `-windows-x86_64.zip` | server + CLI client binaries, `README.md`, `LICENSE` (native Linux/Windows release builds) |
+| `foss-rdp-<version>-macos-arm64.tar.gz` | Native server + CLI executables and validation record; **macOS server capture/input not implemented** |
 | `foss-rdp-flutter-android.apk` | Android client (arm64-v8a + x86_64) |
 | `foss-rdp-flutter-ios-unsigned.ipa` | Complete ARM64 iOS 17+ app, built on Linux; requires your own signing/provisioning before installation |
 | `foss-rdp-flutter-linux-x86_64.tar.gz` / `-windows-x86_64.zip` / `-macos-arm64.zip` | Flutter desktop bundles |
@@ -314,8 +315,9 @@ desktop bundles build on PRs; macOS Flutter is cross-built on Linux with genuine
 ARM64 AOT and static audits, not native runtime certification. Desktop shells
 are generated with `flutter create` in CI (never committed).
 
-The pipeline publishes **seven synchronized assets**, including the complete
-unsigned iOS device IPA. The iOS build links a UIKit/Flutter runner, actual Rust
+The pipeline is configured for **eight synchronized built assets** (ten displayed
+with GitHub's two automatic source archives), including the restored native macOS
+ARM64 server/CLI tarball and complete unsigned iOS device IPA. The iOS build links a UIKit/Flutter runner, actual Rust
 FFI and production Dart release AOT; static bundle/export/dependency audits and an
 IPA extraction/re-audit gate publication. This is not a static library or debug
 bundle. The first successful `main` run after this change must finish before the
@@ -326,8 +328,10 @@ Re-sign its nested frameworks and app with your own valid identity, matching
 provisioning profile and entitlements using trusted iOS signing/installation
 tooling. No signing credentials are supplied or collected by CI. Device
 launch/render/input/streaming remain untested. The SDK is a pinned, Apple-licensed,
-build-only mirror dependency, not part of the download. Native macOS server/CLI
-archives remain suspended. See [Apple build boundaries and iOS signing](docs/apple-builds.md).
+build-only mirror dependency, not part of the download. The native macOS archive
+requires actual Darwin CLI/window/reconnect/input acceptance on Linux as well as
+ARM64 package audits; its first successful main publication restores it to edge.
+This does not implement macOS server capture/input or establish ARM64 runtime parity. See [Apple build boundaries and iOS signing](docs/apple-builds.md).
 
 ## Repository layout
 
@@ -392,9 +396,11 @@ are artwork, not UI screenshots.
 The macOS Flutter archive is now **compiled and packaged on Linux**: real ARM64
 release AOT, native launcher, Rust FFI, ad-hoc signing, and static bundle/ZIP audits.
 This is build evidence, **not** ARM64 runtime, rendering, complete input, or
-Gatekeeper/notarization validation. No Mac runners remain; iOS packaging also runs on Linux, while native
-macOS CLI/tests remain unprovided. Darling shader compatibility is deferred, not hidden behind a
-successful compile. See the [validation record](docs/apple-builds.md).
+Gatekeeper/notarization validation. No Mac runners remain; iOS packaging also runs
+on Linux. Native ARM64 server/CLI cross-builds now include actual x86_64 Darwin
+CLI/shared-session suites, visible window rendering, restart/reconnect and retained
+input acceptance under Darling on Linux. Flutter's separate Darling shader
+compatibility remains deferred, not hidden behind a successful compile. See the [validation record](docs/apple-builds.md).
 
 ### Client load measurements and Linux audio
 
