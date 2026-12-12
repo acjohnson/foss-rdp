@@ -11,6 +11,13 @@ spec.loader.exec_module(native)
 
 
 class NativeArchiveTests(unittest.TestCase):
+    def test_metal_device_has_one_definition_not_two_common_symbols(self):
+        root = Path(__file__).parents[1] / 'vendor/minifb/src/native/macosx'
+        import re
+        definition = r'^id<MTLDevice> g_metal_device;'
+        self.assertEqual(sum(len(re.findall(definition, path.read_text(), re.M)) for path in root.glob('*.m')), 1)
+        self.assertIn('extern id<MTLDevice> g_metal_device;', (root/'OSXWindowFrameView.h').read_text())
+
     def fixture(self, directory, minimum=13 << 16):
         data = struct.pack('<8I', 0xfeedfacf, 0x100000c, 0, 2, 1, 24, 0, 0)
         data += struct.pack('<6I', 0x32, 24, 1, minimum, minimum, 0)
