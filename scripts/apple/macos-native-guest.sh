@@ -17,6 +17,10 @@ import json, pathlib, re, subprocess, sys
 out=pathlib.Path(sys.argv[1])
 root=pathlib.Path.cwd()
 executables=[]
+# No grant/prompt is issued by this isolated guest. Require the actual native
+# CoreGraphics permission test to exercise its denied path.
+import os
+os.environ['FOSS_RDP_TEST_CAPTURE_DENIED']='1'
 for relative in json.loads((out/'darwin-test-executables.json').read_text()):
     path=(root/relative).resolve()
     if root/'target/x86_64-apple-darwin' not in path.parents:
@@ -25,12 +29,18 @@ for relative in json.loads((out/'darwin-test-executables.json').read_text()):
 assert len(set(executables)) >= 2, 'require actual CLI and shared session library suites'
 suites=[]
 for index,exe in enumerate(sorted(set(executables))):
-    result=subprocess.run(['darling','shell','/Volumes/SystemRoot'+str(exe),'--test-threads=1'],capture_output=True,text=True,timeout=150)
+    result=subprocess.run(['darling','shell','/Volumes/SystemRoot'+str(exe),'--test-threads=1','--show-output'],capture_output=True,text=True,timeout=150)
     text=result.stdout+result.stderr
     (out/f'darwin-suite-{index}.log').write_text(text)
     print(text,flush=True)
     counts=re.search(r'test result: ok\. ([1-9][0-9]*) passed; (0) failed; ([0-9]+) ignored;',text)
     assert result.returncode==0 and counts, 'actual Darwin test suite did not pass'
+    if exe.name.startswith('foss_rdp_core-'):
+        assert 'CG_CAPTURE_NATIVE_DENIAL_CHECKED' in text, 'native permission-denial branch was not exercised'
+        for name in ('unapproved_capture_fails_closed_before_display_enumeration',
+                     'native_rgba_source_converts_to_bgra_without_swapping_rows',
+                     'native_bitmap_conversion_preserves_rows_colors_and_odd_stride'):
+            assert re.search(r'test .*' + name + r' \.\.\. ok', text), 'missing native capture test: ' + name
     suites.append({'executable':str(exe.relative_to(root)), 'passed':int(counts[1]), 'failed':int(counts[2]), 'ignored':int(counts[3])})
 (out/'darwin-suite-summary.json').write_text(json.dumps({'execution_target':'x86_64-apple-darwin','host':'linux-x86_64','apple_hardware':False,'suites':suites},indent=2)+'\n')
 for name in ('foss-rdp-client','foss-rdp-server'):

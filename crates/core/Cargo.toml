@@ -7,6 +7,10 @@ license.workspace = true
 authors.workspace = true
 description = "Platform abstractions for foss-rdp: capture, input, codec, render"
 
+[features]
+# Client-only FFI builds must not require server-side display frameworks.
+macos-server = []
+
 [dependencies]
 foss-rdp-protocol = { workspace = true }
 thiserror = { workspace = true }

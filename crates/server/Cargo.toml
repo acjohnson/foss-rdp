@@ -8,7 +8,7 @@ authors.workspace = true
 description = "foss-rdp server daemon"
 
 [dependencies]
-foss-rdp-core = { workspace = true }
+foss-rdp-core = { workspace = true, features = ["macos-server"] }
 foss-rdp-protocol = { workspace = true }
 foss-rdp-transport = { workspace = true }
 tokio = { workspace = true }

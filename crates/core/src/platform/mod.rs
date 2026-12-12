@@ -11,6 +11,8 @@
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(any(all(target_os = "macos", feature = "macos-server"), test))]
+mod macos_frame;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]

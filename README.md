@@ -164,7 +164,8 @@ trusted network, or bind to loopback and use a secure tunnel.
 | `--no-input` | View-only server: ignore all remote input |
 | `--log` | tracing filter, e.g. `info` or `foss_rdp_server=debug` |
 
-macOS server backends are not implemented. Wayland's portal chooses the
+macOS has initial permission-gated CoreGraphics capture; its native server input
+is not yet implemented. Wayland's portal chooses the
 screen and ignores the display index; it may ask for local consent. X11 uses
 the index as a screen number, while Windows uses a DXGI output index. Capture
 and input backends can be selected independently. Some portal configurations
@@ -303,7 +304,7 @@ with artifacts built by CI:
 | Asset | Contents |
 | ----- | -------- |
 | `foss-rdp-<version>-linux-x86_64.tar.gz` / `-windows-x86_64.zip` | server + CLI client binaries, `README.md`, `LICENSE` (native Linux/Windows release builds) |
-| `foss-rdp-<version>-macos-arm64.tar.gz` | Native server + CLI executables and validation record; **macOS server capture/input not implemented** |
+| `foss-rdp-<version>-macos-arm64.tar.gz` | Native server + CLI executables and validation record; **initial CoreGraphics capture; native input still unimplemented** |
 | `foss-rdp-flutter-android.apk` | Android client (arm64-v8a + x86_64) |
 | `foss-rdp-flutter-ios-unsigned.ipa` | Complete ARM64 iOS 17+ app, built on Linux; requires your own signing/provisioning before installation |
 | `foss-rdp-flutter-linux-x86_64.tar.gz` / `-windows-x86_64.zip` / `-macos-arm64.zip` | Flutter desktop bundles |
@@ -331,7 +332,9 @@ launch/render/input/streaming remain untested. The SDK is a pinned, Apple-licens
 build-only mirror dependency, not part of the download. The native macOS archive
 requires actual Darwin CLI/window/reconnect/input acceptance on Linux as well as
 ARM64 package audits; its first successful main publication restores it to edge.
-This does not implement macOS server capture/input or establish ARM64 runtime parity. See [Apple build boundaries and iOS signing](docs/apple-builds.md).
+CoreGraphics server capture is an initial implementation; native server input is
+still missing and granted-permission desktop capture/ARM64 runtime parity is not
+yet qualified. See [Apple build boundaries and iOS signing](docs/apple-builds.md).
 
 ## Repository layout
 
