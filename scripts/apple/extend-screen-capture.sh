@@ -24,6 +24,15 @@ for name in ('camera_portal','portal_common','screencast_portal','screen_capture
 save('src/libpipewire/portal_common.h',root/'include/portal_common.h')
 save('src/libdarlingdbus/darling_dbus.c',root/'darling_dbus.c')
 save('src/startup/mldr/elfcalls/elfcalls.h',root/'include/elfcalls.h')
+# The real xdpw SHM producer omits readable flags: current PipeWire then maps
+# its MemFd with PROT_NONE. Validate the FD/range before read-only repair.
+path=root/'pipe_client.c'
+text=path.read_text()
+needle='\t\tout->planes[i] = (uint8_t *) plane->data + offset;'
+assert text.count(needle)==1
+text=text.replace(needle, '\t\tif (stream->config.capture && plane->type == SPA_DATA_MemFd\n\t\t\t&& !(plane->flags & SPA_DATA_FLAG_READABLE)\n\t\t\t&& foss_capture_readable_memfd(plane->data, plane->maxsize, plane->fd, plane->mapoffset))\n\t\t\tcontinue;\n'+needle)
+text='extern int foss_capture_readable_memfd(void *, unsigned int, long, unsigned int);\n'+text
+path.write_text(text)
 (root/'revision.txt').write_text(revision+'\n')
 PY
 cp "$source_dir/revision.txt" "$output/capture-runtime-source.txt"
