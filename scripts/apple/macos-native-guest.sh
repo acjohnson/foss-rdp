@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 output="$(cd "${1:?output directory}" && pwd)"
+# Genuine upstream compositor fallback: Vulkan/Metal render -> OpenGL layer
+# composition, rather than a direct native-window swapchain under Xvfb.
+# This preference only exists inside the disposable compatibility runtime.
+darling shell defaults write org.darlinghq.QuartzCore CAMetalLayerForceOpenGL -bool YES
+darling shell defaults read org.darlinghq.QuartzCore CAMetalLayerForceOpenGL > "$output/compositor-mode.txt"
 timeout --kill-after=10 120 darling shell "/Volumes/SystemRoot$output/mps-resize-probe" > "$output/metal-positive-control.log" 2>&1 || {
   cat "$output/metal-positive-control.log"
   exit 1
