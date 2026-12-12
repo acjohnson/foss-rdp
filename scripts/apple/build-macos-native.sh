@@ -33,7 +33,7 @@ EOF
   cat > "$output/$architecture-link" <<EOF
 #!/bin/sh
 log="$output/$architecture-link-\$\$.log"
-"$output/$architecture-cc" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld "\$@" > "\$log" 2>&1
+"$output/$architecture-cc" -fuse-ld=/usr/lib/llvm-18/bin/ld64.lld -Wl,-platform_version,macos,$minimum,11.3 "\$@" > "\$log" 2>&1
 result=\$?
 cat "\$log"
 exit "\$result"
