@@ -14,7 +14,7 @@ test -f "$headers/stdlib.h"
 # Keep the real target triple throughout C/C++ and final Rust linking.
 cat > "$output/darwin-cc" <<EOF
 #!/bin/sh
-exec clang-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -isystem "$headers" "\$@"
+exec clang-18 --target=x86_64-apple-macos10.15 -isysroot "$sysroot" -F "$sysroot/System/Library/Frameworks" -isystem "$headers" "\$@"
 EOF
 cat > "$output/darwin-cxx" <<EOF
 #!/bin/sh
