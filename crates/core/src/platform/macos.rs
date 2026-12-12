@@ -35,7 +35,9 @@ pub fn create_capture(
     _backend: Option<&str>,
     _display: u32,
 ) -> Result<Box<dyn Capture>, CaptureError> {
-    Err(CaptureError::NotImplemented("macOS server feature disabled"))
+    Err(CaptureError::NotImplemented(
+        "macOS server feature disabled",
+    ))
 }
 
 /// Create the macOS input injector backend.
