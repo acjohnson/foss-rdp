@@ -26,6 +26,13 @@ jobs:
         with:
           channel: stable
           cache: true
+          # Its default recursive **/pubspec.lock glob fails in this cross-build
+          # workspace during post-processing. Key the small pub cache explicitly.
+          pub-cache: false
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: ios-pub-${{ runner.os }}-${{ hashFiles('flutter/pubspec.lock') }}
       - name: Prepare actual production iOS release kernel and matching engine
         run: |
           set -o pipefail
