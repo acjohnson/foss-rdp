@@ -262,8 +262,8 @@ void* mfb_open(const char* name, int width, int height, uint32_t flags, int scal
     view.paused = YES;
     // Keep the native Metal view in a single layer-backed content tree rather
     // than depending on mixed layer/non-layer subview composition.
-    window.contentView.wantsLayer = YES;
     [window.contentView addSubview:view];
+    window.contentView.wantsLayer = YES;
 
     window->metal_view = view;
 
@@ -535,9 +535,9 @@ int mfb_update_with_buffer(void* window, void* buffer, uint32_t buf_width, uint3
     MTKView* view = (MTKView*)win->metal_view;
     static bool reported_surface = false;
     if (!reported_surface && win->draw_parameters->buffer && getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
-        NSLog(@"MFB_SURFACE layer=%@ delegate=%@ bounds=%@ drawable=%@ pipeline=%@ buffer=%p window=%@ parent=%@ layerframe=%@",
+        NSLog(@"MFB_SURFACE layer=%@ delegate=%@ bounds=%@ drawable=%@ pipeline=%@ buffer=%p window=%@ parent=%@ layerframe=%@ superlayer=%@ parentlayer=%@",
               view.layer, view.delegate, NSStringFromRect(view.bounds), view.currentDrawable,
-              g_pipeline_state, win->draw_parameters->buffer, view.window, view.superview, NSStringFromRect(view.layer.frame));
+              g_pipeline_state, win->draw_parameters->buffer, view.window, view.superview, NSStringFromRect(view.layer.frame), view.layer.superlayer, view.superview.layer);
         reported_surface = true;
     }
     [view draw];
