@@ -12,6 +12,16 @@ type Ptr = *mut c_void;
 // Apply fragsize/tlength to the device as well as the per-stream queue. Without
 // this flag a source may deliver multi-second bursts into a short record queue.
 const ADJUST_LATENCY: c_int = 0x2000;
+const PLAYBACK_TIMING: c_int = 0x0002 | 0x0008; // INTERPOLATE_TIMING | AUTO_TIMING_UPDATE
+
+fn signed_latency(value: u64, negative: bool) -> i64 {
+    let value = if negative {
+        -(value as i128)
+    } else {
+        value as i128
+    };
+    value.clamp(i64::MIN as i128, i64::MAX as i128) as i64
+}
 #[repr(C)]
 struct SampleSpec {
     format: c_int,
@@ -57,6 +67,8 @@ api! {
     pa_stream_connect_playback: unsafe extern "C" fn(Ptr, *const c_char, *const BufferAttr, c_int, Ptr, Ptr) -> c_int,
     pa_stream_connect_record: unsafe extern "C" fn(Ptr, *const c_char, *const BufferAttr, c_int) -> c_int,
     pa_stream_get_state: unsafe extern "C" fn(Ptr) -> c_int,
+    pa_stream_get_time: unsafe extern "C" fn(Ptr, *mut u64) -> c_int,
+    pa_stream_get_latency: unsafe extern "C" fn(Ptr, *mut u64, *mut c_int) -> c_int,
     pa_stream_writable_size: unsafe extern "C" fn(Ptr) -> usize,
     pa_stream_write: unsafe extern "C" fn(Ptr, *const c_void, usize, Option<unsafe extern "C" fn(Ptr)>, i64, c_int) -> c_int,
     pa_stream_peek: unsafe extern "C" fn(Ptr, *mut *const c_void, *mut usize) -> c_int,
@@ -179,7 +191,7 @@ impl Stream {
                             self.stream,
                             ptr::null(),
                             &attr,
-                            ADJUST_LATENCY,
+                            ADJUST_LATENCY | PLAYBACK_TIMING,
                             ptr::null_mut(),
                             ptr::null_mut(),
                         )
@@ -202,6 +214,25 @@ impl Stream {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "native audio connection timed out; check the user PulseAudio or pipewire-pulse service"));
         }
         Ok(())
+    }
+    /// Server-estimated, interpolated stream clock/latency, NOT a physical
+    /// speaker timestamp. Timing may be unavailable during startup/underrun.
+    pub fn timing(&mut self) -> (Option<u64>, Option<i64>) {
+        if !self.ready {
+            return (None, None);
+        }
+        // SAFETY: unique owner and ready playback stream, correctly sized
+        // output pointers. NODATA is normal; never substitute zero as a sample.
+        unsafe {
+            let mut time = 0;
+            let mut latency = 0;
+            let mut negative = 0;
+            let time = ((self.api.pa_stream_get_time)(self.stream, &mut time) == 0).then_some(time);
+            let latency =
+                ((self.api.pa_stream_get_latency)(self.stream, &mut latency, &mut negative) == 0)
+                    .then(|| signed_latency(latency, negative != 0));
+            (time, latency)
+        }
     }
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if !self.ready {
@@ -279,5 +310,18 @@ impl Drop for Stream {
             }
             (self.api.pa_mainloop_free)(self.mainloop);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_latency_sign_and_extremes_are_preserved() {
+        assert_eq!(signed_latency(123, false), 123);
+        assert_eq!(signed_latency(123, true), -123);
+        assert_eq!(signed_latency(u64::MAX, false), i64::MAX);
+        assert_eq!(signed_latency(u64::MAX, true), i64::MIN);
+        assert_eq!(signed_latency(0, true), 0);
     }
 }

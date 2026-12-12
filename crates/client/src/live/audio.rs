@@ -3,6 +3,23 @@ use foss_rdp_protocol::audio::{AudioPacket, AUDIO_FORMAT};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
+pub struct PlaybackClock {
+    stream_time_us: Option<u64>,
+    backend_latency_us: Option<i64>,
+    application_queue_frames: u64,
+    submitted_frames: u64,
+    estimated_queue_delay_us: Option<i64>,
+}
+impl PlaybackClock {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({"measurement":"native_server_estimate_not_physical_presentation",
+            "sample_rate_hz":48000,"interpolated":true,
+            "stream_time_us":self.stream_time_us,"backend_latency_us":self.backend_latency_us,
+            "application_queue_frames":self.application_queue_frames,"submitted_frames":self.submitted_frames,
+            "estimated_queue_delay_us":self.estimated_queue_delay_us})
+    }
+}
+#[derive(Default)]
 pub struct AudioStatus {
     pub available: bool,
     pub requested: bool,
@@ -11,12 +28,14 @@ pub struct AudioStatus {
     pub gaps: u64,
     pub dropped: u64,
     pub error: Option<String>,
+    pub(super) clock: Option<PlaybackClock>,
 }
 impl AudioStatus {
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({"available":self.available,"requested":self.requested,
             "playing":self.playing,"received_packets":self.packets,
-            "sequence_gaps":self.gaps,"playback_dropped_packets":self.dropped,"error":self.error})
+            "sequence_gaps":self.gaps,"playback_dropped_packets":self.dropped,"error":self.error,
+            "playback_clock":self.clock.as_ref().map(PlaybackClock::json)})
     }
 }
 pub struct Playback {
@@ -61,10 +80,9 @@ impl Playback {
             self.device = None;
         }
         self.sequence = None;
-        self.status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .playing = false;
+        let mut state = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        state.playing = false;
+        state.clock = None;
     }
     pub fn start(&mut self, format: &str) -> Result<(), String> {
         self.stop();
@@ -133,10 +151,16 @@ impl Playback {
         #[cfg(target_os = "linux")]
         if let Some(device) = &mut self.device {
             device.pump().map_err(|e| e.to_string())?;
-            self.status
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .dropped += device.dropped - self.dropped_seen;
+            let timing = device.timing();
+            let mut state = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            state.dropped += device.dropped - self.dropped_seen;
+            state.clock = Some(PlaybackClock {
+                stream_time_us: timing.stream_time_us,
+                backend_latency_us: timing.backend_latency_us,
+                application_queue_frames: timing.application_queue_frames,
+                submitted_frames: timing.submitted_frames,
+                estimated_queue_delay_us: timing.estimated_queue_delay_us(),
+            });
             self.dropped_seen = device.dropped;
         }
         Ok(())
@@ -159,6 +183,19 @@ mod tests {
     use super::*;
     use foss_rdp_protocol::audio::AUDIO_PACKET_BYTES;
 
+    #[test]
+    fn clock_is_absent_before_native_data_and_cleared_on_stop_or_error() {
+        let status = Arc::new(Mutex::new(AudioStatus::default()));
+        let mut playback = Playback::new(Arc::clone(&status));
+        assert!(status.lock().unwrap().json()["playback_clock"].is_null());
+        status.lock().unwrap().clock = Some(PlaybackClock::default());
+        assert!(status.lock().unwrap().json()["playback_clock"]["stream_time_us"].is_null());
+        playback.stop();
+        assert!(status.lock().unwrap().json()["playback_clock"].is_null());
+        status.lock().unwrap().clock = Some(PlaybackClock::default());
+        playback.fail("device lost".into());
+        assert!(status.lock().unwrap().json()["playback_clock"].is_null());
+    }
     #[test]
     fn muted_and_device_less_packets_are_not_reported_as_queue_admissions() {
         let status = Arc::new(Mutex::new(AudioStatus::default()));

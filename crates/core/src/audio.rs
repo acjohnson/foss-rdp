@@ -45,6 +45,23 @@ impl PulseCapture {
         }
     }
 }
+/// Native-server estimates plus exact application sample counts. Values are
+/// local to one playback stream; they cannot be compared across reconnects.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaybackTiming {
+    pub stream_time_us: Option<u64>,
+    pub backend_latency_us: Option<i64>,
+    pub application_queue_frames: u64,
+    pub submitted_frames: u64,
+}
+impl PlaybackTiming {
+    pub fn estimated_queue_delay_us(&self) -> Option<i64> {
+        self.backend_latency_us.map(|backend| {
+            let application = self.application_queue_frames as i128 * 1_000_000 / 48_000;
+            (backend as i128 + application).clamp(i64::MIN as i128, i64::MAX as i128) as i64
+        })
+    }
+}
 struct Pending {
     data: Vec<u8>,
     offset: usize,
@@ -54,6 +71,7 @@ pub struct PulsePlayback {
     device: Option<native::Stream>,
     queue: VecDeque<Pending>,
     pub dropped: u64,
+    submitted_bytes: u64,
 }
 impl PulsePlayback {
     pub fn open() -> io::Result<Self> {
@@ -61,6 +79,7 @@ impl PulsePlayback {
             device: Some(native::Stream::open(None)?),
             queue: VecDeque::new(),
             dropped: 0,
+            submitted_bytes: 0,
         })
     }
     pub fn enqueue(&mut self, data: Vec<u8>) -> io::Result<()> {
@@ -79,6 +98,23 @@ impl PulsePlayback {
             at: Instant::now(),
         });
         Ok(())
+    }
+    pub fn timing(&mut self) -> PlaybackTiming {
+        let (stream_time_us, backend_latency_us) = self
+            .device
+            .as_mut()
+            .map_or((None, None), native::Stream::timing);
+        let queued_bytes: usize = self
+            .queue
+            .iter()
+            .map(|packet| packet.data.len() - packet.offset)
+            .sum();
+        PlaybackTiming {
+            stream_time_us,
+            backend_latency_us,
+            application_queue_frames: queued_bytes as u64 / 4,
+            submitted_frames: self.submitted_bytes / 4,
+        }
     }
     pub fn pump(&mut self) -> io::Result<()> {
         if let Some(device) = &mut self.device {
@@ -99,6 +135,7 @@ impl PulsePlayback {
             ) {
                 Ok(0) => return Err(io::Error::other("native audio playback closed")),
                 Ok(n) => {
+                    self.submitted_bytes = self.submitted_bytes.saturating_add(n as u64);
                     packet.offset += n;
                     if packet.offset == packet.data.len() {
                         self.queue.pop_front();
@@ -120,6 +157,38 @@ impl PulsePlayback {
 mod tests {
     use super::*;
     #[test]
+    fn queue_clock_counts_only_unwritten_samples_and_keeps_missing_timing_missing() {
+        let mut playback = PulsePlayback {
+            device: None,
+            queue: VecDeque::new(),
+            dropped: 0,
+            submitted_bytes: 0,
+        };
+        playback.enqueue(vec![0; AUDIO_PACKET_BYTES]).unwrap();
+        playback.queue.front_mut().unwrap().offset = 4;
+        let timing = playback.timing();
+        assert_eq!(timing.application_queue_frames, 959);
+        assert_eq!(timing.submitted_frames, 0);
+        assert_eq!(timing.stream_time_us, None);
+        assert_eq!(timing.estimated_queue_delay_us(), None);
+        playback.pump().unwrap();
+        let timing = playback.timing();
+        assert_eq!(timing.application_queue_frames, 0);
+        assert_eq!(timing.submitted_frames, 959);
+    }
+    #[test]
+    fn estimated_delay_preserves_negative_backend_latency_and_saturates() {
+        let mut timing = PlaybackTiming {
+            stream_time_us: None,
+            backend_latency_us: Some(-30_000),
+            application_queue_frames: 960,
+            submitted_frames: 0,
+        };
+        assert_eq!(timing.estimated_queue_delay_us(), Some(-10_000));
+        timing.application_queue_frames = u64::MAX;
+        assert_eq!(timing.estimated_queue_delay_us(), Some(i64::MAX));
+    }
+    #[test]
     fn microphone_or_shell_options_are_never_valid_monitors() {
         for name in [
             "@DEFAULT_SOURCE@",
@@ -139,6 +208,7 @@ mod tests {
             device: None,
             queue: VecDeque::new(),
             dropped: 0,
+            submitted_bytes: 0,
         };
         for _ in 0..20 {
             playback.enqueue(vec![0; AUDIO_PACKET_BYTES]).unwrap();
@@ -159,6 +229,7 @@ mod tests {
             device: None,
             queue: VecDeque::new(),
             dropped: 0,
+            submitted_bytes: 0,
         };
         playback.enqueue(vec![1; AUDIO_PACKET_BYTES]).unwrap();
         playback.queue.front_mut().unwrap().offset = 2;
