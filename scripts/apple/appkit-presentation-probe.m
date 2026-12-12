@@ -2,6 +2,7 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Metal/Metal.h>
+#import <MetalKit/MetalKit.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -21,9 +22,29 @@
 }
 @end
 
+@interface ProbeMetalDelegate : NSObject <MTKViewDelegate> {
+@public BOOL blue;
+@public id<MTLCommandQueue> queue;
+}
+@end
+@implementation ProbeMetalDelegate
+- (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size { (void)view; (void)size; }
+- (void)drawInMTKView:(MTKView *)view {
+    MTLRenderPassDescriptor *pass = view.currentRenderPassDescriptor;
+    if (!pass) return;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(blue ? 0 : 1, 0, blue ? 1 : 0, 1);
+    id<MTLCommandBuffer> command = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
+    [encoder endEncoding];
+    [command presentDrawable:view.currentDrawable];
+    [command commit];
+}
+@end
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if (argc != 2 || (strcmp(argv[1], "bitmap") && strcmp(argv[1], "layer") && strcmp(argv[1], "metal"))) return 2;
+        if (argc != 2 || (strcmp(argv[1], "bitmap") && strcmp(argv[1], "layer") && strcmp(argv[1], "metal") && strcmp(argv[1], "mtk") && strcmp(argv[1], "mtk-nested"))) return 2;
+        BOOL mtkMode = !strcmp(argv[1], "mtk") || !strcmp(argv[1], "mtk-nested");
         BOOL metalMode = !strcmp(argv[1], "metal");
         BOOL layered = strcmp(argv[1], "bitmap") != 0;
         NSApplication *app = [NSApplication sharedApplication];
@@ -47,6 +68,18 @@ int main(int argc, const char **argv) {
             view.layer = metal;
             queue = [metal.device newCommandQueue];
         }
+        MTKView *mtk = nil;
+        ProbeMetalDelegate *delegate = nil;
+        if (mtkMode) {
+            mtk = [[MTKView alloc] initWithFrame:NSMakeRect(0,0,320,240)];
+            mtk.device = MTLCreateSystemDefaultDevice();
+            mtk.paused = YES;
+            delegate = [ProbeMetalDelegate new];
+            delegate->queue = [mtk.device newCommandQueue];
+            mtk.delegate = delegate;
+            if (!strcmp(argv[1], "mtk-nested")) [view addSubview:mtk];
+            else window.contentView = mtk;
+        }
         window.title = @"FOSS_RDP_APPKIT_PRESENTATION_PROBE";
         [window center];
         [window makeKeyAndOrderFront:nil];
@@ -54,7 +87,8 @@ int main(int argc, const char **argv) {
         [app activateIgnoringOtherApps:YES];
         for (int phase = 0; phase != 2; ++phase) {
             view->blue = phase != 0;
-            if (layered && !metalMode) {
+            if (delegate) delegate->blue = phase != 0;
+            if (layered && !metalMode && !mtkMode) {
                 CGColorRef color = CGColorCreateGenericRGB(phase ? 0 : 1, 0, phase ? 1 : 0, 1);
                 view.layer.backgroundColor = color;
                 CGColorRelease(color);
@@ -83,10 +117,14 @@ int main(int argc, const char **argv) {
                         [command presentDrawable:drawable];
                         [command commit];
                     }
+                    if (mtkMode) [mtk draw];
                     [app updateWindows];
                 }
             }
         }
+        if (delegate) [delegate->queue release];
+        [delegate release];
+        [mtk release];
         [queue release];
         [window close];
         [view release];
