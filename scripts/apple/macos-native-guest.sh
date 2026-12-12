@@ -17,6 +17,10 @@ import json, pathlib, re, subprocess, sys
 out=pathlib.Path(sys.argv[1])
 root=pathlib.Path.cwd()
 executables=[]
+# No grant/prompt is issued by this isolated guest. Require the actual native
+# CoreGraphics permission test to exercise its denied path.
+import os
+os.environ['FOSS_RDP_TEST_CAPTURE_DENIED']='1'
 for relative in json.loads((out/'darwin-test-executables.json').read_text()):
     path=(root/relative).resolve()
     if root/'target/x86_64-apple-darwin' not in path.parents:

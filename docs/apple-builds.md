@@ -755,3 +755,23 @@ ships no pre-authorized profile, automated Apple-account login or jailbreak.
 local-network permission interaction, long-term performance and App Store checks.
 Native audio remains Linux-only; restoration does not add iOS audio support.
 These are real runtime acceptance boundaries, not static build guarantees.
+
+## macOS server capture follow-up (not yet host parity)
+
+The native server now has a `coregraphics` capture backend rather than a capture
+placeholder. It enumerates active displays by stream display index, preflights
+Screen Recording permission without prompting, takes a real CGDisplay snapshot,
+and normalizes its color space/stride/format to tightly packed BGRA8 with an
+explicit bitmap context. Dimensions come from captured pixels, not logical
+screen points. Empty, overflowing and excessive (>512 MiB) frames fail closed;
+native image/context/color-space ownership is scoped to each attempt.
+
+This synchronous legacy API is a baseline, not the planned asynchronous
+ScreenCaptureKit/damage/system-audio implementation. Display capture with granted
+permission and full native server-to-client streaming have not yet been qualified.
+Native input remains unimplemented. The supplemental Darwin core suite exercises
+real bitmap conversion with asymmetric padded BGRA and RGBA images; these are
+explicit conversion fixtures, not substitute desktop capture evidence. The
+isolated runtime also requires actual denied-permission handling without a grant.
+The Linux/Windows client and server behavior is unchanged. Physical Apple testing
+remains deferred; no macOS-hosted runner is introduced.

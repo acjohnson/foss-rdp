@@ -194,6 +194,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unapproved_capture_fails_closed_before_display_enumeration() {
+        // The isolated CI guest never requests capture permission. This tests
+        // the actual native preflight call, not a substituted permission API.
+        if std::env::var_os("FOSS_RDP_TEST_CAPTURE_DENIED").is_some() {
+            assert!(!unsafe { CGPreflightScreenCaptureAccess() });
+            assert!(matches!(
+                DisplayCapture::open(0),
+                Err(CaptureError::PermissionDenied(_))
+            ));
+            assert!(matches!(
+                DisplayCapture::open(u32::MAX),
+                Err(CaptureError::PermissionDenied(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn native_rgba_source_converts_to_bgra_without_swapping_rows() {
+        let mut pixels = vec![210u8, 20, 3, 255, 15, 40, 90, 255];
+        let space = ColorSpace(unsafe { CGColorSpaceCreateDeviceRGB() });
+        assert!(!space.0.is_null());
+        // Big-endian, alpha-last source bytes are R,G,B,A, unlike capture output.
+        let context = Context(unsafe {
+            CGBitmapContextCreate(
+                pixels.as_mut_ptr().cast(),
+                1,
+                2,
+                8,
+                4,
+                space.0,
+                (4 << 12) | 5,
+            )
+        });
+        assert!(!context.0.is_null());
+        let image = Image(unsafe { CGBitmapContextCreateImage(context.0) });
+        assert!(!image.0.is_null());
+        for _ in 0..16 {
+            let frame = render_image(&image).unwrap();
+            assert_eq!((frame.width, frame.height, frame.stride), (1, 2, 4));
+            assert_eq!(&frame.data[..3], &[3, 20, 210]);
+            assert_eq!(&frame.data[4..7], &[90, 40, 15]);
+        }
+    }
+
+    #[test]
     fn native_bitmap_conversion_preserves_rows_colors_and_odd_stride() {
         // A padded, asymmetric image catches channel swapping, vertical flips,
         // accidental padding copies and confusion between logical/pixel sizes.
