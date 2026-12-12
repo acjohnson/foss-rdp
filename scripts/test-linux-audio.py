@@ -118,6 +118,16 @@ def run():
             assert pactl('set-default-sink', 'frdp_source').returncode == 0
             os.environ['PULSE_SINK'] = 'frdp_playback'
             env.pop('PULSE_SINK', None)
+            # Precompiled test-only entrypoint, no production rate-forcing hook.
+            rate_env = dict(os.environ, FRDP_AUDIO_RATE_TEST='1')
+            rate_test = S.run(['cargo', 'test', '-p', 'foss-rdp-core', '--lib',
+                               'audio::rate::tests::native_resampled_tones', '--',
+                               '--ignored', '--nocapture'], env=rate_env,
+                              capture_output=True, text=True, timeout=30)
+            print(rate_test.stdout, flush=True)
+            assert rate_test.returncode == 0, rate_test.stderr
+            assert 'Native corrected PCM accepted ppm=-1000' in rate_test.stdout
+            assert 'Native corrected PCM accepted ppm=1000' in rate_test.stdout
             xvfb = launch(['Xvfb', '-displayfd', '1', '-screen', '0', '640x480x24', '-noreset', '-nolisten', 'tcp'],
                           'xvfb', stdout=S.PIPE, text=True)
             display = xvfb.stdout.readline().strip()
@@ -238,7 +248,12 @@ def run():
                 assert clock['measurement'] == 'native_server_estimate_not_physical_presentation'
                 assert clock['sample_rate_hz'] == 48000
                 assert clock['submitted_frames'] > 0
-                assert 0 <= clock['application_queue_frames'] <= 4800
+                assert 0 <= clock['application_queue_frames'] <= 4805
+                rate = clock['rate_correction']
+                assert rate['measurement'] == 'bounded_queue_servo_not_hardware_drift'
+                assert abs(rate['ppm']) <= rate['limit_ppm'] == 1000
+                assert rate['input_frames'] > 0 and rate['output_frames'] > 0
+                assert abs(rate['output_frames'] - rate['input_frames']) <= rate['input_frames'] // 1000 + 1
                 first_time = clock['stream_time_us']
                 first_source = clock['estimated_server_sample_time_us']
                 assert first_source >= 0
