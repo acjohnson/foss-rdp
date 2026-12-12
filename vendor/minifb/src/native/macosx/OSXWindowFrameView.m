@@ -334,6 +334,27 @@ uint32_t upper_power_of_two(uint32_t v) {
         // We're done encoding commands
         [renderEncoder endEncoding];
 
+        // Optional real GPU readback distinguishes rendering from presentation.
+        // Only diagnostic mode permits reading the drawable; never synthesize pixels.
+        static uint32_t previous_source_pixel = 0xdeadbeef;
+        uint32_t source_pixel = ((const uint32_t*)m_draw_parameters->buffer)[0];
+        if (getenv("FOSS_RDP_METAL_DIAGNOSTICS") && source_pixel != previous_source_pixel) {
+            previous_source_pixel = source_pixel;
+            id<MTLBuffer> readback = [view.device newBufferWithLength:256 options:MTLResourceStorageModeShared];
+            id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+            id<MTLTexture> target = renderPassDescriptor.colorAttachments[0].texture;
+            [blit copyFromTexture:target sourceSlice:0 sourceLevel:0
+                     sourceOrigin:MTLOriginMake(target.width / 2, target.height / 2, 0)
+                       sourceSize:MTLSizeMake(1, 1, 1) toBuffer:readback destinationOffset:0
+            destinationBytesPerRow:256 destinationBytesPerImage:256];
+            [blit endEncoding];
+            [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+                NSLog(@"MFB_GPU_READBACK source=%08x actual=%08x status=%ld error=%@", source_pixel,
+                      *(const uint32_t*)readback.contents, (long)completed.status, completed.error);
+                [readback release];
+            }];
+        }
+
         // Schedule a present once the framebuffer is complete using the current drawable
         [commandBuffer presentDrawable:view.currentDrawable];
     }

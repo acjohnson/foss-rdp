@@ -255,6 +255,7 @@ void* mfb_open(const char* name, int width, int height, uint32_t flags, int scal
     view.layer.opaque = YES;
     view.device = g_metal_device;
     view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
+    if (getenv("FOSS_RDP_METAL_DIAGNOSTICS")) view.framebufferOnly = NO;
     view.drawableSize = CGSizeMake(rectangle.size.width, rectangle.size.height);
     view.delegate = viewController;
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;

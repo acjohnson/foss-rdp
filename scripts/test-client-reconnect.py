@@ -212,6 +212,9 @@ def run():
                         print('::error::Viewer presentation diagnostics ' + str(query) + ' ' + tool(*query).stdout.replace('\n', '%0A'), flush=True)
                     histogram = S.run(['convert', str((out / (kind + '-failed-window.png')).resolve()), '-format', '%c', 'histogram:info:-'], capture_output=True, text=True, timeout=5).stdout
                     print('::error::Viewer pixel histogram ' + histogram[:2500].replace('\n', '%0A'), flush=True)
+                    import base64
+                    thumbnail = S.run(['convert', str((out / (kind + '-failed-root.png')).resolve()), '-resize', '160x120', 'png:-'], capture_output=True, timeout=5).stdout
+                    print('::notice title=viewer-root-thumbnail-png-base64::' + base64.b64encode(thumbnail).decode(), flush=True)
                     raise
                 if not retain:
                     stop(current)
