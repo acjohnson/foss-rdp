@@ -166,7 +166,7 @@ uint32_t upper_power_of_two(uint32_t v) {
 
 - (void)drawInMTKView:(nonnull MTKView *)view {
     static bool reported_draw = false;
-    if (!reported_draw && getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
+    if (!reported_draw && m_draw_parameters->buffer && getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
         NSLog(@"MFB_DELEGATE buffer=%p size=%dx%d drawable=%@", m_draw_parameters->buffer,
               m_draw_parameters->buffer_width, m_draw_parameters->buffer_height, view.currentDrawable);
         reported_draw = true;
@@ -301,6 +301,12 @@ uint32_t upper_power_of_two(uint32_t v) {
     }];
 
     MTLRenderPassDescriptor* renderPassDescriptor = view.currentRenderPassDescriptor;
+    static bool reported_pass = false;
+    if (!reported_pass && getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
+        NSLog(@"MFB_RENDERPASS descriptor=%@ attachment=%@ texture=%@ bounds=%gx%g", renderPassDescriptor,
+              renderPassDescriptor.colorAttachments[0].texture, draw_state->texture, m_width, m_height);
+        reported_pass = true;
+    }
 
     if (renderPassDescriptor != nil) {
         float red = ((m_draw_parameters->bg_color >> 16) & 0xff) * 1.0f / 255.0f;
