@@ -103,6 +103,11 @@ def run():
     try:
         displays = []
         for name in ('capture', 'viewer'):
+            external = os.environ.get('FOSS_RDP_TEST_VIEWER_DISPLAY') if name == 'viewer' else None
+            if external:
+                assert re.fullmatch(r':\d+(?:\.\d+)?', external)
+                displays.append(external)
+                continue
             read_fd, write_fd = os.pipe()
             child = launch(['Xvfb', '-displayfd', str(write_fd), '-screen', '0', '640x480x24', '-noreset', '-nolisten', 'tcp'], name, pass_fds=(write_fd,))
             os.close(write_fd)

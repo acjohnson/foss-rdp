@@ -12,4 +12,4 @@ unset GH_TOKEN GITHUB_TOKEN
 useradd --create-home --uid 1001 darling-native
 mkdir -p client-reconnect-results
 chown -R darling-native:darling-native macos-native-results client-reconnect-results
-runuser -u darling-native -- dbus-run-session -- bash scripts/apple/macos-native-guest.sh "$PWD/macos-native-results"
+runuser -u darling-native -- dbus-run-session -- xvfb-run -a -s '-screen 0 640x480x24 -noreset' bash scripts/apple/macos-native-guest.sh "$PWD/macos-native-results"

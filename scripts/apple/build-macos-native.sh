@@ -48,3 +48,20 @@ EOF
     cargo test --locked --release -p foss-rdp-client --lib --bins --target "$target" --no-run --message-format=json > "$output/darwin-tests.jsonl"
   fi
 done
+
+# Store workspace-relative paths: the runtime container mounts this checkout at
+# /workspace rather than the hosted runner's /home/runner/work/... path.
+python3 - "$output" <<'PYTESTS'
+import json, pathlib, sys
+out=pathlib.Path(sys.argv[1])
+root=pathlib.Path.cwd()
+executables=set()
+for line in (out/'darwin-tests.jsonl').read_text().splitlines():
+    row=json.loads(line)
+    if row.get('reason')=='compiler-artifact' and row.get('profile',{}).get('test') and row.get('executable'):
+        path=pathlib.Path(row['executable']).resolve().relative_to(root)
+        assert path.parts[:2] == ('target','x86_64-apple-darwin')
+        executables.add(str(path))
+assert len(executables)>=2
+(out/'darwin-test-executables.json').write_text(json.dumps(sorted(executables)))
+PYTESTS

@@ -12,9 +12,13 @@ Local changes:
 - X11 recognizes NumLock-off keypad navigation symbols as keypad keys, matching
   the Wayland backend (upstream also fixes this in newer minifb).
 
+- macOS declares the shared Metal device in `OSXWindowFrameView.h` and defines
+  it only in `OSXWindowFrameView.m`, removing duplicate tentative definitions
+  that fail current Clang/LLD native executable linking with `-fno-common`.
+
 The production viewer uses this source on all desktop builds, not a test-only
-patched binary. No platform-native source outside the two Linux keyboard
-translation tables is locally modified. The workspace excludes the third-party
+patched binary. The Linux keyboard tables and macOS shared Metal declaration
+are the platform-native changes. The workspace excludes the third-party
 crate from workspace formatting/lints; cross-platform builds still compile it.
 Remove the patch once a released dependency includes these mappings and the
 real-window full-keyboard acceptance passes against that release.
