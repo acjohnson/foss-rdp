@@ -165,6 +165,12 @@ uint32_t upper_power_of_two(uint32_t v) {
 }
 
 - (void)drawInMTKView:(nonnull MTKView *)view {
+    static bool reported_draw = false;
+    if (!reported_draw && m_draw_parameters->buffer && getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
+        NSLog(@"MFB_DELEGATE buffer=%p size=%dx%d drawable=%@", m_draw_parameters->buffer,
+              m_draw_parameters->buffer_width, m_draw_parameters->buffer_height, view.currentDrawable);
+        reported_draw = true;
+    }
     const int buffer_width = m_draw_parameters->buffer_width;
     const int buffer_height = m_draw_parameters->buffer_height;
 
@@ -262,6 +268,12 @@ uint32_t upper_power_of_two(uint32_t v) {
     [draw_state->texture replaceRegion:region
                 mipmapLevel:0 withBytes:m_draw_parameters->buffer bytesPerRow:bytesPerRow];
 
+    // The delegate may be attached after MTKView's first size notification.
+    // Use current logical bounds, never a zero/uninitialized cached size.
+    NSSize current_size = view.bounds.size;
+    m_width = current_size.width;
+    m_height = current_size.height;
+
     // Update the vertex buffer
     calculate_scaling(
         draw_state->vertex_buffer.contents,
@@ -282,11 +294,19 @@ uint32_t upper_power_of_two(uint32_t v) {
     __block dispatch_semaphore_t block_sema = m_semaphore;
     [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> buffer)
     {
-        (void)buffer;
+        if (buffer.status == MTLCommandBufferStatusError) {
+            NSLog(@"minifb Metal command failed: %@", buffer.error);
+        }
         dispatch_semaphore_signal(block_sema);
     }];
 
     MTLRenderPassDescriptor* renderPassDescriptor = view.currentRenderPassDescriptor;
+    static bool reported_pass = false;
+    if (!reported_pass && getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
+        NSLog(@"MFB_RENDERPASS descriptor=%@ attachment=%@ texture=%@ bounds=%gx%g", renderPassDescriptor,
+              renderPassDescriptor.colorAttachments[0].texture, draw_state->texture, m_width, m_height);
+        reported_pass = true;
+    }
 
     if (renderPassDescriptor != nil) {
         float red = ((m_draw_parameters->bg_color >> 16) & 0xff) * 1.0f / 255.0f;
@@ -313,6 +333,27 @@ uint32_t upper_power_of_two(uint32_t v) {
 
         // We're done encoding commands
         [renderEncoder endEncoding];
+
+        // Optional real GPU readback distinguishes rendering from presentation.
+        // Only diagnostic mode permits reading the drawable; never synthesize pixels.
+        static uint32_t previous_source_pixel = 0xdeadbeef;
+        uint32_t source_pixel = ((const uint32_t*)m_draw_parameters->buffer)[0];
+        if (getenv("FOSS_RDP_METAL_DIAGNOSTICS") && source_pixel != previous_source_pixel) {
+            previous_source_pixel = source_pixel;
+            id<MTLBuffer> readback = [view.device newBufferWithLength:256 options:MTLResourceStorageModeShared];
+            id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+            id<MTLTexture> target = renderPassDescriptor.colorAttachments[0].texture;
+            [blit copyFromTexture:target sourceSlice:0 sourceLevel:0
+                     sourceOrigin:MTLOriginMake(target.width / 2, target.height / 2, 0)
+                       sourceSize:MTLSizeMake(1, 1, 1) toBuffer:readback destinationOffset:0
+            destinationBytesPerRow:256 destinationBytesPerImage:256];
+            [blit endEncoding];
+            [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+                NSLog(@"MFB_GPU_READBACK source=%08x actual=%08x status=%ld error=%@", source_pixel,
+                      *(const uint32_t*)readback.contents, (long)completed.status, completed.error);
+                [readback release];
+            }];
+        }
 
         // Schedule a present once the framebuffer is complete using the current drawable
         [commandBuffer presentDrawable:view.currentDrawable];

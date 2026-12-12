@@ -421,6 +421,15 @@ impl Window {
         check_buffer_size(buffer, buf_width, buf_height, buf_stride)?;
 
         unsafe {
+            // The native render and event callbacks need these pointers on the
+            // first update, not only on the second one.
+            self.set_mouse_data();
+            mfb_set_key_callback(
+                self.window_handle,
+                self.state.as_mut() as *mut WindowState as *mut c_void,
+                key_callback,
+                char_callback,
+            );
             mfb_update_with_buffer(
                 self.window_handle,
                 buffer.as_ptr() as *const u8,

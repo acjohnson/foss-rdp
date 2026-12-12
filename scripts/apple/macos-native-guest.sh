@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+output="$(cd "${1:?output directory}" && pwd)"
+# Genuine upstream compositor fallback: Vulkan/Metal render -> OpenGL layer
+# composition, rather than a direct native-window swapchain under Xvfb.
+# This preference only exists inside the disposable compatibility runtime.
+darling shell defaults write org.darlinghq.QuartzCore CAMetalLayerForceOpenGL -bool YES
+darling shell defaults read org.darlinghq.QuartzCore CAMetalLayerForceOpenGL > "$output/compositor-mode.txt"
+timeout --kill-after=10 120 darling shell "/Volumes/SystemRoot$output/mps-resize-probe" > "$output/metal-positive-control.log" 2>&1 || {
+  cat "$output/metal-positive-control.log"
+  exit 1
+}
+cat "$output/metal-positive-control.log"
+grep -Fx MPS_BILINEAR_REAL_PIXELS_48_CASES_SHARED_PRIVATE_OK_5_NEGATIVES_OK "$output/metal-positive-control.log"
+python3 - "$output" <<'PY'
+import json, pathlib, re, subprocess, sys
+out=pathlib.Path(sys.argv[1])
+root=pathlib.Path.cwd()
+executables=[]
+for relative in json.loads((out/'darwin-test-executables.json').read_text()):
+    path=(root/relative).resolve()
+    if root/'target/x86_64-apple-darwin' not in path.parents:
+        raise RuntimeError('unexpected test executable path')
+    executables.append(path)
+assert len(set(executables)) >= 2, 'require actual CLI and shared session library suites'
+for index,exe in enumerate(sorted(set(executables))):
+    result=subprocess.run(['darling','shell','/Volumes/SystemRoot'+str(exe),'--test-threads=1'],capture_output=True,text=True,timeout=150)
+    text=result.stdout+result.stderr
+    (out/f'darwin-suite-{index}.log').write_text(text)
+    print(text,flush=True)
+    assert result.returncode==0 and re.search(r'test result: ok\. [1-9][0-9]* passed;',text)
+for name in ('foss-rdp-client','foss-rdp-server'):
+    exe='/Volumes/SystemRoot'+str(root/'target/x86_64-apple-darwin/release'/name)
+    for option in ('--help','--version'):
+        result=subprocess.run(['darling','shell',exe,option],capture_output=True,text=True,timeout=30)
+        assert result.returncode==0 and name in result.stdout,(name,option,result.stdout,result.stderr)
+print('::notice::Actual x86_64 Darwin CLI/shared-session suites and both native entrypoints passed under Darling; not ARM64 execution.',flush=True)
+PY
+python3 -u scripts/apple/test-darwin-cli.py "$output"
+export FOSS_RDP_METAL_DIAGNOSTICS=1
+export FOSS_RDP_TEST_VIEWER_DISPLAY="$DISPLAY"
+export FOSS_RDP_TEST_FRONTENDS=rust
+export FOSS_RDP_TEST_RUST_COMMAND="[\"darling\",\"shell\",\"/Volumes/SystemRoot$PWD/target/x86_64-apple-darwin/release/foss-rdp-client\"]"
+python3 -u scripts/test-client-reconnect.py
+python3 -u scripts/test-client-reconnect.py --retain

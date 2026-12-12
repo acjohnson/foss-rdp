@@ -103,6 +103,12 @@ def run():
     try:
         displays = []
         for name in ('capture', 'viewer'):
+            external = os.environ.get('FOSS_RDP_TEST_VIEWER_DISPLAY') if name == 'viewer' else None
+            if external:
+                assert re.fullmatch(r':\d+(?:\.\d+)?', external)
+                assert external not in displays, 'capture and viewer displays must be isolated'
+                displays.append(external)
+                continue
             read_fd, write_fd = os.pipe()
             child = launch(['Xvfb', '-displayfd', str(write_fd), '-screen', '0', '640x480x24', '-noreset', '-nolisten', 'tcp'], name, pass_fds=(write_fd,))
             os.close(write_fd)
@@ -132,14 +138,20 @@ def run():
         def tool(*args):
             return S.run(['xdotool', *args], env=viewer, capture_output=True, text=True, timeout=5)
         cli = None
-        for kind in ('rust', 'flutter'):
+        # Test-only launcher override allows the actual Darwin CLI under
+        # Darling to reuse the same rendered-pixel/reconnect/input acceptance.
+        frontends = os.environ.get('FOSS_RDP_TEST_FRONTENDS', 'rust,flutter').split(',')
+        assert frontends and all(kind in ('rust', 'flutter') for kind in frontends)
+        for kind in frontends:
             current = server(kind + '-server-1', '#2266aa')
             proxy = BlipProxy(port) if retain else None
             if proxy:
                 proxies.append(proxy)
             connect_port = proxy.port if proxy else port
             if kind == 'rust':
-                args = ['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', str(connect_port)]
+                command = json.loads(os.environ.get('FOSS_RDP_TEST_RUST_COMMAND', '["target/release/foss-rdp-client"]'))
+                assert isinstance(command, list) and command and all(isinstance(arg, str) for arg in command)
+                args = command + ['--host', '127.0.0.1', '--port', str(connect_port)]
                 if not retain:
                     args.append('--view-only')
                 cli = launch(args, kind + '-viewer', env=viewer)
@@ -179,13 +191,31 @@ def run():
                 wait(lambda: 'session connected generation 2' in (out / 'rust-viewer.log').read_text())
                 window = wait(lambda: tool('search', '--name', 'foss-rdp.*127.0.0.1:' + str(connect_port)).stdout.strip().splitlines())[-1]
                 def new_pixels():
-                    pixels = S.run(['import', '-window', window, '-depth', '8', 'rgba:-'], env=viewer, capture_output=True, timeout=5, check=True).stdout
-                    # Last row center lies inside the image, away from any WM border.
-                    if len(pixels) < 640 * 240 * 4:
+                    # Capture actual visible screen composition. AppKit-compatible
+                    # runtimes may use a separate native layer window: reading only
+                    # the titled window backing pixmap excludes its Metal surface.
+                    # Source and viewer have distinct X displays, so the source's
+                    # xsetroot cannot satisfy this rendered-pixel assertion.
+                    pixels = S.run(['import', '-window', 'root', '-depth', '8', 'rgba:-'], env=viewer, capture_output=True, timeout=5, check=True).stdout
+                    if len(pixels) != 640 * 480 * 4:
                         return False
                     pixel = pixels[(240 * 640 + 320) * 4:][:3]
                     return list(pixel) if len(pixel) == 3 and pixel[0] > 150 and pixel[2] < 80 else False
-                rgb = wait(new_pixels)
+                try:
+                    rgb = wait(new_pixels)
+                except AssertionError:
+                    # Preserve actual presentation evidence, including compatibility
+                    # runtime window geometry; never substitute decoded memory.
+                    S.run(['import', '-window', window, str((out / (kind + '-failed-window.png')).resolve())], env=viewer, timeout=5)
+                    S.run(['import', '-window', 'root', str((out / (kind + '-failed-root.png')).resolve())], env=viewer, timeout=5)
+                    for query in (('getwindowgeometry', '--shell', window), ('getwindowname', window)):
+                        print('::error::Viewer presentation diagnostics ' + str(query) + ' ' + tool(*query).stdout.replace('\n', '%0A'), flush=True)
+                    histogram = S.run(['convert', str((out / (kind + '-failed-window.png')).resolve()), '-format', '%c', 'histogram:info:-'], capture_output=True, text=True, timeout=5).stdout
+                    print('::error::Viewer pixel histogram ' + histogram[:2500].replace('\n', '%0A'), flush=True)
+                    import base64
+                    thumbnail = S.run(['convert', str((out / (kind + '-failed-root.png')).resolve()), '-resize', '160x120', 'png:-'], capture_output=True, timeout=5).stdout
+                    print('::notice title=viewer-root-thumbnail-png-base64::' + base64.b64encode(thumbnail).decode(), flush=True)
+                    raise
                 if not retain:
                     stop(current)
                     wait(lambda: 'reconnecting' in tool('getwindowname', window).stdout)
