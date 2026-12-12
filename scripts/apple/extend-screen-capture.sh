@@ -40,7 +40,7 @@ sdk="$output/sdk/MacOSX11.3.sdk"
 llvm_bin="${LLVM_BIN:?}"
 "$llvm_bin/clang" -target x86_64-apple-macos10.15 -isysroot "$sdk" -I "$source_dir/include" \
   -c "$source_dir/capture-wrap.c" -o "$source_dir/capture-wrap.o"
-"$llvm_bin/ld64.lld" -dylib -arch x86_64 -platform_version macos 10.15 11.3 \
+"$llvm_bin/ld64.lld" -w -dylib -arch x86_64 -platform_version macos 10.15 11.3 \
   -syslibroot "$sysroot" -install_name /usr/lib/native/libfoss_capture.dylib \
   -o "$source_dir/libfoss_capture.dylib" "$source_dir/capture-wrap.o" -lSystem
 install -m755 "$source_dir/libfoss_capture.dylib" "$sysroot/usr/lib/native/libfoss_capture.dylib"
@@ -53,7 +53,7 @@ cp --preserve=mode "$original" "$backend"
 python3 scripts/apple/rename-macho-id.py "$backend" "$install_name" "${install_name%/CoreGraphics}/CGOriginal"
 "$llvm_bin/clang" -target x86_64-apple-macos10.15 -isysroot "$sdk" -Wall -Wextra -Werror \
   -c scripts/apple/coregraphics-capture.m -o "$source_dir/capture.o"
-"$llvm_bin/ld64.lld" -dylib -arch x86_64 -platform_version macos 10.15 11.3 \
+"$llvm_bin/ld64.lld" -w -dylib -arch x86_64 -platform_version macos 10.15 11.3 \
   -syslibroot "$sysroot" -F "$sysroot/System/Library/Frameworks" \
   -install_name "$install_name" -compatibility_version 64.0.0 -current_version 1070.22.0 \
   -reexport_library "$backend" -framework CoreFoundation -lSystem \
