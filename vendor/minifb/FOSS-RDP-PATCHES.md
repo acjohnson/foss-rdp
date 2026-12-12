@@ -15,22 +15,24 @@ Local changes:
 - macOS declares the shared Metal device in `OSXWindowFrameView.h` and defines
   it only in `OSXWindowFrameView.m`, removing duplicate tentative definitions
   that fail current Clang/LLD native executable linking with `-fno-common`.
-- macOS explicitly enables the MTKView backing layer after initialization, sets
-  its BGRA8 drawable format and initial drawable size rather than depending on
-  runtime initialization defaults; the content view is explicitly layer-backed.
-  Vertex scaling reads current view bounds each
-  draw, avoiding zero cached dimensions when the initial size notification
-  precedes delegate attachment. Shader setup now fails if pipeline creation fails.
-- macOS explicitly initializes its content wrapper when a superclass has not
-  dispatched through the subclass setter, and verifies the wrapper class.
-- macOS initializes native frame/input pointers before the first frame update.
+- macOS explicitly requests a fully visible, opaque Metal backing layer. The
+  pinned Darling MetalKit initializes its layer before NSView initializes the
+  view alpha, leaving layer opacity at zero while view alpha is one. Independent
+  AppKit/QuartzCore/Metal probes isolate this: raw Metal presents, stock MTKView
+  is invisible, and setting layer opacity to one presents both red/blue phases.
+  The same production minifb initialization is used in ARM64 builds; it is not a
+  test-only renderer. The initial layer state can be logged with
+  `FOSS_RDP_METAL_DIAGNOSTICS`.
+- macOS initializes native frame/input pointers before processing the first
+  update, so the first frame and native event callbacks have valid state.
 - macOS's fragment shader forces alpha to one: minifb buffers are `0x00RRGGBB`,
-  with an unused high byte, not transparent RGBA. The presentation layer is
-  explicitly opaque. Optional `FOSS_RDP_METAL_DIAGNOSTICS` logs the real native
-  surface/delegate/pass once, and GPU command failures are reported.
-- The manually pumped AppKit loop services run-loop sources with a bounded 1ms
-  event wait, updates native windows/views and commits CoreAnimation transactions.
-  QuartzCore is linked explicitly.
+  with an unused high byte, not transparent RGBA. Shader setup fails if pipeline
+  creation fails. Optional native diagnostics include genuine GPU blit readback
+  and command failures. QuartzCore is explicitly linked for layer properties.
+
+Speculative content-wrapper, forced full-window redraw and event-loop wait
+changes were removed after the independent probes identified layer opacity;
+normal native window sizing, display updates and event timing are preserved.
 
 The production viewer uses this source on all desktop builds, not a test-only
 patched binary. The Linux keyboard tables and macOS native window/Metal sources

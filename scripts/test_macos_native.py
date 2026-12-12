@@ -27,6 +27,12 @@ class NativeArchiveTests(unittest.TestCase):
         self.assertIn('return float4(float(colorSample.r), float(colorSample.g), float(colorSample.b), 1.0);', source)
         self.assertNotIn('return float4(colorSample);', source)
 
+    def test_native_viewer_sets_visible_layer_without_forcing_redraws(self):
+        source = (Path(__file__).parents[1] / 'vendor/minifb/src/native/macosx/MacMiniFB.m').read_text()
+        self.assertIn('view.layer.opacity = 1.0;', source)
+        self.assertNotIn('[win display];', source)
+        self.assertNotIn('[CATransaction flush];', source)
+
     def fixture(self, directory, minimum=13 << 16):
         data = struct.pack('<8I', 0xfeedfacf, 0x100000c, 0, 2, 1, 24, 0, 0)
         data += struct.pack('<6I', 0x32, 24, 1, minimum, minimum, 0)

@@ -437,13 +437,6 @@ impl Window {
                 buf_height as u32,
                 buf_stride as u32,
             );
-            self.set_mouse_data();
-            mfb_set_key_callback(
-                self.window_handle,
-                self.state.as_mut() as *mut WindowState as *mut c_void,
-                key_callback,
-                char_callback,
-            );
         }
 
         Ok(())
@@ -453,7 +446,6 @@ impl Window {
         self.key_handler.update();
 
         unsafe {
-            mfb_update(self.window_handle);
             self.set_mouse_data();
             mfb_set_key_callback(
                 self.window_handle,
@@ -461,6 +453,7 @@ impl Window {
                 key_callback,
                 char_callback,
             );
+            mfb_update(self.window_handle);
         }
     }
 

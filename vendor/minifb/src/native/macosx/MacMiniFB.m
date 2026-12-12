@@ -250,7 +250,7 @@ void* mfb_open(const char* name, int width, int height, uint32_t flags, int scal
 
     MTKView* view = [[MTKView alloc] initWithFrame:rectangle];
     // Make the native presentation surface explicit after initialization.
-    // Some AppKit-compatible runtimes reset wantsLayer in NSView's init.
+    // An opaque desktop viewer must not inherit a transparent backing layer.
     view.wantsLayer = YES;
     view.layer.opaque = YES;
     if (getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
@@ -259,16 +259,11 @@ void* mfb_open(const char* name, int width, int height, uint32_t flags, int scal
     // The viewer's 0RGB surface is fully visible, not a translucent overlay.
     view.layer.opacity = 1.0;
     view.device = g_metal_device;
-    view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
     if (getenv("FOSS_RDP_METAL_DIAGNOSTICS")) view.framebufferOnly = NO;
-    view.drawableSize = CGSizeMake(rectangle.size.width, rectangle.size.height);
     view.delegate = viewController;
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     view.paused = YES;
-    // Keep the native Metal view in a single layer-backed content tree rather
-    // than depending on mixed layer/non-layer subview composition.
     [window.contentView addSubview:view];
-    window.contentView.wantsLayer = YES;
 
     window->metal_view = view;
 
@@ -466,7 +461,7 @@ static int update_events() {
     NSAutoreleasePool* pool = [[NSAutoreleasePool alloc] init];
 
     do {
-        event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.001] inMode:NSDefaultRunLoopMode dequeue:YES];
+        event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
 
         if (event) {
             [NSApp sendEvent:event];
@@ -477,7 +472,7 @@ static int update_events() {
 
     /*
     int state = 0;
-    NSEvent* event = [NSApp nextEventMatchingMask:NSAnyEventMask untilDate:[NSDate dateWithTimeIntervalSinceNow:0.001] inMode:NSDefaultRunLoopMode dequeue:YES];
+    NSEvent* event = [NSApp nextEventMatchingMask:NSAnyEventMask untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
     [NSApp sendEvent:event];
     */
 
@@ -546,16 +541,6 @@ int mfb_update_with_buffer(void* window, void* buffer, uint32_t buf_width, uint3
         reported_surface = true;
     }
     [view draw];
-    // A manually pumped AppKit loop must commit layer/window updates too;
-    // draining NSEvents alone need not fire the run-loop commit observer.
-    [view setNeedsDisplay:YES];
-    [view displayIfNeeded];
-    // The root content view owns a nested layer tree's compositor context.
-    // Displaying only the MTKView does not necessarily display that root.
-    [win display];
-    [win flushWindow];
-    [NSApp updateWindows];
-    [CATransaction flush];
     win->draw_parameters->buffer = NULL;
 
     return state;

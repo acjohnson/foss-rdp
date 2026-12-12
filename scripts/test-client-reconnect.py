@@ -222,8 +222,14 @@ def run():
                 # Hold across UI ticks; a synthetic press+release shorter than
                 # one minifb update can be missed by its is_key_down polling.
                 tool('keydown', '--window', window, 'Escape')
-                cli.wait(timeout=5)
-                assert cli.returncode == 0
+                try:
+                    cli.wait(timeout=5)
+                    assert cli.returncode == 0
+                finally:
+                    # The Darwin runner deliberately reuses its native display
+                    # between restart/retained cases. Never leave Escape held
+                    # for the next actual viewer process.
+                    tool('keyup', 'Escape')
                 print('::notice::Rust viewer reconnect accepted ' + json.dumps({'generation': 2, 'rendered_rgb': rgb, 'exit_during_retry': 'pass'}))
             else:
                 cli.wait(timeout=25)
