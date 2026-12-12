@@ -155,6 +155,8 @@ def run(output):
             background = launch('pattern', [str(output / 'wayland-capture-pattern')])
             wait(lambda: 'WAYLAND_CAPTURE_PATTERN_PRESENTED' in (output / 'server-capture-pattern.log').read_text(), 'real fullscreen source')
             assert background.poll() is None
+            control = launch('host-control', [str(output / 'capture-host-probe')])
+            assert control.wait(timeout=20) == 0, 'real host capture control failed'
             denied, port = server('denied', False)
             session, _, error = connect(port)
             if session:

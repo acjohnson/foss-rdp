@@ -32,6 +32,7 @@ cc -shared -fPIC -O2 -D_GNU_SOURCE -I "$source_dir/include" \
   "$source_dir/"*.c scripts/apple/screen-capture-host.c \
   $(pkg-config --cflags --libs libpipewire-0.3 dbus-1) -ldl -lpthread -lm \
   -Wl,-soname,"$output/libcapture-host.so" -Wl,-z,defs -o "$output/libcapture-host.so"
+cc scripts/apple/capture-host-probe.c "$output/libcapture-host.so" -o "$output/capture-host-probe"
 sysroot=/usr/libexec/darling
 sdk="$output/sdk/MacOSX11.3.sdk"
 llvm_bin="${LLVM_BIN:?}"

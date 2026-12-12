@@ -21,6 +21,10 @@ static void frame(const struct darling_screen_capture_frame *source, void *conte
     pthread_mutex_lock(&grab->lock);
     fprintf(stderr, "host capture: locked done=%d source=%ux%u format=%d stride=%u bytes=%zu pixels=%p plane=%p\n", grab->done, source->width, source->height, source->format, source->strides[0], (size_t)source->sizes[0], grab->pixels, source->planes[0]);
     if (!grab->done) {
+        fprintf(stderr, "host capture: source first=%u\n", ((const unsigned char *)source->planes[0])[0]);
+        fprintf(stderr, "host capture: destination first=%u\n", ((unsigned char *)grab->pixels)[0]);
+        ((unsigned char *)grab->pixels)[0] = 0;
+        fprintf(stderr, "host capture: destination writable\n");
         grab->converted = darling_screen_capture_convert_bgra_rect(source, grab->pixels,
             grab->width * 4, grab->width, grab->height, 0, 0, grab->width, grab->height,
             0, 0, grab->width, grab->height) == 0;
