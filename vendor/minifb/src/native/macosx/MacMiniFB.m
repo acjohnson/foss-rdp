@@ -138,6 +138,7 @@ static bool create_shaders() {
     g_pipeline_state = [g_metal_device newRenderPipelineStateWithDescriptor:pipelineStateDescriptor error:&error];
     if (!g_pipeline_state) {
         NSLog(@"Failed to created pipeline state, error %@", error);
+        return false;
     }
 
     return true;

@@ -17,7 +17,9 @@ Local changes:
   that fail current Clang/LLD native executable linking with `-fno-common`.
 - macOS explicitly enables the MTKView backing layer after initialization, sets
   its BGRA8 drawable format and initial drawable size rather than depending on
-  runtime initialization defaults.
+  runtime initialization defaults. Vertex scaling reads current view bounds each
+  draw, avoiding zero cached dimensions when the initial size notification
+  precedes delegate attachment. Shader setup now fails if pipeline creation fails.
 
 The production viewer uses this source on all desktop builds, not a test-only
 patched binary. The Linux keyboard tables and macOS shared Metal declaration

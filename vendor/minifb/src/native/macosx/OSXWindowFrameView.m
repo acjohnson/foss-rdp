@@ -262,6 +262,12 @@ uint32_t upper_power_of_two(uint32_t v) {
     [draw_state->texture replaceRegion:region
                 mipmapLevel:0 withBytes:m_draw_parameters->buffer bytesPerRow:bytesPerRow];
 
+    // The delegate may be attached after MTKView's first size notification.
+    // Use current logical bounds, never a zero/uninitialized cached size.
+    NSSize current_size = view.bounds.size;
+    m_width = current_size.width;
+    m_height = current_size.height;
+
     // Update the vertex buffer
     calculate_scaling(
         draw_state->vertex_buffer.contents,
