@@ -92,7 +92,7 @@ The same Linux app in a narrower window—not a mobile-device screenshot.
 | Client    | Windows, Linux | —             | CLI and Flutter implemented; CI builds |
 | Client    | macOS | — | Flutter release cross-built on Linux (static validation only); native CLI CI/archives suspended |
 | Client    | Android | — | Flutter implemented; CI builds |
-| Client    | iOS | — | Source implemented; Rust static cross-build checks only, no current app packaging/device CI |
+| Client    | iOS | — | Unsigned ARM64 app cross-built on Linux; static app/IPA audits, device runtime untested |
 
 ## Building
 
@@ -304,6 +304,7 @@ with artifacts built by CI:
 | ----- | -------- |
 | `foss-rdp-<version>-linux-x86_64.tar.gz` / `-windows-x86_64.zip` | server + CLI client binaries, `README.md`, `LICENSE` (native Linux/Windows release builds) |
 | `foss-rdp-flutter-android.apk` | Android client (arm64-v8a + x86_64) |
+| `foss-rdp-flutter-ios-unsigned.ipa` | Complete ARM64 iOS 17+ app, built on Linux; requires your own signing/provisioning before installation |
 | `foss-rdp-flutter-linux-x86_64.tar.gz` / `-windows-x86_64.zip` / `-macos-arm64.zip` | Flutter desktop bundles |
 
 The `edge` tag is force-moved to each merge commit, so the release always
@@ -313,12 +314,20 @@ desktop bundles build on PRs; macOS Flutter is cross-built on Linux with genuine
 ARM64 AOT and static audits, not native runtime certification. Desktop shells
 are generated with `flutter create` in CI (never committed).
 
-The rolling release now has six assets. Native macOS server/CLI archives and the
-complete unsigned iOS app are no longer built or published; obsolete copies are
-removed from `edge` on its next successful publication (historical releases are
-untouched). Linux-hosted Apple cross/static checks remain, but do not replace
-native macOS workspace tests, iOS packaging or physical-device validation. See
-[Apple build boundaries](docs/apple-builds.md).
+The pipeline publishes **seven synchronized assets**, including the complete
+unsigned iOS device IPA. The iOS build links a UIKit/Flutter runner, actual Rust
+FFI and production Dart release AOT; static bundle/export/dependency audits and an
+IPA extraction/re-audit gate publication. This is not a static library or debug
+bundle. The first successful `main` run after this change must finish before the
+new IPA appears on `edge`.
+
+**The IPA is unsigned/unprovisioned, not directly installable or App Store-ready.**
+Re-sign its nested frameworks and app with your own valid identity, matching
+provisioning profile and entitlements using trusted iOS signing/installation
+tooling. No signing credentials are supplied or collected by CI. Device
+launch/render/input/streaming remain untested. The SDK is a pinned, Apple-licensed,
+build-only mirror dependency, not part of the download. Native macOS server/CLI
+archives remain suspended. See [Apple build boundaries and iOS signing](docs/apple-builds.md).
 
 ## Repository layout
 
@@ -383,8 +392,8 @@ are artwork, not UI screenshots.
 The macOS Flutter archive is now **compiled and packaged on Linux**: real ARM64
 release AOT, native launcher, Rust FFI, ad-hoc signing, and static bundle/ZIP audits.
 This is build evidence, **not** ARM64 runtime, rendering, complete input, or
-Gatekeeper/notarization validation. No Mac runners remain; iOS app packaging
-and native macOS CLI/tests are currently unprovided. Darling shader compatibility is deferred, not hidden behind a
+Gatekeeper/notarization validation. No Mac runners remain; iOS packaging also runs on Linux, while native
+macOS CLI/tests remain unprovided. Darling shader compatibility is deferred, not hidden behind a
 successful compile. See the [validation record](docs/apple-builds.md).
 
 ### Client load measurements and Linux audio

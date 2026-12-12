@@ -1,0 +1,97 @@
+name: iOS app packaging on Linux (unsigned; static validation)
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-linux-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  aot:
+    name: Linked iOS ARM64 app (Linux; unsigned)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test independent device-platform gate
+        run: python3 -m unittest discover -s scripts -p 'test_ios_*.py'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+          # Its default recursive **/pubspec.lock glob fails in this cross-build
+          # workspace during post-processing. Key the small pub cache explicitly.
+          pub-cache: false
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: ios-pub-${{ runner.os }}-${{ hashFiles('flutter/pubspec.lock') }}
+      - name: Prepare actual production iOS release kernel and matching engine
+        run: |
+          set -o pipefail
+          mkdir ios-aot-results
+          bash scripts/apple/prepare-ios-aot.sh "$GITHUB_WORKSPACE/ios-aot-results" 2>&1 | tee ios-aot-results/prepare.log || {
+            scripts/ci-failure-tail.sh ios-aot-results/prepare.log
+            exit 1
+          }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-linux-device-app
+      - name: Prepare pinned build-only iOS SDK and actual Rust archive
+        run: |
+          set -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18
+          bash scripts/apple/prepare-ios-sdk.sh "$GITHUB_WORKSPACE/ios-aot-results" 2>&1 | tee ios-aot-results/sdk.log || {
+            scripts/ci-failure-tail.sh ios-aot-results/sdk.log
+            exit 1
+          }
+          bash scripts/apple/build-ios-rust.sh "$GITHUB_WORKSPACE/ios-aot-results" 2>&1 | tee ios-aot-results/rust.log || {
+            scripts/ci-failure-tail.sh ios-aot-results/rust.log
+            exit 1
+          }
+      - name: Compile AOT, link native app, audit bundle and IPA on Linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          docker pull ubuntu:26.04
+          docker image inspect ubuntu:26.04 --format '{{json .RepoDigests}}' > ios-aot-results/container-image.json
+          docker run --rm --privileged -v "$GITHUB_WORKSPACE:/workspace" \
+            -e GH_TOKEN -w /workspace ubuntu:26.04 \
+            bash scripts/apple/ios-aot-container.sh 2>&1 | tee ios-aot-results/container.log || {
+            scripts/ci-failure-tail.sh ios-aot-results/container.log
+            exit 1
+          }
+      # Do not let Flutter's broad post-cache glob traverse the build-only SDK
+      # (large symlinked SDK tree). Evidence retains its pinned revision/license.
+      - name: Remove build-only SDK before SDK cache post-processing
+        if: always()
+        run: sudo rm -rf ios-aot-results/sdk
+      - name: Upload static build evidence (not runtime certification)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-linux-release-evidence
+          path: |
+            ios-aot-results/*.json
+            ios-aot-results/*.txt
+            ios-aot-results/*.log
+            ios-aot-results/*.sha256
+          if-no-files-found: warn
+      - name: Upload unsigned iOS app archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: foss-rdp-flutter-ios-unsigned
+          path: ios-aot-results/foss-rdp-flutter-ios-unsigned.ipa
+          if-no-files-found: error

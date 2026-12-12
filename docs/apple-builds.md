@@ -13,14 +13,16 @@ pipeline remains enabled, as do the Linux-hosted Apple experiments and Rust
 cross/static-object checks. A job with “macOS” in its build/product name is not a
 macOS runner: check its `runs-on`, which is Ubuntu for those pipelines.
 
-Removing native runners intentionally suspends native macOS workspace execution,
-macOS Rust server/CLI release archives, and complete iOS app packaging. iOS Rust
-static objects are **not** a packaged app. The rolling edge release has six
-assets rather than eight and removes the two obsolete native-only asset classes
-on its next successful publication. Historical release evidence below remains
-valid for its recorded revision; it does not imply these retired gates still run.
-Runtime/presentation, physical Apple devices, Gatekeeper and notarization are not
-certified by the Linux static checks.
+Native macOS workspace execution and native Rust server/CLI archives remain
+suspended. iOS packaging is now restored through a Linux-hosted linked device-app
+pipeline (see below), not by relabeling static Rust objects. The main publication
+pipeline now requires its successful completion and publishes seven synchronized
+assets, including `foss-rdp-flutter-ios-unsigned.ipa`; its first successful main
+run after merge establishes actual release upload integration. The older iOS ZIP
+and native macOS CLI archives remain obsolete cleanup targets. Historical release
+evidence below describes its recorded revision, not current native test coverage.
+Physical Apple devices, presentation, Gatekeeper, notarization and App Store
+acceptance are not certified by Linux static checks.
 
 ## Current hard block: Flutter's shaders need missing compiler support
 
@@ -628,29 +630,64 @@ The desktop Windows job now explicitly installs and verifies `unzip` before
 Flutter setup; the probe uses the normal package import. Neither fix relaxes
 analysis or release gates, and neither changes the production Dart entrypoint.
 
-## iOS package restoration: Linux-hosted release AOT gate
+## iOS device app packaging and publication on Linux
 
-Restoration starts with a separate Linux workflow,
-`ios-linux-aot.yml`. It builds the production `lib/main.dart` release kernel for
-**iOS**, downloads the matching official `ios-release/artifacts.zip`, and runs
-that archive's iOS-targeting ARM64 snapshot generator under Darling. The existing
-macOS-targeting generator is not substituted. The independent binary audit must
-reject macOS, simulator, x86, static objects, truncated commands and deployment
-requirements newer than the proposed iOS 17 minimum. The engine slice is selected
-from XCFramework metadata rather than by guessing that every ARM64 binary is an
-iPhone binary. Release assets must not contain a debug kernel.
+`ios-linux-release.yml` is called by main CI on PRs and main pushes. It evolves
+PR31's proven iOS AOT gate into full app packaging. All hosted execution is Linux:
 
-This is an intermediate feasibility gate, **not restoration of the release
-package**. Its artifact contains logs/provenance/audits only, not an app download.
-There is no change to the rolling release asset list or its obsolete-iOS cleanup.
-Remaining gates are native UIKit/Flutter runner and actual Rust FFI executable
-linking against an appropriate iOS system ABI, correct flat iOS app/framework
-layout and resources, complete public FFI export retention for
-`DynamicLibrary.process()`, load-command/dependency and archive audits, and
-explicit signing/installation instructions. An unsigned archive is not installable
-without downstream signing/provisioning. Device launch/render/input/streaming and
-physical acceptance cannot be certified by Linux static checks.
+1. Build the production `lib/main.dart` optimized kernel for **iOS**, download the
+   matching official engine and run its **iOS-targeting** ARM64 generator under
+   Darling. The macOS generator is not substituted.
+2. Fetch build-only `iPhoneOS16.5.sdk` from `theos/sdks` at pinned commit
+   `0222fd5413cf4b9af096f37b4621afa2688572f7`. This is a third-party mirror of
+   **Apple-licensed SDK materials**, not open-source replacement headers. Applicable
+   SDK terms still apply; this project does not grant SDK rights or redistribute
+   the SDK in the app. The mirror revision/license are recorded in build evidence.
+3. Cross-compile actual Rust/OpenH264 for ARM64 iOS, compile the production
+   UIKit/Flutter application delegate against device SDK/official engine headers,
+   and link a real `MH_EXECUTE` with LLVM's Mach-O linker. No unresolved-symbol
+   suppression or macOS SDK/platform substitution is used. Every public `frdp_*`
+   export is explicitly retained for `DynamicLibrary.process()`.
+4. Assemble `Payload/foss_rdp_client.app`: native runner, official foreground
+   device `Flutter.framework` (not its simulator/extension-safe variant), actual
+   release `App.framework`, Flutter assets, device metadata/icons, license and
+   `BUILD-VALIDATION.md`. SDK files, static libraries, debug kernels, simulator
+   slices, engine headers and build tools are not shipped.
+5. Independently audit ARM64/device-iOS commands and minimum version, binary
+   kinds, actual executable symbol-table exports, dependencies/rpaths, metadata,
+   assets and absence of build/debug/provisioning artifacts. Build a real `.ipa`
+   (ZIP with a `Payload/` root), extract it and repeat the full app audit.
+6. Upload the audited IPA separately from evidence. The rolling `edge` publisher
+   waits for this reusable job and requires exactly seven release assets, exactly
+   one iOS IPA, and excludes all iOS audit/SDK-provenance evidence. Publication is
+   main-only; PRs build/upload workflow artifacts but do not move `edge`.
 
-Only after a genuine linked app passes those gates should publication and the
-iOS download return. Static Rust libraries, standalone AOT/engine frameworks and
-debug assets must never be presented as that restored app.
+The deployment floor is **iOS 17**, for iPhone and iPad. The 16.5 SDK supplies link
+interfaces; it is not a claim that the app supports iOS 16.5. Initial Linux app
+linking and archive round-trip passed in run
+[48933540412](https://github.com/acjohnson/foss-rdp/actions/runs/48933540412), retaining
+all 14 public FFI functions. Final integrated CI remains the acceptance gate for
+its own revision; first-main publication remains necessary to prove upload.
+
+### Signing and installation boundary
+
+The distributed IPA is **unsigned/unprovisioned**: no developer/distribution
+identity, provisioning profile, App Store submission or device installability is
+claimed. Linker/engine embedded code signatures, if present, are not a substitute
+for your own valid signing/provisioning. Old framework resource signatures are
+removed when their build-only headers/modules are removed.
+
+Use trusted iOS IPA signing/installation tooling with your own Apple-authorized
+identity and provisioning. Inspect `Payload/foss_rdp_client.app/BUILD-VALIDATION.md`
+in the archive first. Provision the app identifier
+`io.github.acjohnson.foss-rdp-client` (or change it consistently when re-signing),
+use entitlements permitted by that profile, sign nested `Flutter.framework` and
+`App.framework` before signing the containing app, then install the resulting
+signed IPA using tooling appropriate to your account/device. No credentials or
+profiles belong in this repository, chat or public CI artifacts. This project
+ships no pre-authorized profile, automated Apple-account login or jailbreak.
+
+**Unvalidated:** physical device launch/rendering, touch/keyboard/input/streaming,
+local-network permission interaction, long-term performance and App Store checks.
+Native audio remains Linux-only; restoration does not add iOS audio support.
+These are real runtime acceptance boundaries, not static build guarantees.

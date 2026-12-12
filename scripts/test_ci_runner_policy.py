@@ -78,9 +78,14 @@ class RunnerPolicy(unittest.TestCase):
             '    strategy:\n      matrix:\n        os: [ubuntu-latest]\n'
             '  unknown:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix: ${{ inputs.matrix }}\n'))
 
-    def test_six_asset_publication_excludes_native_only_archives(self):
+    def test_seven_asset_publication_includes_audited_ios_excludes_evidence(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text()
-        self.assertIn('test "${#assets[@]}" -eq 6', ci)
+        self.assertIn('test "${#assets[@]}" -eq 7', ci)
+        self.assertIn('foss-rdp-flutter-ios-unsigned.ipa', ci)
+        self.assertIn('python3 scripts/collect-release-assets.py dist /tmp/release-assets.txt', ci)
+        self.assertIn('needs: [release-layout]', ci)
+        self.assertIn('flutter-desktop, macos-linux-release, ios-linux-release]', ci)
+        self.assertIn('uses: ./.github/workflows/ios-linux-release.yml', ci)
         self.assertNotIn('name: Build iOS app', ci)
         self.assertNotIn('name: Upload macOS Rust binaries', ci)
         self.assertIn('gh release delete-asset edge "$obsolete" --yes', ci)
