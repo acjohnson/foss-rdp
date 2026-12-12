@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 extern int foss_capture_native_permitted(void);
 extern int foss_capture_native_request(void);
@@ -16,7 +17,9 @@ bool CGRequestScreenCaptureAccess(void) {
     return foss_capture_native_request() == 0;
 }
 CGImageRef CGDisplayCreateImage(CGDirectDisplayID display) {
+    fprintf(stderr, "capture extension: display %u active check\n", display);
     if (!CGPreflightScreenCaptureAccess() || !CGDisplayIsActive(display)) return NULL;
+    fprintf(stderr, "capture extension: display bounds\n");
     CGRect bounds = CGDisplayBounds(display);
     size_t width = CGDisplayPixelsWide(display), height = CGDisplayPixelsHigh(display);
     if (!width || !height || width > 16384 || height > 16384 || width * height > 512 * 1024 * 1024 / 4)
@@ -26,6 +29,7 @@ CGImageRef CGDisplayCreateImage(CGDirectDisplayID display) {
     CGColorSpaceRef space = NULL;
     CGContextRef context = NULL;
     CGImageRef image = NULL;
+    fprintf(stderr, "capture extension: host copy %zux%zu\n", width, height);
     if (foss_capture_native_copy((int32_t)bounds.origin.x, (int32_t)bounds.origin.y, width, height, pixels))
         goto cleanup;
     space = CGColorSpaceCreateDeviceRGB();
