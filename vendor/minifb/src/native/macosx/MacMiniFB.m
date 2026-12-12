@@ -538,6 +538,8 @@ int mfb_update_with_buffer(void* window, void* buffer, uint32_t buf_width, uint3
     [view draw];
     // A manually pumped AppKit loop must commit layer/window updates too;
     // draining NSEvents alone need not fire the run-loop commit observer.
+    [view setNeedsDisplay:YES];
+    [view displayIfNeeded];
     [NSApp updateWindows];
     [CATransaction flush];
     win->draw_parameters->buffer = NULL;
