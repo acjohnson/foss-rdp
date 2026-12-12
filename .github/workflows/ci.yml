@@ -427,6 +427,7 @@ jobs:
           if-no-files-found: error
 
       - name: Precompile native corrected-PCM acceptance
+        if: runner.os == 'Linux'
         run: cargo test -p foss-rdp-core --lib --no-run
 
       - name: Verify Linux system audio through private virtual sinks

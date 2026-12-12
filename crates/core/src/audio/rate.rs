@@ -181,7 +181,10 @@ mod tests {
             let mut offset = 0;
             let mut recording = Vec::new();
             let started = Instant::now();
-            while started.elapsed() < Duration::from_millis(2600) {
+            let mut completed: Option<Instant> = None;
+            // Connection/sink wakeup is asynchronous. Bound startup separately
+            // from the two seconds of PCM and allow the final native tail to drain.
+            while started.elapsed() < Duration::from_secs(8) {
                 playback.poll().unwrap();
                 if offset < bytes.len() {
                     match playback.write(&bytes[offset..]) {
@@ -194,6 +197,12 @@ mod tests {
                     if let Some(packet) = capture.read_packet().unwrap() {
                         recording.extend_from_slice(&packet.data);
                     } else {
+                        break;
+                    }
+                }
+                if offset == bytes.len() {
+                    let done = completed.get_or_insert_with(Instant::now);
+                    if done.elapsed() > Duration::from_millis(500) {
                         break;
                     }
                 }
