@@ -22,7 +22,7 @@ class NativeArchiveTests(unittest.TestCase):
         source = (Path(__file__).parents[1] / 'vendor/minifb/src/native/macosx/MacMiniFB.m').read_text()
         # minifb's public buffer is 0x00RRGGBB, not RGBA. Forwarding its zero
         # high byte makes the genuine GPU surface transparent in a compositor.
-        self.assertIn('return float4(colorSample.rgb, 1.0);', source)
+        self.assertIn('return float4(float(colorSample.r), float(colorSample.g), float(colorSample.b), 1.0);', source)
         self.assertNotIn('return float4(colorSample);', source)
 
     def fixture(self, directory, minimum=13 << 16):

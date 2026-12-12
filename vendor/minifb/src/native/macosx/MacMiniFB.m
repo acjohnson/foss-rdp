@@ -47,7 +47,7 @@ NSString* g_shadersSrc = @
         "const half4 colorSample = colorTexture.sample(textureSampler, input.texcoord);\n"
 
         // minifb pixels are 0RGB: the high byte is ignored, not opacity.
-        "return float4(colorSample.rgb, 1.0);\n"
+        "return float4(float(colorSample.r), float(colorSample.g), float(colorSample.b), 1.0);\n"
         //"return half4(input.texcoord.x, input.texcoord.y, 0.0, 1.0);\n"
     "}\n";
 
