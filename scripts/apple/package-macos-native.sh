@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+output="$(cd "${1:?output directory}" && pwd)"
+mkdir -p "$output/package"
+cp target/aarch64-apple-darwin/release/foss-rdp-{client,server} "$output/package/"
+cp README.md LICENSE "$output/package/"
+cat > "$output/package/BUILD-VALIDATION.md" <<EOF
+# Native macOS ARM64 server/CLI build
+Source: $(git rev-parse HEAD)
+SDK: phracker/MacOSX-SDKs at $(cat "$output/sdk-revision.txt"), MacOSX11.3.sdk.
+Apple-licensed SDK mirror dependency is build-only, not shipped; applicable SDK terms apply.
+Actual ARM64 Mach-O executables, macOS 13+, including the native minifb CLI windowing stack.
+Linker ad-hoc signatures/static code-page and dependency audits, not Developer ID/notarization.
+The macOS server capture/input backends are NOT IMPLEMENTED: a packaged server executable
+is not a working macOS remote-desktop host. Native audio remains Linux-only.
+Supplementary x86_64 macOS binaries/tests execute under Linux-hosted Darling as recorded
+in CI, not as evidence that ARM64 code or Apple's actual runtime executed.
+See docs/apple-builds.md for current automated coverage and remaining execution gaps.
+Actual Apple hardware testing is deferred; not a prerequisite for this build publication.
+EOF
+python3 scripts/apple/audit-macos-native.py "$output/package" "$output/binary-audit.json"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+archive="$output/foss-rdp-$version-macos-arm64.tar.gz"
+tar czf "$archive" -C "$output/package" .
+mkdir "$output/roundtrip"
+tar xzf "$archive" -C "$output/roundtrip"
+python3 scripts/apple/audit-macos-native.py "$output/roundtrip" "$output/archive-audit.json"
+sha256sum "$archive" > "$output/archive.sha256"

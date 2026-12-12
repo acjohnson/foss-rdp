@@ -132,14 +132,20 @@ def run():
         def tool(*args):
             return S.run(['xdotool', *args], env=viewer, capture_output=True, text=True, timeout=5)
         cli = None
-        for kind in ('rust', 'flutter'):
+        # Test-only launcher override allows the actual Darwin CLI under
+        # Darling to reuse the same rendered-pixel/reconnect/input acceptance.
+        frontends = os.environ.get('FOSS_RDP_TEST_FRONTENDS', 'rust,flutter').split(',')
+        assert frontends and all(kind in ('rust', 'flutter') for kind in frontends)
+        for kind in frontends:
             current = server(kind + '-server-1', '#2266aa')
             proxy = BlipProxy(port) if retain else None
             if proxy:
                 proxies.append(proxy)
             connect_port = proxy.port if proxy else port
             if kind == 'rust':
-                args = ['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', str(connect_port)]
+                command = json.loads(os.environ.get('FOSS_RDP_TEST_RUST_COMMAND', '["target/release/foss-rdp-client"]'))
+                assert isinstance(command, list) and command and all(isinstance(arg, str) for arg in command)
+                args = command + ['--host', '127.0.0.1', '--port', str(connect_port)]
                 if not retain:
                     args.append('--view-only')
                 cli = launch(args, kind + '-viewer', env=viewer)

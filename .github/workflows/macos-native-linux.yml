@@ -1,0 +1,86 @@
+name: Native macOS server and CLI on Linux
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-native-linux.yml'
+      - 'scripts/apple/*macos-native*'
+      - 'scripts/test_macos_native.py'
+      - 'scripts/test-client-reconnect.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Native macOS ARM64 archive and x86_64 Darwin acceptance (Linux host)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-native-cli-linux
+      - name: Test native archive audit helpers
+        run: python3 -m unittest discover -s scripts -p 'test_macos_native.py'
+      - name: Cross-build actual native executables and Darwin test suites
+        run: |
+          set -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 llvm-18
+          mkdir macos-native-results
+          bash scripts/apple/build-macos-native.sh "$GITHUB_WORKSPACE/macos-native-results" 2>&1 | tee macos-native-results/build.log || {
+            scripts/ci-failure-tail.sh macos-native-results/build.log
+            exit 1
+          }
+          bash scripts/apple/package-macos-native.sh "$GITHUB_WORKSPACE/macos-native-results"
+      - name: Build actual Linux capture/encode server for cross-platform acceptance
+        run: |
+          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev
+          cargo build --locked --release -p foss-rdp-server
+      - name: Execute Darwin suites and actual native viewer reconnect/input/pixels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          docker pull ubuntu:26.04
+          docker image inspect ubuntu:26.04 --format '{{json .RepoDigests}}' > macos-native-results/container-image.json
+          docker run --rm --privileged -v "$GITHUB_WORKSPACE:/workspace" \
+            -e GH_TOKEN -w /workspace ubuntu:26.04 \
+            bash scripts/apple/macos-native-container.sh 2>&1 | tee macos-native-results/runtime.log || {
+            scripts/ci-failure-tail.sh macos-native-results/runtime.log
+            for log in client-reconnect-results/*/*.log; do scripts/ci-failure-tail.sh "$log"; done
+            exit 1
+          }
+      - name: Remove build-only SDK
+        if: always()
+        run: sudo rm -rf macos-native-results/sdk
+      - name: Upload native macOS build/runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-native-linux-evidence
+          path: |
+            macos-native-results/*.json
+            macos-native-results/*.log
+            macos-native-results/*.txt
+            macos-native-results/*.sha256
+            client-reconnect-results/
+          if-no-files-found: warn
+      - name: Upload ARM64 native archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: foss-rdp-native-macos-arm64
+          path: macos-native-results/foss-rdp-*-macos-arm64.tar.gz
+          if-no-files-found: error
