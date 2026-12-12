@@ -11,6 +11,13 @@
                     defer:(BOOL)flag {
     self = [super initWithContentRect:contentRect styleMask:style backing:backingStoreType defer:flag];
     if (self) {
+        // Do not depend on NSWindow's initializer dispatching through our
+        // setContentView override. Establish the wrapper/child explicitly.
+        if (childContentView == nil) {
+            NSView* content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, contentRect.size.width, contentRect.size.height)];
+            [self setContentView:content];
+            [content release];
+        }
         // Install keyUp monitor to handle keyUp events when Command is pressed
         __block OSXWindow* blockSelf = self;
         keyUpMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyUp
@@ -179,7 +186,7 @@
     bounds.origin = NSZeroPoint;
 
     OSXWindowFrameView* frameView = [super contentView];
-    if (!frameView) {
+    if (![frameView isKindOfClass:[OSXWindowFrameView class]]) {
         [[NSNotificationCenter defaultCenter]
             addObserver:self
             selector:@selector(mainWindowChanged:)

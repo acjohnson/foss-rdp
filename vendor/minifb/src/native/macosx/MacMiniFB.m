@@ -530,9 +530,9 @@ int mfb_update_with_buffer(void* window, void* buffer, uint32_t buf_width, uint3
     MTKView* view = (MTKView*)win->metal_view;
     static bool reported_surface = false;
     if (!reported_surface && win->draw_parameters->buffer && getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
-        NSLog(@"MFB_SURFACE layer=%@ delegate=%@ bounds=%@ drawable=%@ pipeline=%@ buffer=%p",
+        NSLog(@"MFB_SURFACE layer=%@ delegate=%@ bounds=%@ drawable=%@ pipeline=%@ buffer=%p window=%@ parent=%@ layerframe=%@",
               view.layer, view.delegate, NSStringFromRect(view.bounds), view.currentDrawable,
-              g_pipeline_state, win->draw_parameters->buffer);
+              g_pipeline_state, win->draw_parameters->buffer, view.window, view.superview, NSStringFromRect(view.layer.frame));
         reported_surface = true;
     }
     [view draw];
