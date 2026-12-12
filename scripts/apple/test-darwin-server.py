@@ -155,7 +155,7 @@ def run(output):
             background = launch('pattern', [str(output / 'wayland-capture-pattern')])
             wait(lambda: 'WAYLAND_CAPTURE_PATTERN_PRESENTED' in (output / 'server-capture-pattern.log').read_text(), 'real fullscreen source')
             assert background.poll() is None
-            control = launch('host-control', ['gdb', '--batch', '--return-child-result', '-ex', 'run', '-ex', 'thread apply all bt', '--args', str(output / 'capture-host-probe')])
+            control = launch('host-control', ['gdb', '--batch', '--return-child-result', '-ex', 'run', '-ex', 'p $_siginfo', '-ex', 'bt', '-ex', 'p *source', '-ex', 'python addr=int(gdb.parse_and_eval("source->planes[0]")); print("SOURCE_MAPPING"); print("\\n".join(line for line in gdb.execute("info proc mappings",to_string=True).splitlines() if len(line.split()) > 1 and line.split()[0].startswith("0x") and int(line.split()[0],16) <= addr < int(line.split()[1],16)))', '--args', str(output / 'capture-host-probe')])
             assert control.wait(timeout=20) == 0, 'real host capture control failed'
             denied, port = server('denied', False)
             session, _, error = connect(port)
