@@ -627,3 +627,30 @@ hosted image lacked `unzip`, required by Flutter action SDK extraction, and
 The desktop Windows job now explicitly installs and verifies `unzip` before
 Flutter setup; the probe uses the normal package import. Neither fix relaxes
 analysis or release gates, and neither changes the production Dart entrypoint.
+
+## iOS package restoration: Linux-hosted release AOT gate
+
+Restoration starts with a separate Linux workflow,
+`ios-linux-aot.yml`. It builds the production `lib/main.dart` release kernel for
+**iOS**, downloads the matching official `ios-release/artifacts.zip`, and runs
+that archive's iOS-targeting ARM64 snapshot generator under Darling. The existing
+macOS-targeting generator is not substituted. The independent binary audit must
+reject macOS, simulator, x86, static objects, truncated commands and deployment
+requirements newer than the proposed iOS 17 minimum. The engine slice is selected
+from XCFramework metadata rather than by guessing that every ARM64 binary is an
+iPhone binary. Release assets must not contain a debug kernel.
+
+This is an intermediate feasibility gate, **not restoration of the release
+package**. Its artifact contains logs/provenance/audits only, not an app download.
+There is no change to the rolling release asset list or its obsolete-iOS cleanup.
+Remaining gates are native UIKit/Flutter runner and actual Rust FFI executable
+linking against an appropriate iOS system ABI, correct flat iOS app/framework
+layout and resources, complete public FFI export retention for
+`DynamicLibrary.process()`, load-command/dependency and archive audits, and
+explicit signing/installation instructions. An unsigned archive is not installable
+without downstream signing/provisioning. Device launch/render/input/streaming and
+physical acceptance cannot be certified by Linux static checks.
+
+Only after a genuine linked app passes those gates should publication and the
+iOS download return. Static Rust libraries, standalone AOT/engine frameworks and
+debug assets must never be presented as that restored app.
