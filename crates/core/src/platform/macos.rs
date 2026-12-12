@@ -16,7 +16,10 @@ pub fn create_capture(
     display: u32,
 ) -> Result<Box<dyn Capture>, CaptureError> {
     if backend.is_some_and(|name| name != "coregraphics") {
-        return Err(CaptureError::Failed(format!("unknown macOS capture backend: {}", backend.unwrap_or_default())));
+        return Err(CaptureError::Failed(format!(
+            "unknown macOS capture backend: {}",
+            backend.unwrap_or_default()
+        )));
     }
     Ok(Box::new(capture::DisplayCapture::open(display)?))
 }

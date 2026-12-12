@@ -69,11 +69,21 @@ PY
   -syslibroot "$sysroot" -F "$frameworks" -F "$sysroot/System/Library/Frameworks" \
   -rpath @executable_path/../Frameworks -o "$app/Contents/MacOS/foss_rdp_client" \
   "$output/release-runner.o" -framework FlutterMacOS -framework AppKit -framework Foundation -lobjc -lSystem
+# Export only the documented client ABI. A Rust static archive also contains
+# unused server backends; do not export or retain them in a client dylib.
+python3 - "$output" <<'PYFFI'
+from pathlib import Path
+import re, sys
+exports = sorted({'_' + name for name in re.findall(r'\b(frdp_\w+)\s*\(', Path('crates/ffi/include/foss_rdp.h').read_text())})
+assert exports
+(Path(sys.argv[1]) / 'macos-ffi-exports.txt').write_text('\n'.join(exports) + '\n')
+PYFFI
 # Link the actual Rust/OpenH264 ARM64 archive against the open Darwin sysroot.
 "$llvm_bin/ld64.lld" -dylib -arch arm64 -platform_version macos 13.0 13.0 \
   -syslibroot "$sysroot" -F "$sysroot/System/Library/Frameworks" \
   -install_name @rpath/libfoss_rdp_ffi.dylib -compatibility_version 1.0 -current_version 1.0 \
   -o "$frameworks/libfoss_rdp_ffi.dylib" -force_load "$output/libfoss_rdp_ffi.a" \
+  -dead_strip -exported_symbols_list "$output/macos-ffi-exports.txt" \
   -lSystem -lc++ -liconv -lresolv -framework Security
 "$llvm_bin/llvm-nm" --defined-only --extern-only "$frameworks/libfoss_rdp_ffi.dylib" > "$output/release-ffi-exports.txt"
 python3 - "$output/release-ffi-exports.txt" <<'PYEXPORT'
