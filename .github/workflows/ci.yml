@@ -608,8 +608,8 @@ jobs:
           if-no-files-found: error
 
   # Production ARM64 Flutter compilation/signing/static archive audits run on
-  # Linux. Native Apple runtime/workspace tests, native macOS CLI archives and
-  # iOS device runtime tests remain unprovided; both app packages build on Linux.
+  # Linux. Native ARM64 executable audits plus supplementary x86_64 Darwin
+  # compatibility acceptance also run on Linux; no Apple hardware claims.
   macos-linux-release:
     name: macOS Flutter release (Linux host; static validation only)
     uses: ./.github/workflows/macos-linux-release.yml
@@ -618,9 +618,13 @@ jobs:
     name: iOS Flutter app (Linux host; unsigned, static validation only)
     uses: ./.github/workflows/ios-linux-release.yml
 
+  macos-native-linux:
+    name: Native macOS Rust archive (Linux x86 host)
+    uses: ./.github/workflows/macos-native-linux.yml
+
   release-layout:
-    name: Release inventory (dry-run, including unsigned iOS IPA)
-    needs: [rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release]
+    name: Release inventory (dry-run, native macOS and unsigned iOS IPA)
+    needs: [rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release, macos-native-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -655,18 +659,20 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           python3 scripts/collect-release-assets.py dist /tmp/release-assets.txt
           mapfile -t assets < /tmp/release-assets.txt
-          # Seven synchronized assets, including the complete unsigned iOS IPA.
+          # Eight synchronized assets, including native macOS and complete unsigned iOS IPA.
           # Build-only SDKs, static archives and audit evidence are never releases.
-          test "${#assets[@]}" -eq 7
+          test "${#assets[@]}" -eq 8
           test "$(find dist -type f -name foss-rdp-flutter-ios-unsigned.ipa | wc -l)" -eq 1
-          test "$(find dist -type f -name 'foss-rdp-*-macos-arm64.tar.gz' | wc -l)" -eq 0
+          test "$(find dist -type f -name 'foss-rdp-*-macos-arm64.tar.gz' | wc -l)" -eq 1
           test "$(find dist -type f -name foss-rdp-flutter-macos-arm64.zip | wc -l)" -eq 1
           git tag -f edge "$GITHUB_SHA"
           git push origin refs/tags/edge --force
           short_sha="${GITHUB_SHA:0:7}"
           notes="Automated build of \`${short_sha}\` merged to main (run ${GITHUB_RUN_ID})."
           notes+=$'\n\n'
-          notes+="Assets: \`foss-rdp-<version>-<platform>\` archives contain the server and CLI client binaries; the \`foss-rdp-flutter-*\` assets are the Flutter clients (Android APK, desktop bundles for Linux/Windows/macOS, and an unsigned iOS device IPA). All builds execute on Linux/Windows hosts; native macOS CLI archives are not produced."
+          notes+="Assets: \`foss-rdp-<version>-<platform>\` archives contain the server and CLI client binaries; the \`foss-rdp-flutter-*\` assets are the Flutter clients (Android APK, desktop bundles for Linux/Windows/macOS, and an unsigned iOS device IPA). All builds execute on Linux/Windows hosts; the native macOS archive contains actual ARM64 Rust executables."
+          notes+=$'\n\n'
+          notes+="Native macOS Rust: ARM64 macOS 13+ server/CLI executables cross-linked on Linux, with ad-hoc signature/dependency/archive audits. Supplementary x86_64 Darwin CLI/shared-session/runtime acceptance uses Darling on Linux, not ARM64 or Apple hardware execution. Server capture/input remain unimplemented and native audio is Linux-only; packaging is not host functional parity. See BUILD-VALIDATION.md and docs/apple-builds.md."
           notes+=$'\n\n'
           notes+="macOS Flutter: built on Linux with genuine ARM64 release AOT and ad-hoc signing; static bundle/ZIP audits only. ARM64 execution, rendering, complete input and Gatekeeper/notarization are unvalidated. See BUILD-VALIDATION.md in the app and docs/apple-builds.md."
           notes+=$'\n\n'
@@ -683,7 +689,7 @@ jobs:
           current_assets="$(gh release view edge --json assets --jq '.assets[].name')"
           while IFS= read -r obsolete; do
             case "$obsolete" in
-              foss-rdp-flutter-ios-unsigned.zip|foss-rdp-*-macos-arm64.tar.gz)
+              foss-rdp-flutter-ios-unsigned.zip)
                 gh release delete-asset edge "$obsolete" --yes ;;
             esac
           done <<< "$current_assets"

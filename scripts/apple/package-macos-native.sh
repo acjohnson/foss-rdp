@@ -15,6 +15,8 @@ The macOS server capture/input backends are NOT IMPLEMENTED: a packaged server e
 is not a working macOS remote-desktop host. Native audio remains Linux-only.
 Supplementary x86_64 macOS binaries/tests execute under Linux-hosted Darling as recorded
 in CI, not as evidence that ARM64 code or Apple's actual runtime executed.
+The disposable runtime uses the documented real Metal diagnostic-key/MPS compute
+extensions from scripts/apple; these x86_64 compatibility additions are not shipped.
 See docs/apple-builds.md for current automated coverage and remaining execution gaps.
 Actual Apple hardware testing is deferred; not a prerequisite for this build publication.
 EOF

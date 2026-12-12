@@ -3,12 +3,6 @@ name: Native macOS server and CLI on Linux
 on:
   workflow_dispatch:
   workflow_call:
-  pull_request:
-    paths:
-      - '.github/workflows/macos-native-linux.yml'
-      - 'scripts/apple/*macos-native*'
-      - 'scripts/test_macos_native.py'
-      - 'scripts/test-client-reconnect.py'
 
 permissions:
   contents: read

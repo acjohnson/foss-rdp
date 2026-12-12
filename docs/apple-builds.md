@@ -13,16 +13,70 @@ pipeline remains enabled, as do the Linux-hosted Apple experiments and Rust
 cross/static-object checks. A job with “macOS” in its build/product name is not a
 macOS runner: check its `runs-on`, which is Ubuntu for those pipelines.
 
-Native macOS workspace execution and native Rust server/CLI archives remain
-suspended. iOS packaging is now restored through a Linux-hosted linked device-app
+Native macOS ARM64 server/CLI archive restoration and x86_64 Darwin compatibility
+execution are being added through a Linux-only, fail-closed pipeline (see below).
+No native macOS ARM64 workspace execution is claimed. iOS packaging is now restored through a Linux-hosted linked device-app
 pipeline (see below), not by relabeling static Rust objects. The main publication
 pipeline now requires its successful completion and publishes seven synchronized
 assets, including `foss-rdp-flutter-ios-unsigned.ipa`; its first successful main
 run after merge establishes actual release upload integration. The older iOS ZIP
-and native macOS CLI archives remain obsolete cleanup targets. Historical release
+remains an obsolete cleanup target; native macOS archive restoration is pending
+its new automated acceptance. Historical release
 evidence below describes its recorded revision, not current native test coverage.
 Physical Apple devices, presentation, Gatekeeper, notarization and App Store
 acceptance are not certified by Linux static checks.
+
+## Native Rust macOS executable restoration (in progress)
+
+`macos-native-linux.yml` cross-links **both actual native Rust executables** for
+ARM64 and supplementary x86_64 on `ubuntu-24.04`. This includes minifb's native
+Objective-C window/Metal stack, not the viewer-disabled FFI build. The SDK is
+`MacOSX11.3.sdk`, sparse-fetched from `phracker/MacOSX-SDKs` at
+`041600eda65c6a668f66cb7d56b7d1da3e8bcc93`; Apple's SDK license applies to this
+build-only dependency. It is removed before uploading evidence and is never
+included in the archive. ARM64 deployment is macOS 13+, x86_64 compatibility
+execution targets macOS 10.15+. Neither requires a macOS-hosted runner.
+
+The native package audit requires ARM64 macOS Mach-O **executables**, correct
+minimum deployment, valid ad-hoc CodeDirectory page hashes, only system dylib /
+framework dependencies, no runtime search paths and an exact five-file inventory.
+It repeats the audit after a tar round-trip. Cross-linking exposed and fixed a
+real vendored minifb duplicate Metal-device definition; see its patch ledger.
+
+[Run 48982478259](https://github.com/acjohnson/foss-rdp/actions/runs/48982478259)
+proved native ARM64 cross-link/archive audits and **actual x86_64 Darwin CLI and
+shared-session test execution**, plus both executable `--help`/`--version`
+entrypoints, under pinned Darling. The actual production CLI additionally passed
+three real network pings and decoded three H264 frames from Linux X11 capture.
+These are not ARM64 execution claims.
+
+The actual native viewer connects, reconnects to generation two and executes its
+real Metal vertex/fragment pipeline. Optional diagnostic GPU blits proved the
+rendered center changed with the remote source: source `0x00ac4722`, GPU readback
+`0xffa94420`, completed command status 4 with no error. This is **GPU render
+readback, not visible presentation**. The actual X11 root screenshot remained
+gray, and the strict visible-pixel/reconnect gate correctly failed. Initial
+`MTLCreateSystemDefaultDevice` failures were resolved by the same genuine Metal
+backend re-export/diagnostic-key and MPS compute additions used by the existing
+Flutter experiment; none of these x86_64 compatibility additions ship in the
+ARM64 release. Both the upstream direct presentation path and its
+`CAMetalLayerForceOpenGL` fallback have been exercised without a visible-pixel
+pass so far. The pipeline remains fail-closed while investigating composition;
+no timeout or pixel acceptance has been relaxed.
+
+The same pixel/input/restart/retained-control acceptance used by Linux is reused
+with a Darwin launcher, not replaced with mocked session/window success. It uses
+separate capture/viewer X displays and checks the actually composed root screen,
+including auxiliary native layer windows, not just a window's backing pixmap.
+
+This is restoration work, **not macOS host functional parity**: server capture and
+input are still explicit `NotImplemented` backends, and native audio is Linux-only.
+The archive contains `BUILD-VALIDATION.md` disclosing these boundaries. Publication
+inventory integration is configured for eight assets, including
+`foss-rdp-<version>-macos-arm64.tar.gz`, but cannot publish while the new native
+acceptance gate fails. It is not a verified release restoration yet. Physical Mac testing is deferred
+by project direction, not an implementation/publication prerequisite; Gatekeeper,
+notarization and actual Apple-runtime behavior remain separate unmeasured claims.
 
 ## Current hard block: Flutter's shaders need missing compiler support
 
