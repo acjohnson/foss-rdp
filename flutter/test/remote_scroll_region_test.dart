@@ -26,6 +26,21 @@ void main() {
       const Offset(0, -2), const Offset(0, 2), const Offset(-2, 0), const Offset(2, 0)]);
   });
 
+  testWidgets('initial generation discovery does not truncate a gesture', (tester) async {
+    final sent = <Offset>[];
+    Widget region(Object? generation) => RemoteScrollRegion(
+      generation: generation, acceptPosition: (_) => true,
+      sendWheel: sent.add, child: const SizedBox.expand(),
+    );
+    const position = Offset(100, 100);
+    await tester.pumpWidget(region(null));
+    tester.binding.handlePointerEvent(const PointerPanZoomStartEvent(pointer: 11, position: position));
+    await tester.pumpWidget(region(1));
+    tester.binding.handlePointerEvent(const PointerPanZoomUpdateEvent(pointer: 11, position: position, panDelta: Offset(0, 2)));
+    tester.binding.handlePointerEvent(const PointerPanZoomEndEvent(pointer: 11, position: position));
+    expect(sent, [const Offset(0, -2)]);
+  });
+
   testWidgets('reject outside starts, zero/pinch/rotation and invalid deltas; reset on generation', (tester) async {
     final sent = <Offset>[];
     var accepts = false;

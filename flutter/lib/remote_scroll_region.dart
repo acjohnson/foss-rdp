@@ -27,7 +27,12 @@ class _RemoteScrollRegionState extends State<RemoteScrollRegion> {
   @override
   void didUpdateWidget(RemoteScrollRegion oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.generation != oldWidget.generation) _active.clear();
+    // The first diagnostics snapshot discovers the already-active generation;
+    // it is not a reconnect and must not cut off an in-progress first gesture.
+    if (oldWidget.generation != null &&
+        widget.generation != oldWidget.generation) {
+      _active.clear();
+    }
   }
 
   void _send(PointerEvent event, Offset delta) {
