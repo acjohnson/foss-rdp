@@ -7,7 +7,7 @@ apt-get update
 apt-get install -y sudo gh ca-certificates curl unzip git file python3 clang lld llvm dbus-x11 \
   xvfb xauth x11-xserver-utils xdotool imagemagick libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 vulkan-tools \
   libpipewire-0.3-0 libxkbcommon0 libwayland-client0 pipewire wireplumber sway swaybg \
-  xdg-desktop-portal xdg-desktop-portal-wlr
+  xdg-desktop-portal xdg-desktop-portal-wlr libglib2.0-bin
 DARLING_INSTALL_TOOLS=0 bash scripts/apple/install-darling.sh /tmp/darling-native gui nightly
 unset GH_TOKEN GITHUB_TOKEN
 vulkaninfo --summary > macos-native-results/vulkan-summary.txt 2>&1

@@ -126,7 +126,7 @@ def run(output):
             (config / 'xdg-desktop-portal-wlr').mkdir()
             (config / 'xdg-desktop-portal-wlr/config').write_text('[screencast]\nchooser_type=none\nmax_fps=15\n')
             sway = Path(runtime) / 'sway.conf'
-            sway.write_text('output HEADLESS-1 mode 640x480\noutput * bg #222222 solid_color\n')
+            sway.write_text('xwayland disable\noutput HEADLESS-1 mode 640x480\noutput * bg #222222 solid_color\n')
             launch('pipewire', ['pipewire'])
             wait(lambda: Path(runtime, 'pipewire-0').exists(), 'PipeWire socket')
             launch('wireplumber', ['wireplumber'])
