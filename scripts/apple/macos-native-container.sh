@@ -6,7 +6,7 @@ failure() {
 from pathlib import Path
 import sys
 path=Path('macos-native-results/runtime.log')
-text=path.read_text(errors='replace')[-7000:] if path.exists() else 'runtime log unavailable'
+text=path.read_text(errors='replace')[-2800:] if path.exists() else 'runtime log unavailable'
 print('::error::Native runtime failure '+sys.argv[1]+': '+text.replace('%','%25').replace('\n','%0A').replace('\r','%0D'),flush=True)
 PYFAIL
 }

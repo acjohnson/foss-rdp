@@ -37,6 +37,8 @@ for index,exe in enumerate(sorted(set(executables))):
     (out/f'darwin-suite-{index}.log').write_text(text)
     print(text,flush=True)
     counts=re.search(r'test result: ok\. ([1-9][0-9]*) passed; (0) failed; ([0-9]+) ignored;',text)
+    if result.returncode!=0 or not counts:
+        print('::error::Actual Darwin suite '+str(exe)+': '+text[-2500:].replace('%','%25').replace('\n','%0A').replace('\r','%0D'),flush=True)
     assert result.returncode==0 and counts, 'actual Darwin test suite did not pass'
     if exe.name.startswith('foss_rdp_core-'):
         assert 'CG_CAPTURE_NATIVE_DENIAL_CHECKED' in text, 'native permission-denial branch was not exercised'
