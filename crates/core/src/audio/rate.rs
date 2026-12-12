@@ -12,6 +12,9 @@ pub struct RateStatus {
     pub filtered_queue_us: Option<u64>,
     pub updates: u64,
     pub resets: u64,
+    pub invalid_timing_observations: u64,
+    pub queue_drop_events: u64,
+    pub sequence_gap_events: u64,
     pub input_frames: u64,
     pub output_frames: u64,
     pub shortened_packets: u64,
@@ -44,8 +47,18 @@ impl Control {
         self.credit = 0;
         self.cadence = 0;
     }
+    pub fn queue_drop(&mut self) {
+        self.status.queue_drop_events = self.status.queue_drop_events.saturating_add(1);
+        self.reset();
+    }
+    pub fn sequence_gap(&mut self) {
+        self.status.sequence_gap_events = self.status.sequence_gap_events.saturating_add(1);
+        self.reset();
+    }
     fn observe(&mut self, occupancy_us: Option<i64>) {
         let Some(occupancy) = occupancy_us.filter(|v| *v > 0 && *v <= 200_000) else {
+            self.status.invalid_timing_observations =
+                self.status.invalid_timing_observations.saturating_add(1);
             self.reset();
             return;
         };

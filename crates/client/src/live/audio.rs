@@ -127,8 +127,12 @@ impl Playback {
             if packet.sequence <= last {
                 return Err("audio sequence moved backwards".into());
             }
-            self.status.lock().unwrap_or_else(|e| e.into_inner()).gaps +=
-                packet.sequence - last - 1;
+            let gap = packet.sequence - last - 1;
+            self.status.lock().unwrap_or_else(|e| e.into_inner()).gaps += gap;
+            #[cfg(target_os = "linux")]
+            if let Some(device) = self.device.as_mut().filter(|_| gap != 0) {
+                device.sequence_gap();
+            }
         }
         self.sequence = Some(packet.sequence);
         #[cfg(target_os = "linux")]
@@ -190,6 +194,9 @@ impl Playback {
                     "target_queue_us":timing.rate.target_queue_us,
                     "filtered_queue_us":timing.rate.filtered_queue_us,
                     "updates":timing.rate.updates,"resets":timing.rate.resets,
+                    "invalid_timing_observations":timing.rate.invalid_timing_observations,
+                    "queue_drop_events":timing.rate.queue_drop_events,
+                    "sequence_gap_events":timing.rate.sequence_gap_events,
                     "input_frames":timing.rate.input_frames,"output_frames":timing.rate.output_frames,
                     "shortened_packets":timing.rate.shortened_packets,
                     "lengthened_packets":timing.rate.lengthened_packets}),
@@ -222,6 +229,33 @@ mod tests {
     use super::*;
     use foss_rdp_protocol::audio::AUDIO_PACKET_BYTES;
 
+    #[test]
+    fn sequence_loss_is_counted_independently_of_source_timestamp_noise() {
+        let status = Arc::new(Mutex::new(AudioStatus::default()));
+        status.lock().unwrap().requested = true;
+        let mut playback = Playback::new(Arc::clone(&status));
+        for (sequence, stamp) in [(1, Some(100_000)), (2, Some(0)), (5, None)] {
+            assert!(!playback
+                .packet(AudioPacket {
+                    sequence,
+                    pts_us: 1,
+                    sample_time_us: stamp,
+                    data: vec![0; AUDIO_PACKET_BYTES],
+                })
+                .unwrap());
+        }
+        assert_eq!(status.lock().unwrap().gaps, 2);
+        assert!(playback
+            .packet(AudioPacket {
+                sequence: 4,
+                pts_us: 1,
+                sample_time_us: None,
+                data: vec![0; AUDIO_PACKET_BYTES],
+            })
+            .is_err());
+        playback.stop();
+        assert!(playback.sequence.is_none());
+    }
     #[test]
     fn clock_is_absent_before_native_data_and_cleared_on_stop_or_error() {
         let status = Arc::new(Mutex::new(AudioStatus::default()));
