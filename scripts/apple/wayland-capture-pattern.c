@@ -44,6 +44,7 @@ static void presented(void *data, struct wl_callback *callback, uint32_t time) {
     callback = wl_surface_frame(surface);
     wl_callback_add_listener(callback, &frame_listener, NULL);
     static unsigned int tick;
+    if (tick == 1) { puts("WAYLAND_CAPTURE_PATTERN_ANIMATING"); fflush(stdout); }
     wl_surface_attach(surface, (++tick & 1) ? alternate : buffer, 0, 0);
     /* Immutable alternating SHM buffers: genuine animation without writing a
      * buffer while the compositor owns it. Pixel variation stays below the

@@ -153,7 +153,7 @@ def run(output):
                     return False
             wait(portal_ready, 'actual ScreenCast portal')
             background = launch('pattern', [str(output / 'wayland-capture-pattern')])
-            wait(lambda: 'WAYLAND_CAPTURE_PATTERN_PRESENTED' in (output / 'server-capture-pattern.log').read_text(), 'real fullscreen source')
+            wait(lambda: 'WAYLAND_CAPTURE_PATTERN_ANIMATING' in (output / 'server-capture-pattern.log').read_text(), 'real fullscreen source')
             assert background.poll() is None
             control = launch('host-control', [str(output / 'capture-host-probe')])
             assert control.wait(timeout=20) == 0, 'real host capture control failed'
