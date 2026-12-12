@@ -3,6 +3,7 @@
 #include <Cocoa/Cocoa.h>
 #include <Carbon/Carbon.h>
 #include <MetalKit/MetalKit.h>
+#include <QuartzCore/QuartzCore.h>
 #include <unistd.h>
 
 extern id<MTLCommandQueue> g_command_queue;
@@ -535,6 +536,10 @@ int mfb_update_with_buffer(void* window, void* buffer, uint32_t buf_width, uint3
         reported_surface = true;
     }
     [view draw];
+    // A manually pumped AppKit loop must commit layer/window updates too;
+    // draining NSEvents alone need not fire the run-loop commit observer.
+    [NSApp updateWindows];
+    [CATransaction flush];
     win->draw_parameters->buffer = NULL;
 
     return state;
