@@ -162,10 +162,17 @@ trusted network, or bind to loopback and use a secure tunnel.
 | `--display` | Force a display index instead of accepting the client's choice |
 | `--capture-backend`, `--input-backend` | Choose `auto` or a supported platform backend (Linux: `x11` / `wayland`; Windows: `dxgi` capture / `sendinput` input) |
 | `--no-input` | View-only server: ignore all remote input |
+| `--request-capture-permission` | macOS only: request Screen Recording locally **before listening**; network peers cannot request a prompt |
 | `--log` | tracing filter, e.g. `info` or `foss_rdp_server=debug` |
 
-macOS has initial permission-gated CoreGraphics capture; its native server input
-is not yet implemented. Wayland's portal chooses the
+macOS has permission-gated `coregraphics` capture; its native server input
+is not yet implemented. For a view-only session, grant Screen Recording locally
+in System Settings, or explicitly start with
+`foss-rdp-server --request-capture-permission --no-input --no-audio`.
+Without permission, capture fails closed rather than prompting a remote peer.
+The [Linux-hosted Darwin acceptance gate](docs/apple-builds.md#real-macos-server-streaming-acceptance-linux-x86-host)
+requires real desktop capture through the production H.264 server and client
+decoder; this is compatibility-runtime evidence, not Apple TCC or ARM64 execution. Wayland's portal chooses the
 screen and ignores the display index; it may ask for local consent. X11 uses
 the index as a screen number, while Windows uses a DXGI output index. Capture
 and input backends can be selected independently. Some portal configurations

@@ -218,9 +218,10 @@ def run(output):
             for file in files:
                 file.close()
             (output / 'darwin-server-capture.json').write_text(json.dumps(report, indent=2) + '\n')
-            for path in sorted(output.glob('server-capture-*.log')):
+            if report['passed']:
+                print('::notice::Actual Darwin server capture/encode -> Linux FFI decode passed ' + json.dumps(report), flush=True)
+            for path in ([] if report['passed'] else sorted(output.glob('server-capture-*.log'))):
                 print('::notice::' + path.name + ': ' + path.read_text(errors='replace')[-5000:].replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D'), flush=True)
-    print('::notice::Actual Darwin server capture/encode -> Linux FFI decode passed ' + json.dumps(report), flush=True)
 
 
 if __name__ == '__main__':

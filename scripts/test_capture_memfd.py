@@ -2,12 +2,13 @@
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 class CaptureMemfdTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which('cc'), 'requires a C compiler')
+    @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('cc'), 'Linux runtime C control')
     def test_readonly_mapping_and_invalid_ranges(self):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as directory:
