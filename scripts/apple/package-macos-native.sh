@@ -11,8 +11,9 @@ SDK: phracker/MacOSX-SDKs at $(cat "$output/sdk-revision.txt"), MacOSX11.3.sdk.
 Apple-licensed SDK mirror dependency is build-only, not shipped; applicable SDK terms apply.
 Actual ARM64 Mach-O executables, macOS 13+, including the native minifb CLI windowing stack.
 Linker ad-hoc signatures/static code-page and dependency audits, not Developer ID/notarization.
-The macOS server capture/input backends are NOT IMPLEMENTED: a packaged server executable
-is not a working macOS remote-desktop host. Native audio remains Linux-only.
+The macOS server has a CoreGraphics display capture implementation requiring pre-granted
+Screen Recording permission. Native input is NOT IMPLEMENTED; capture runtime parity
+is still under validation, so this is not a certified macOS remote-desktop host. Native audio remains Linux-only.
 Supplementary x86_64 macOS binaries/tests execute under Linux-hosted Darling as recorded
 in CI, not as evidence that ARM64 code or Apple's actual runtime executed.
 Publication requires real Darwin CLI/shared-session suites, network pings/H264 decode,

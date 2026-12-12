@@ -45,7 +45,7 @@ EOF
   export "CARGO_TARGET_${upper}_LINKER=$output/$architecture-link"
   cargo build --locked --release -p foss-rdp-client -p foss-rdp-server --target "$target"
   if [ "$architecture" = x86_64 ]; then
-    cargo test --locked --release -p foss-rdp-client --lib --bins --target "$target" --no-run --message-format=json > "$output/darwin-tests.jsonl"
+    cargo test --locked --release -p foss-rdp-client -p foss-rdp-core --lib --bins --target "$target" --no-run --message-format=json > "$output/darwin-tests.jsonl"
   fi
 done
 
