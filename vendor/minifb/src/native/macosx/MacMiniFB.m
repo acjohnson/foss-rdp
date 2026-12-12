@@ -253,6 +253,11 @@ void* mfb_open(const char* name, int width, int height, uint32_t flags, int scal
     // Some AppKit-compatible runtimes reset wantsLayer in NSView's init.
     view.wantsLayer = YES;
     view.layer.opaque = YES;
+    if (getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
+        NSLog(@"MFB_INITIAL_LAYER opacity=%g alpha=%g hidden=%d", view.layer.opacity, view.alphaValue, view.layer.hidden);
+    }
+    // The viewer's 0RGB surface is fully visible, not a translucent overlay.
+    view.layer.opacity = 1.0;
     view.device = g_metal_device;
     view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
     if (getenv("FOSS_RDP_METAL_DIAGNOSTICS")) view.framebufferOnly = NO;

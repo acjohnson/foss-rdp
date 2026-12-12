@@ -43,8 +43,8 @@
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if (argc != 2 || (strcmp(argv[1], "bitmap") && strcmp(argv[1], "layer") && strcmp(argv[1], "metal") && strcmp(argv[1], "mtk") && strcmp(argv[1], "mtk-nested"))) return 2;
-        BOOL mtkMode = !strcmp(argv[1], "mtk") || !strcmp(argv[1], "mtk-nested");
+        if (argc != 2 || (strcmp(argv[1], "bitmap") && strcmp(argv[1], "layer") && strcmp(argv[1], "metal") && strcmp(argv[1], "mtk") && strcmp(argv[1], "mtk-nested") && strcmp(argv[1], "mtk-visible"))) return 2;
+        BOOL mtkMode = !strcmp(argv[1], "mtk") || !strcmp(argv[1], "mtk-nested") || !strcmp(argv[1], "mtk-visible");
         BOOL metalMode = !strcmp(argv[1], "metal");
         BOOL layered = strcmp(argv[1], "bitmap") != 0;
         NSApplication *app = [NSApplication sharedApplication];
@@ -72,6 +72,8 @@ int main(int argc, const char **argv) {
         ProbeMetalDelegate *delegate = nil;
         if (mtkMode) {
             mtk = [[MTKView alloc] initWithFrame:NSMakeRect(0,0,320,240)];
+            NSLog(@"MTK_INITIAL_LAYER opacity=%g alpha=%g hidden=%d", mtk.layer.opacity, mtk.alphaValue, mtk.layer.hidden);
+            if (!strcmp(argv[1], "mtk-visible")) mtk.layer.opacity = 1.0;
             mtk.device = MTLCreateSystemDefaultDevice();
             mtk.paused = YES;
             delegate = [ProbeMetalDelegate new];
