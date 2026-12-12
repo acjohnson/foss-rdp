@@ -619,12 +619,24 @@ jobs:
     name: iOS Flutter app (Linux host; unsigned, static validation only)
     uses: ./.github/workflows/ios-linux-release.yml
 
+  release-layout:
+    name: Release inventory (dry-run, including unsigned iOS IPA)
+    needs: [rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Validate the actual synchronized artifact set without publishing
+        run: python3 scripts/collect-release-assets.py dist /tmp/release-assets.txt
+
   # Every merge to main moves the rolling `edge` prerelease to the merge
   # commit and refreshes its assets with everything built above.
   publish:
     name: Publish edge release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release]
+    needs: [release-layout]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -642,7 +654,8 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          mapfile -t assets < <(find dist -type f ! -path '*/resolved-cargo-lock/*' ! -path '*/m4-stream-baseline/*' ! -path '*/macos-linux-release-evidence/*' ! -path '*/ios-linux-release-evidence/*' ! -path '*/client-screenshots/*' ! -path '*/client-timing-evidence/*' ! -path '*/linux-audio-evidence/*' ! -path '*/client-reconnect-evidence/*' | sort)
+          python3 scripts/collect-release-assets.py dist /tmp/release-assets.txt
+          mapfile -t assets < /tmp/release-assets.txt
           # Seven synchronized assets, including the complete unsigned iOS IPA.
           # Build-only SDKs, static archives and audit evidence are never releases.
           test "${#assets[@]}" -eq 7
