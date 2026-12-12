@@ -32,6 +32,23 @@ needle='\t\tout->planes[i] = (uint8_t *) plane->data + offset;'
 assert text.count(needle)==1
 text=text.replace(needle, '\t\tif (stream->config.capture && plane->type == SPA_DATA_MemFd\n\t\t\t&& !(plane->flags & SPA_DATA_FLAG_READABLE)\n\t\t\t&& foss_capture_readable_memfd(plane->data, plane->maxsize, plane->fd, plane->mapoffset))\n\t\t\tcontinue;\n'+needle)
 text='extern int foss_capture_readable_memfd(void *, unsigned int, long, unsigned int);\n'+text
+# Use the authorized portal core, not new_simple's unrelated default core.
+old='\tstream->stream = pw_stream_new_simple(pw_thread_loop_get_loop(stream->loop),\n\t\tname, props, &stream_events, stream);'
+assert text.count(old)==1
+text=text.replace('\tstruct pw_stream* stream;','\tstruct pw_stream* stream;\n\tstruct spa_hook listener;')
+text=text.replace(old, '\tstream->stream = pw_stream_new(stream->core, name, props);\n\tif (stream->stream)\n\t\tpw_stream_add_listener(stream->stream, &stream->listener, &stream_events, stream);')
+path.write_text(text)
+# dup() is not a fresh PipeWire connection: disconnecting one snapshot consumes
+# that socket. Request another remote FD on the SAME already-authorized session.
+path=root/'screencast_portal.c'
+with path.open('a') as file:
+    file.write('\nint foss_capture_fresh_remote(const struct darling_screencast_session *session) {\n\tint fd = -1;\n\tif (!session || open_remote(&session->api, session->connection, session->handle, &fd) != DARLING_SCREENCAST_OK) return -1;\n\treturn fd;\n}\n')
+path=root/'screen_capture_backend.c'
+text=path.read_text()
+old='fd = dup(darling_screencast_session_fd(portal_sessions[show_cursor ? 1 : 0].session));'
+assert text.count(old)==1
+text=text.replace(old, 'fd = foss_capture_fresh_remote(portal_sessions[show_cursor ? 1 : 0].session);')
+text='struct darling_screencast_session;\nextern int foss_capture_fresh_remote(const struct darling_screencast_session *);\n'+text
 path.write_text(text)
 (root/'revision.txt').write_text(revision+'\n')
 PY
