@@ -55,11 +55,12 @@ impl AudioSession {
             // even without overload. Only full-queue PCM is discarded.
             for _ in 0..32 {
                 match capture.read_packet().map_err(|e| e.to_string())? {
-                    Some(data) => {
+                    Some(captured) => {
                         let packet = AudioPacket {
                             sequence: self.sequence,
                             pts_us: foss_rdp_core::capture::now_us(),
-                            data,
+                            data: captured.data,
+                            sample_time_us: captured.sample_time_us,
                         };
                         self.sequence += 1;
                         let _ = tx.try_send(ServerMessage::AudioPacket { packet });

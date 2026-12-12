@@ -203,7 +203,8 @@ def run():
                              and media['latest_server_stamp_gap_video_minus_audio_us'] is not None
                              and report['audio']['playback_clock'] is not None
                              and report['audio']['playback_clock']['stream_time_us'] is not None
-                             and report['audio']['playback_clock']['backend_latency_us'] is not None)
+                             and report['audio']['playback_clock']['backend_latency_us'] is not None
+                             and report['audio']['playback_clock']['estimated_server_sample_time_us'] is not None)
                     return report if ready else None
                 progress(f'cycle {cycle} playback requested')
                 try:
@@ -232,9 +233,13 @@ def run():
                 assert clock['submitted_frames'] > 0
                 assert 0 <= clock['application_queue_frames'] <= 4800
                 first_time = clock['stream_time_us']
+                first_source = clock['estimated_server_sample_time_us']
+                assert first_source >= 0
                 def advancing_clock():
                     current = snapshot()['audio']['playback_clock']
-                    return current and current['stream_time_us'] is not None and current['stream_time_us'] > first_time
+                    return (current and current['stream_time_us'] is not None and current['stream_time_us'] > first_time
+                            and current['estimated_server_sample_time_us'] is not None
+                            and current['estimated_server_sample_time_us'] > first_source)
                 wait_for(advancing_clock, 3)
 
                 assert api.frdp_session_set_audio(session, 0) == 0

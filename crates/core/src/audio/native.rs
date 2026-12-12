@@ -12,7 +12,7 @@ type Ptr = *mut c_void;
 // Apply fragsize/tlength to the device as well as the per-stream queue. Without
 // this flag a source may deliver multi-second bursts into a short record queue.
 const ADJUST_LATENCY: c_int = 0x2000;
-const PLAYBACK_TIMING: c_int = 0x0002 | 0x0008; // INTERPOLATE_TIMING | AUTO_TIMING_UPDATE
+const STREAM_TIMING: c_int = 0x0002 | 0x0008; // INTERPOLATE_TIMING | AUTO_TIMING_UPDATE
 
 fn signed_latency(value: u64, negative: bool) -> i64 {
     let value = if negative {
@@ -184,14 +184,14 @@ impl Stream {
                             self.stream,
                             monitor.as_ptr(),
                             &attr,
-                            ADJUST_LATENCY,
+                            ADJUST_LATENCY | STREAM_TIMING,
                         )
                     } else {
                         (self.api.pa_stream_connect_playback)(
                             self.stream,
                             ptr::null(),
                             &attr,
-                            ADJUST_LATENCY | PLAYBACK_TIMING,
+                            ADJUST_LATENCY | STREAM_TIMING,
                             ptr::null_mut(),
                             ptr::null_mut(),
                         )
@@ -221,7 +221,7 @@ impl Stream {
         if !self.ready {
             return (None, None);
         }
-        // SAFETY: unique owner and ready playback stream, correctly sized
+        // SAFETY: unique owner and ready stream, correctly sized
         // output pointers. NODATA is normal; never substitute zero as a sample.
         unsafe {
             let mut time = 0;
@@ -233,6 +233,16 @@ impl Stream {
                     .then(|| signed_latency(latency, negative != 0));
             (time, latency)
         }
+    }
+    /// Estimate the time of the next unconsumed sample, accounting for a
+    /// partially consumed peek block. Capture latency includes the native read
+    /// queue but not this owner-local offset. Invalid/early timing stays absent.
+    pub fn capture_sample_time(&mut self) -> Option<u64> {
+        let (_, latency) = self.timing();
+        let now = crate::capture::now_us() as i128;
+        let offset = self.peek_offset as i128 * 1_000_000 / 192_000;
+        let sample = now - latency? as i128 + offset;
+        u64::try_from(sample).ok()
     }
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if !self.ready {

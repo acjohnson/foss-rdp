@@ -188,3 +188,30 @@ stream and clear on mute/stop/error/reconnect. This clock is explicitly labeled
 `native_server_estimate_not_physical_presentation`. It is not lip-sync error,
 physical speaker position or a clock directly comparable to server video PTS.
 This step does not yet change scheduling, resample audio or correct A/V skew.
+
+## Source sample timestamp mapping
+
+New servers optionally include `sample_time_us` with each PCM packet: the
+estimated server-clock time of its first sample, computed from native recording
+latency (including the native read queue), with owner-local partial-peek offset
+accounted for. It is **not a hardware timestamp**. Negative/out-of-range startup
+results are omitted; packets without native timing remain playable. `pts_us`
+keeps its old collection-time meaning, and no optional-field negotiation or new
+PCM format is required: old readers ignore the field, new readers accept its
+absence. Source estimates may jitter or be corrected; hidden backend data loss
+cannot be certified from this estimate.
+
+The receiver's `audio.playback_clock.estimated_server_sample_time_us` maps its
+native clock through an actually written, timestamped sample span back into that
+server clock domain. A maximum of 128 metadata-only spans is retained, independent
+of session length. Partial writes advance the packet's sample-time offset.
+Overflow/stale packet removal never manufactures a contiguous source timeline.
+The mapping is absent outside a covered span, when timing is missing, or at
+zero/negative native latency; it does not extrapolate across underruns. Timing
+corrections can overlap span estimates; the newest covering estimate wins.
+
+This finally supplies a common-domain **estimate** for future video scheduling;
+it does not yet hold/drop video, resample audio or enable an A/V correction loop.
+Native estimates, collection timestamps and physical screen/speaker timestamps
+remain distinct. Both peers must be updated to obtain source mapping; audio still
+works without it. Playback restart/mute/error/reconnect clears the mapping.
