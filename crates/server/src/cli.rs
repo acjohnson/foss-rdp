@@ -17,8 +17,9 @@ OPTIONS:
       --bitrate BPS           H.264 bitrate in bits/sec (default 8000000)
       --name NAME             Server name announced to clients
       --display N             Force a display index instead of the client's selection
-      --capture-backend NAME  auto, x11, wayland, dxgi, or screenkit (platform-dependent)
+      --capture-backend NAME  auto, x11, wayland, dxgi, or coregraphics (platform-dependent)
       --input-backend NAME    auto, x11, wayland, sendinput, or cgevent (platform-dependent)
+      --request-capture-permission  Request Screen Recording locally before listening (macOS)
       --no-input              Ignore all remote input (view-only)
       --audio-monitor NAME    Choose Linux output .monitor (default: default output)
       --no-audio              Disable system-output audio
@@ -31,6 +32,11 @@ This server has no authentication or encryption: use only on a trusted network.
 ";
 
 const SPECS: &[OptionSpec] = &[
+    OptionSpec {
+        name: "request-capture-permission",
+        short: None,
+        takes_value: false,
+    },
     OptionSpec {
         name: "no-audio",
         short: None,
@@ -128,6 +134,7 @@ pub struct Config {
     pub capture_backend: Option<String>,
     pub input_backend: Option<String>,
     pub no_input: bool,
+    pub request_capture_permission: bool,
     pub audio_monitor: Option<String>,
     pub log: String,
 }
@@ -240,6 +247,9 @@ where
             return Err("--audio-monitor is Linux-only".into());
         }
     }
+    if args.flag("request-capture-permission") && !cfg!(target_os = "macos") {
+        return Err("--request-capture-permission is macOS-only".into());
+    }
     Ok(Action::Run(Config {
         address: endpoint.address(),
         fps,
@@ -249,6 +259,7 @@ where
         capture_backend,
         input_backend,
         no_input: args.flag("no-input"),
+        request_capture_permission: args.flag("request-capture-permission"),
         audio_monitor,
         log,
     }))
@@ -295,6 +306,19 @@ mod tests {
         })? {
             Action::Run(config) => Ok(config),
             _ => Err("expected config".into()),
+        }
+    }
+
+    #[test]
+    fn capture_consent_is_explicit_local_and_platform_scoped() {
+        assert!(!config(&[], &[]).unwrap().request_capture_permission);
+        assert!(!config(&[], &[("FOSS_RDP_REQUEST_CAPTURE_PERMISSION", "1")])
+            .unwrap().request_capture_permission);
+        let requested = config(&["--request-capture-permission"], &[]);
+        if cfg!(target_os = "macos") {
+            assert!(requested.unwrap().request_capture_permission);
+        } else {
+            assert!(requested.unwrap_err().contains("macOS-only"));
         }
     }
 

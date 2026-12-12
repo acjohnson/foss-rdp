@@ -58,3 +58,5 @@ export FOSS_RDP_TEST_FRONTENDS=rust
 export FOSS_RDP_TEST_RUST_COMMAND="[\"darling\",\"shell\",\"/Volumes/SystemRoot$PWD/target/x86_64-apple-darwin/release/foss-rdp-client\"]"
 python3 -u scripts/test-client-reconnect.py
 python3 -u scripts/test-client-reconnect.py --retain
+
+python3 -u scripts/apple/test-darwin-server.py "$output"
