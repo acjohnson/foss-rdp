@@ -200,7 +200,10 @@ def run():
                     ready = (report['audio']['received_packets'] >= 150 and frames >= 3
                              and media['audio']['observations'] >= 150
                              and media['video']['observations'] >= 3
-                             and media['latest_server_stamp_gap_video_minus_audio_us'] is not None)
+                             and media['latest_server_stamp_gap_video_minus_audio_us'] is not None
+                             and report['audio']['playback_clock'] is not None
+                             and report['audio']['playback_clock']['stream_time_us'] is not None
+                             and report['audio']['playback_clock']['backend_latency_us'] is not None)
                     return report if ready else None
                 progress(f'cycle {cycle} playback requested')
                 try:
@@ -223,8 +226,20 @@ def run():
                 assert media['video']['observations'] >= 3
                 assert media['latest_server_stamp_gap_video_minus_audio_us'] is not None
 
+                clock = report['audio']['playback_clock']
+                assert clock['measurement'] == 'native_server_estimate_not_physical_presentation'
+                assert clock['sample_rate_hz'] == 48000
+                assert clock['submitted_frames'] > 0
+                assert 0 <= clock['application_queue_frames'] <= 4800
+                first_time = clock['stream_time_us']
+                def advancing_clock():
+                    current = snapshot()['audio']['playback_clock']
+                    return current and current['stream_time_us'] is not None and current['stream_time_us'] > first_time
+                wait_for(advancing_clock, 3)
+
                 assert api.frdp_session_set_audio(session, 0) == 0
                 wait_for(lambda: not snapshot()['audio']['playing'])
+                assert snapshot()['audio']['playback_clock'] is None
                 progress(f'cycle {cycle} muted')
                 wait_for(lambda: snapshot()['media_timing']['audio']['observations'] == 0)
 
@@ -253,6 +268,7 @@ def run():
                     pulse.terminate()
                     pulse.wait(timeout=5)
                     wait_for(lambda: snapshot()['audio']['error'])
+                    assert snapshot()['audio']['playback_clock'] is None
                     before = frames
                     wait_for(lambda: snapshot() and frames > before, 5)
                 progress(f'cycle {cycle} disconnecting')

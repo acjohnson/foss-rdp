@@ -166,3 +166,25 @@ addresses, absolute clock origins, or resume secrets are exported by these new
 fields. This slice does not alter wire timestamps, scheduling, buffers, or
 physical-device coverage. Common-clock playout and drift correction remain next
 implementation work, not a completed milestone.
+
+## Native playback clock (M4 common-clock prerequisite)
+
+The shared Rust/Flutter `audio.playback_clock` diagnostic is null while inactive.
+When active it contains:
+
+- `stream_time_us`: native server-estimated stream time, monotonically clamped
+  by Pulse and interpolated between asynchronous timing updates; null until available.
+- `backend_latency_us`: signed native latency estimate; a negative value is
+  preserved, not converted to a huge unsigned delay. Null if unavailable.
+- `submitted_frames`: cumulative stereo sample frames copied to the native stream,
+  **not** frames confirmed audible. Drops/underruns prevent direct mapping to server packets.
+- `application_queue_frames`: exact remaining application queue sample frames.
+- `estimated_queue_delay_us`: native latency plus queued frames at 48 kHz;
+  null when native latency is unavailable, signed and saturating.
+
+Timing updates share the existing nonblocking native mainloop; querying does not
+perform a synchronous server roundtrip. All values are local to one playback
+stream and clear on mute/stop/error/reconnect. This clock is explicitly labeled
+`native_server_estimate_not_physical_presentation`. It is not lip-sync error,
+physical speaker position or a clock directly comparable to server video PTS.
+This step does not yet change scheduling, resample audio or correct A/V skew.
