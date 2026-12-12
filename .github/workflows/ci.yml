@@ -521,6 +521,20 @@ jobs:
             exit "$code"
           fi
 
+      - name: Verify Linux Flutter wheel and touchpad scrolling through production viewer
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          set +e
+          timeout -k 10s 90s python3 -u scripts/test-flutter-scroll.py > /tmp/flutter-scroll.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/flutter-scroll.log
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/flutter-scroll.log
+            exit "$code"
+          fi
+
       - name: Upload reconnect evidence (not a release asset)
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4

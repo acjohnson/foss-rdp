@@ -11,6 +11,7 @@ import 'native_client.dart';
 import 'client_metrics.dart';
 import 'pointer_buttons.dart';
 import 'pointer_position.dart';
+import 'remote_scroll_region.dart';
 
 void main() => runApp(const FossRdpApp());
 
@@ -421,12 +422,6 @@ class _ViewerPageState extends State<ViewerPage> {
     _heldButtons = 0;
   }
 
-  void _onPointerSignal(PointerSignalEvent event) {
-    if (event is PointerScrollEvent && _sendPointer(event)) {
-      _session.wheel(event.scrollDelta.dx, event.scrollDelta.dy);
-    }
-  }
-
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     final keysym = keysymForLogicalKey(event.logicalKey);
     if (keysym == null) return KeyEventResult.ignored;
@@ -500,14 +495,17 @@ class _ViewerPageState extends State<ViewerPage> {
             ),
           ],
         ),
-        body: Listener(
+        body: RemoteScrollRegion(
+          generation: _connection['generation'],
+          acceptPosition: _sendPointer,
+          sendWheel: (delta) => _session.wheel(delta.dx, delta.dy),
+          child: Listener(
           behavior: HitTestBehavior.opaque,
           onPointerHover: _sendPointer,
           onPointerMove: _sendPointer,
           onPointerDown: _onPointerDown,
           onPointerUp: _onPointerUp,
           onPointerCancel: _onPointerCancel,
-          onPointerSignal: _onPointerSignal,
           child: ColoredBox(
             color: Colors.black,
             child: Center(
@@ -536,6 +534,7 @@ class _ViewerPageState extends State<ViewerPage> {
                     ),
             ),
           ),
+        ),
         ),
       ),
     );

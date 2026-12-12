@@ -8,6 +8,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart';
 import 'package:foss_rdp_client/main.dart';
 import 'package:foss_rdp_client/native_client.dart';
+import 'scroll_probe.dart';
 
 ui.Image? currentImage() {
   ui.Image? result;
@@ -31,6 +32,10 @@ Future<void> main() async {
     port: int.parse(Platform.environment['FOSS_RDP_PROBE_PORT'] ?? '4892'),
   );
   runApp(FossRdpApp(home: ViewerPage(session: session)));
+  if (Platform.environment['FOSS_RDP_PROBE_SCROLL'] == '1') {
+    await runScrollProbe(session);
+    return;
+  }
   final deadline = Stopwatch()..start();
   final duration = int.parse(
     Platform.environment['FOSS_RDP_PROBE_SECONDS'] ?? '0',
