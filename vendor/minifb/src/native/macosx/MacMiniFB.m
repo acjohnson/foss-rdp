@@ -545,6 +545,10 @@ int mfb_update_with_buffer(void* window, void* buffer, uint32_t buf_width, uint3
     // draining NSEvents alone need not fire the run-loop commit observer.
     [view setNeedsDisplay:YES];
     [view displayIfNeeded];
+    // The root content view owns a nested layer tree's compositor context.
+    // Displaying only the MTKView does not necessarily display that root.
+    [win display];
+    [win flushWindow];
     [NSApp updateWindows];
     [CATransaction flush];
     win->draw_parameters->buffer = NULL;
