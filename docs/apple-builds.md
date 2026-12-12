@@ -78,8 +78,9 @@ with a Darwin launcher, not replaced with mocked session/window success. It uses
 separate capture/viewer X displays and checks the actually composed root screen,
 including auxiliary native layer windows, not just a window's backing pixmap.
 
-This is restoration work, **not macOS host functional parity**: server capture and
-input are still explicit `NotImplemented` backends, and native audio is Linux-only.
+This is restoration work, **not macOS host functional parity**: an initial
+CoreGraphics server capture backend is implemented (see follow-up below), but
+native input is still an explicit `NotImplemented` backend and audio is Linux-only.
 The archive contains `BUILD-VALIDATION.md` disclosing these boundaries. Publication
 inventory integration is configured for eight assets, including
 `foss-rdp-<version>-macos-arm64.tar.gz`, and all builds plus the native
