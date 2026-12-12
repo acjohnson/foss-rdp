@@ -43,15 +43,21 @@ def audit_binary(data):
 def audit(output):
     output = Path(output)
     candidates = []
-    for manifest in (output / 'engine').rglob('Flutter.xcframework/Info.plist'):
-        info = plistlib.loads(manifest.read_bytes())
-        for library in info['AvailableLibraries']:
-            if library['SupportedPlatform'] == 'ios' and not library.get('SupportedPlatformVariant'):
-                if library['SupportedArchitectures'] != ['arm64']:
-                    raise ValueError('unexpected device engine architectures')
-                candidates.append(manifest.parent / library['LibraryIdentifier'] / library['LibraryPath'] / 'Flutter')
+    # The official archive also includes extension_safe/Flutter.xcframework.
+    # This is a normal foreground viewer, not an app extension. Never mix slices
+    # from distinct framework variants just because they share an architecture.
+    manifest = output / 'engine/Flutter.xcframework/Info.plist'
+    info = plistlib.loads(manifest.read_bytes())
+    for library in info['AvailableLibraries']:
+        if library['SupportedPlatform'] == 'ios' and not library.get('SupportedPlatformVariant'):
+            if library['SupportedArchitectures'] != ['arm64']:
+                raise ValueError('unexpected device engine architectures')
+            identifier, path = library['LibraryIdentifier'], library['LibraryPath']
+            if identifier != 'ios-arm64' or path != 'Flutter.framework':
+                raise ValueError('unexpected device framework path')
+            candidates.append(manifest.parent / identifier / path / 'Flutter')
     if len(candidates) != 1:
-        raise ValueError('expected exactly one device Flutter framework slice; manifests=' + repr([str(p.relative_to(output)) for p in (output / 'engine').rglob('Info.plist')][:40]))
+        raise ValueError('expected exactly one foreground device Flutter framework slice')
     if not (output / 'app.dill').stat().st_size or not (output / 'flutter_assets/AssetManifest.bin').stat().st_size:
         raise ValueError('missing production kernel/assets')
     if (output / 'flutter_assets/kernel_blob.bin').exists():

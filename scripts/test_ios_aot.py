@@ -66,6 +66,15 @@ class IOSAotTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ios.audit(root)
 
+    def test_extension_safe_copy_does_not_make_foreground_selection_ambiguous(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            shutil.copytree(root / 'engine/Flutter.xcframework',
+                            root / 'engine/extension_safe/Flutter.xcframework')
+            self.assertEqual(ios.audit(root)['engine']['platform'], 'ios-device')
+
     def test_wrong_platform_engine_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
