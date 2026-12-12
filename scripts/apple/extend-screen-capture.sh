@@ -21,6 +21,7 @@ for directory in ('src/libpipewire/include','src/libdarlingdbus/include'):
             save(row['path'],root/'include'/row['name'])
 for name in ('camera_portal','portal_common','screencast_portal','screen_capture_backend','pipe_client','pipe_audio_info','pipe_volume'):
     save(f'src/libpipewire/{name}.c',root/(name+'.c'))
+save('src/libpipewire/portal_common.h',root/'include/portal_common.h')
 save('src/libdarlingdbus/darling_dbus.c',root/'darling_dbus.c')
 save('src/libelfloader/wrapgen/wrapgen.cpp',root/'wrapgen.cpp')
 save('src/startup/mldr/elfcalls/elfcalls.h',root/'include/elfcalls.h')
@@ -29,7 +30,6 @@ PY
 cp "$source_dir/revision.txt" "$output/capture-runtime-source.txt"
 # Host code uses the upstream real portal/PipeWire client and host DBus fallback.
 cc -shared -fPIC -O2 -D_GNU_SOURCE -I "$source_dir/include" \
-  '-DDARLING_DBUS_WRAPPER_PATH="/nonexistent/host-fallback-only"' \
   "$source_dir/"*.c scripts/apple/screen-capture-host.c \
   $(pkg-config --cflags --libs libpipewire-0.3 dbus-1) -ldl -lpthread -lm \
   -Wl,-soname,"$output/libcapture-host.so" -Wl,-z,defs -o "$output/libcapture-host.so"
