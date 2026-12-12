@@ -51,7 +51,7 @@ def audit(output):
                     raise ValueError('unexpected device engine architectures')
                 candidates.append(manifest.parent / library['LibraryIdentifier'] / library['LibraryPath'] / 'Flutter')
     if len(candidates) != 1:
-        raise ValueError('expected exactly one device Flutter framework slice')
+        raise ValueError('expected exactly one device Flutter framework slice; manifests=' + repr([str(p.relative_to(output)) for p in (output / 'engine').rglob('Info.plist')][:40]))
     if not (output / 'app.dill').stat().st_size or not (output / 'flutter_assets/AssetManifest.bin').stat().st_size:
         raise ValueError('missing production kernel/assets')
     if (output / 'flutter_assets/kernel_blob.bin').exists():
