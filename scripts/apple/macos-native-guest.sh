@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 output="$(cd "${1:?output directory}" && pwd)"
+timeout --kill-after=10 120 darling shell "/Volumes/SystemRoot$output/mps-resize-probe" > "$output/metal-positive-control.log" 2>&1 || {
+  cat "$output/metal-positive-control.log"
+  exit 1
+}
+cat "$output/metal-positive-control.log"
+grep -Fx MPS_BILINEAR_REAL_PIXELS_48_CASES_SHARED_PRIVATE_OK_5_NEGATIVES_OK "$output/metal-positive-control.log"
 python3 - "$output" <<'PY'
 import json, pathlib, re, subprocess, sys
 out=pathlib.Path(sys.argv[1])
