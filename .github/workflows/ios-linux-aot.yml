@@ -1,12 +1,14 @@
-name: iOS release AOT on Linux (not app packaging)
+name: iOS app packaging on Linux (unsigned; static validation)
 
 on:
   workflow_dispatch:
+  workflow_call:
   pull_request:
     paths:
       - '.github/workflows/ios-linux-aot.yml'
       - 'scripts/apple/*ios*'
       - 'scripts/test_ios_aot.py'
+      - 'scripts/test_ios_app.py'
 
 permissions:
   contents: read
@@ -17,15 +19,15 @@ concurrency:
 
 jobs:
   aot:
-    name: Production iOS ARM64 AOT (Linux; not a linked app)
+    name: Linked iOS ARM64 app (Linux; unsigned)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Test independent device-platform gate
-        run: python3 -m unittest discover -s scripts -p 'test_ios_aot.py'
+        run: python3 -m unittest discover -s scripts -p 'test_ios_*.py'
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -38,7 +40,26 @@ jobs:
             scripts/ci-failure-tail.sh ios-aot-results/prepare.log
             exit 1
           }
-      - name: Generate actual iOS ARM64 release AOT under Linux-hosted Darling
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-linux-device-app
+      - name: Prepare pinned build-only iOS SDK and actual Rust archive
+        run: |
+          set -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18
+          bash scripts/apple/prepare-ios-sdk.sh "$GITHUB_WORKSPACE/ios-aot-results" 2>&1 | tee ios-aot-results/sdk.log || {
+            scripts/ci-failure-tail.sh ios-aot-results/sdk.log
+            exit 1
+          }
+          bash scripts/apple/build-ios-rust.sh "$GITHUB_WORKSPACE/ios-aot-results" 2>&1 | tee ios-aot-results/rust.log || {
+            scripts/ci-failure-tail.sh ios-aot-results/rust.log
+            exit 1
+          }
+      - name: Compile AOT, link native app, audit bundle and IPA on Linux
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -51,14 +72,20 @@ jobs:
             scripts/ci-failure-tail.sh ios-aot-results/container.log
             exit 1
           }
-      - name: Upload intermediate evidence only (never release assets)
+      - name: Upload static build evidence (not runtime certification)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ios-linux-aot-evidence-not-an-app
+          name: ios-linux-release-evidence
           path: |
             ios-aot-results/*.json
             ios-aot-results/*.txt
             ios-aot-results/*.log
             ios-aot-results/*.sha256
           if-no-files-found: warn
+      - name: Upload unsigned iOS app archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: foss-rdp-flutter-ios-unsigned
+          path: ios-aot-results/foss-rdp-flutter-ios-unsigned.ipa
+          if-no-files-found: error

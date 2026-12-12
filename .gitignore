@@ -41,3 +41,6 @@ Thumbs.db
 /client-reconnect-results/
 
 /keyboard-results/
+
+# iOS Linux app builds and SDK checkout (build-only, never committed)
+/ios-aot-results/
