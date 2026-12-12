@@ -95,7 +95,6 @@ pub struct PulsePlayback {
     submitted_bytes: u64,
     timeline: timeline::Timeline,
     rate: rate::Control,
-    last_source_time: Option<u64>,
 }
 impl PulsePlayback {
     pub fn open() -> io::Result<Self> {
@@ -106,13 +105,27 @@ impl PulsePlayback {
             submitted_bytes: 0,
             timeline: timeline::Timeline::default(),
             rate: rate::Control::default(),
-            last_source_time: None,
         })
     }
     pub fn enqueue(&mut self, data: Vec<u8>) -> io::Result<()> {
         self.enqueue_timed(data, None)
     }
     pub fn enqueue_timed(&mut self, data: Vec<u8>, sample_time_us: Option<u64>) -> io::Result<()> {
+        self.enqueue_observed(data, sample_time_us, |playback| {
+            let timing = playback.timing();
+            if timing.stream_time_us.is_some() && timing.backend_latency_us.is_some_and(|v| v > 0) {
+                timing.estimated_queue_delay_us()
+            } else {
+                None
+            }
+        })
+    }
+    fn enqueue_observed(
+        &mut self,
+        data: Vec<u8>,
+        sample_time_us: Option<u64>,
+        observe: impl FnOnce(&mut Self) -> Option<i64>,
+    ) -> io::Result<()> {
         if data.len() != AUDIO_PACKET_BYTES {
             return Err(io::Error::other("invalid PCM length"));
         }
@@ -121,25 +134,12 @@ impl PulsePlayback {
             let index = usize::from(self.queue.front().is_some_and(|p| p.offset != 0));
             self.queue.remove(index);
             self.dropped += 1;
-            self.rate.reset();
+            self.rate.queue_drop();
         }
-        if let (Some(previous), Some(current)) = (self.last_source_time, sample_time_us) {
-            if current
-                .checked_sub(previous)
-                .is_none_or(|delta| !(18_000..=22_000).contains(&delta))
-            {
-                self.rate.reset();
-            }
-        }
-        self.last_source_time = sample_time_us;
-        let timing = self.timing();
-        let occupancy = if timing.stream_time_us.is_some()
-            && timing.backend_latency_us.is_some_and(|v| v > 0)
-        {
-            timing.estimated_queue_delay_us()
-        } else {
-            None
-        };
+        // Source PTS is an estimate used only by the A/V timeline. Its jitter,
+        // absence or metadata discontinuities cannot identify PCM loss and must
+        // not repeatedly erase an occupancy-only controller's qualification.
+        let occupancy = observe(self);
         let data = self.rate.process(data, occupancy);
         self.queue.push_back(Pending {
             data,
@@ -148,6 +148,10 @@ impl PulsePlayback {
             sample_time_us,
         });
         Ok(())
+    }
+    /// Actual protocol packet loss, unlike source timestamp estimation jitter.
+    pub fn sequence_gap(&mut self) {
+        self.rate.sequence_gap();
     }
     pub fn timing(&mut self) -> PlaybackTiming {
         let (stream_time_us, backend_latency_us) = self
@@ -183,7 +187,7 @@ impl PulsePlayback {
             if packet.offset == 0 && packet.at.elapsed() > Duration::from_millis(100) {
                 self.queue.pop_front();
                 self.dropped += 1;
-                self.rate.reset();
+                self.rate.queue_drop();
                 continue;
             }
             match self.device.as_mut().map_or_else(
@@ -229,6 +233,75 @@ impl PulsePlayback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn observed_playback() -> PulsePlayback {
+        PulsePlayback {
+            device: None,
+            queue: VecDeque::new(),
+            dropped: 0,
+            submitted_bytes: 0,
+            timeline: timeline::Timeline::default(),
+            rate: rate::Control::default(),
+        }
+    }
+    #[test]
+    fn source_estimate_jitter_and_metadata_changes_do_not_starve_rate_qualification() {
+        let mut playback = observed_playback();
+        // Small alternating capture timestamp estimation errors produce 12/28 ms
+        // stamp deltas despite complete 20 ms PCM and stable native occupancy.
+        // The old 18..22 ms source-stamp check reset on every such packet.
+        for n in 0..551_u64 {
+            let stamp = match n {
+                200..=219 => None,
+                220..=239 => Some(0),         // frozen metadata
+                240..=259 => Some(9_000_000), // metadata jump, not PCM loss
+                _ => Some(1_000_000 + n * 20_000 + if n % 2 == 0 { 8000 } else { 0 }),
+            };
+            playback
+                .enqueue_observed(vec![0; AUDIO_PACKET_BYTES], stamp, |_| Some(60_000))
+                .unwrap();
+            playback.pump().unwrap();
+        }
+        let status = playback.rate.status();
+        assert_eq!(status.warmup_packets, 100);
+        assert!(status.updates > 0);
+        assert_eq!(status.resets, 0);
+        assert_eq!(status.input_frames, 528_960);
+        assert_eq!(playback.dropped, 0);
+    }
+    #[test]
+    fn real_loss_and_invalid_native_timing_still_reset_and_requalify() {
+        let mut playback = observed_playback();
+        let qualify = |playback: &mut PulsePlayback| {
+            for _ in 0..125 {
+                playback
+                    .enqueue_observed(vec![0; AUDIO_PACKET_BYTES], None, |_| Some(60_000))
+                    .unwrap();
+                playback.pump().unwrap();
+            }
+            assert_eq!(playback.rate.status().warmup_packets, 100);
+        };
+        qualify(&mut playback);
+        playback.sequence_gap();
+        assert_eq!(playback.rate.status().warmup_packets, 0);
+        assert_eq!(playback.rate.status().sequence_gap_events, 1);
+        qualify(&mut playback);
+        playback
+            .enqueue_observed(vec![0; AUDIO_PACKET_BYTES], None, |_| None)
+            .unwrap();
+        assert_eq!(playback.rate.status().warmup_packets, 0);
+        assert_eq!(playback.rate.status().invalid_timing_observations, 1);
+        playback.pump().unwrap();
+        qualify(&mut playback);
+        for _ in 0..6 {
+            playback
+                .enqueue_observed(vec![0; AUDIO_PACKET_BYTES], None, |_| Some(60_000))
+                .unwrap();
+        }
+        assert_eq!(playback.rate.status().queue_drop_events, 1);
+        assert_eq!(playback.rate.status().warmup_packets, 1);
+        assert_eq!(playback.dropped, 1);
+        assert_eq!(playback.rate.status().resets, 3);
+    }
     #[test]
     fn queue_clock_counts_only_unwritten_samples_and_keeps_missing_timing_missing() {
         let mut playback = PulsePlayback {
@@ -238,7 +311,6 @@ mod tests {
             submitted_bytes: 0,
             timeline: timeline::Timeline::default(),
             rate: rate::Control::default(),
-            last_source_time: None,
         };
         playback.enqueue(vec![0; AUDIO_PACKET_BYTES]).unwrap();
         playback.queue.front_mut().unwrap().offset = 4;
@@ -289,7 +361,6 @@ mod tests {
             submitted_bytes: 0,
             timeline: timeline::Timeline::default(),
             rate: rate::Control::default(),
-            last_source_time: None,
         };
         for _ in 0..20 {
             playback.enqueue(vec![0; AUDIO_PACKET_BYTES]).unwrap();
@@ -313,7 +384,6 @@ mod tests {
             submitted_bytes: 0,
             timeline: timeline::Timeline::default(),
             rate: rate::Control::default(),
-            last_source_time: None,
         };
         playback.enqueue(vec![1; AUDIO_PACKET_BYTES]).unwrap();
         playback.queue.front_mut().unwrap().offset = 2;
