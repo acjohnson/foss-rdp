@@ -35,6 +35,22 @@ def wait_for(check, seconds=10):
     raise AssertionError('audio acceptance condition timed out')
 
 
+def scheduling_ready(mode, counter, current, before, *, frames_advanced, wire_advanced):
+    """Counters are cumulative; the latest release may be a later fallback.
+
+    Missing skew is valid production telemetry, but never evidence that the
+    early-mode alignment assertion passed. Wait for a measured in-range sample
+    within the existing deadline instead of dereferencing/coercing null.
+    """
+    ready = (current[counter] > before[counter] and frames_advanced and wire_advanced)
+    if mode == 'early':
+        skew = current['last_release_video_minus_audio_estimate_us']
+        ready = (ready and current['held_releases'] > before['held_releases']
+                 and current['superseded_frames'] >= before['superseded_frames'] + 2
+                 and type(skew) is int and abs(skew) <= 20_000)
+    return ready
+
+
 def verify_tone(raw):
     interleaved = array.array('h', raw[:len(raw) // 4 * 4])
     results = []
@@ -290,11 +306,10 @@ def run():
                         before_wire = proxy.counts.get(mode, 0)
                         def scheduled():
                             current = snapshot()['video_playout']
-                            ready = (current[counter] > before[counter] and frames > before_frames
-                                     and proxy.counts.get(mode, 0) > before_wire)
-                            if mode == 'early':
-                                ready = (ready and current['held_releases'] > before['held_releases']
-                                         and current['superseded_frames'] >= before['superseded_frames'] + 2)
+                            ready = scheduling_ready(
+                                mode, counter, current, before,
+                                frames_advanced=frames > before_frames,
+                                wire_advanced=proxy.counts.get(mode, 0) > before_wire)
                             return current if ready else None
                         try:
                             result = wait_for(scheduled, 6)
@@ -302,8 +317,6 @@ def run():
                             print('::notice::Video scheduling failure ' + mode + ' ' + json.dumps(snapshot()['video_playout']), flush=True)
                             raise
                         assert result['maximum_observed_hold_us'] < 1_000_000
-                        if mode == 'early':
-                            assert abs(result['last_release_video_minus_audio_estimate_us']) <= 20_000
                         scheduling[mode] = result
                     assert not proxy.errors, proxy.errors
                     report['video_scheduling'] = scheduling
