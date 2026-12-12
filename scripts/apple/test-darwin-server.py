@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 
 class Info(C.Structure):
@@ -38,6 +39,7 @@ def wait(predicate, label, timeout=20):
 
 
 def check_pixels(frame, colors):
+    assert frame.data, 'missing decoded pixel buffer'
     assert (frame.width, frame.height, frame.stride, frame.length) == (640, 480, 2560, 1228800)
     samples = []
     for (x, y), expected in zip(((160, 120), (480, 120), (160, 360), (480, 360)), colors):
@@ -136,9 +138,12 @@ def run(output):
             launch('portal', ['/usr/libexec/xdg-desktop-portal', '--replace'])
 
             def portal_ready():
-                result = S.run(['gdbus', 'introspect', '--session', '--dest', 'org.freedesktop.portal.Desktop',
-                                '--object-path', '/org/freedesktop/portal/desktop'], env=env, capture_output=True, text=True, timeout=3)
-                return result.returncode == 0 and 'interface org.freedesktop.portal.ScreenCast' in result.stdout
+                try:
+                    result = S.run(['gdbus', 'introspect', '--session', '--dest', 'org.freedesktop.portal.Desktop',
+                                    '--object-path', '/org/freedesktop/portal/desktop'], env=env, capture_output=True, text=True, timeout=3)
+                    return result.returncode == 0 and 'interface org.freedesktop.portal.ScreenCast' in result.stdout
+                except S.TimeoutExpired:
+                    return False
             wait(portal_ready, 'actual ScreenCast portal')
             pattern = Path(runtime) / 'pattern.png'
             checked(['convert', '-size', '640x480', 'xc:red', '-fill', 'lime', '-draw', 'rectangle 320,0 639,239',
@@ -193,9 +198,13 @@ def run(output):
                 file.close()
             (output / 'darwin-server-capture.json').write_text(json.dumps(report, indent=2) + '\n')
             for path in sorted(output.glob('server-capture-*.log')):
-                print(path.name + ':\n' + path.read_text(errors='replace')[-5000:], flush=True)
+                print('::notice::' + path.name + ': ' + path.read_text(errors='replace')[-5000:].replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D'), flush=True)
     print('::notice::Actual Darwin server capture/encode -> Linux FFI decode passed ' + json.dumps(report), flush=True)
 
 
 if __name__ == '__main__':
-    run(sys.argv[1])
+    try:
+        run(sys.argv[1])
+    except BaseException:
+        print('::error::Darwin server capture gate: ' + traceback.format_exc().replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D'), flush=True)
+        raise

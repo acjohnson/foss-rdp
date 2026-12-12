@@ -312,8 +312,11 @@ mod tests {
     #[test]
     fn capture_consent_is_explicit_local_and_platform_scoped() {
         assert!(!config(&[], &[]).unwrap().request_capture_permission);
-        assert!(!config(&[], &[("FOSS_RDP_REQUEST_CAPTURE_PERMISSION", "1")])
-            .unwrap().request_capture_permission);
+        assert!(
+            !config(&[], &[("FOSS_RDP_REQUEST_CAPTURE_PERMISSION", "1")])
+                .unwrap()
+                .request_capture_permission
+        );
         let requested = config(&["--request-capture-permission"], &[]);
         if cfg!(target_os = "macos") {
             assert!(requested.unwrap().request_capture_permission);
