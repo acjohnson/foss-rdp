@@ -89,7 +89,7 @@ impl Playback {
         #[cfg(not(target_os = "linux"))]
         Err("audio playback is Linux-only".into())
     }
-    pub fn packet(&mut self, packet: AudioPacket) -> Result<(), String> {
+    pub fn packet(&mut self, packet: AudioPacket) -> Result<bool, String> {
         if !packet.valid() {
             return Err("invalid PCM packet".into());
         }
@@ -99,7 +99,7 @@ impl Playback {
             .unwrap_or_else(|e| e.into_inner())
             .requested
         {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(last) = self.sequence {
             if packet.sequence <= last {
@@ -116,8 +116,9 @@ impl Playback {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .packets += 1;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
     pub fn tick(&mut self) -> Result<(), String> {
         if !self
@@ -150,5 +151,27 @@ impl Playback {
 impl Drop for Playback {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use foss_rdp_protocol::audio::AUDIO_PACKET_BYTES;
+
+    #[test]
+    fn muted_and_device_less_packets_are_not_reported_as_queue_admissions() {
+        let status = Arc::new(Mutex::new(AudioStatus::default()));
+        let mut playback = Playback::new(Arc::clone(&status));
+        let packet = || AudioPacket {
+            sequence: 0,
+            pts_us: 1,
+            data: vec![0; AUDIO_PACKET_BYTES],
+        };
+        assert!(!playback.packet(packet()).unwrap());
+        assert!(playback.sequence.is_none());
+        status.lock().unwrap().requested = true;
+        assert!(!playback.packet(packet()).unwrap());
+        assert_eq!(status.lock().unwrap().packets, 0);
     }
 }

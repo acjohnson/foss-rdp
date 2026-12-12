@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess as S
 import tempfile
 import threading
@@ -59,14 +60,28 @@ def run():
     faulthandler.dump_traceback_later(60)
     def progress(label):
         print('Audio probe ' + label, flush=True)
-    output = Path('linux-audio-results')
-    output.mkdir(exist_ok=True)
+    backend = os.environ.get('FRDP_AUDIO_BACKEND', 'pulse')
+    assert backend in ('pulse', 'pipewire')
+    output = Path('linux-audio-results') / backend
+    output.mkdir(parents=True, exist_ok=True)
     children = []
     logs = []
     session = None
     with tempfile.TemporaryDirectory(prefix='frdp-audio-') as temp:
         os.chmod(temp, 0o700)
-        env = dict(os.environ, PULSE_SERVER='unix:' + temp + '/pulse.sock', XDG_RUNTIME_DIR=temp)
+        # Fixtures may use CLI tools; application processes must not. Poison
+        # helper names on PATH while invoking fixture tools by absolute path.
+        fixture_tools = {name: shutil.which(name) for name in ('paplay', 'parec')}
+        assert all(fixture_tools.values())
+        denied = Path(temp) / 'denied-helpers'
+        denied.mkdir()
+        marker = Path(temp) / 'helper-was-executed'
+        for name in fixture_tools:
+            helper = denied / name
+            helper.write_text('#!/bin/sh\necho forbidden >> "' + str(marker) + '"\nexit 127\n')
+            helper.chmod(0o755)
+        os.environ['PATH'] = str(denied) + os.pathsep + os.environ['PATH']
+        env = dict(os.environ, PULSE_SERVER='unix:' + temp + ('/pulse/native' if backend == 'pipewire' else '/pulse.sock'), XDG_RUNTIME_DIR=temp)
         os.environ.update(PULSE_SERVER=env['PULSE_SERVER'], XDG_RUNTIME_DIR=temp)
         def launch(args, name, **kwargs):
             log = (output / (name + '.log')).open('wb')
@@ -77,13 +92,27 @@ def run():
         def pactl(*args):
             return S.run(['pactl', *args], env=env, capture_output=True, text=True, timeout=5)
         try:
-            pulse = launch(['pulseaudio', '-n', '--daemonize=no', '--use-pid-file=no', '--exit-idle-time=-1',
-                            '--load=module-native-protocol-unix socket=' + temp + '/pulse.sock auth-anonymous=1',
-                            '--load=module-null-sink sink_name=frdp_source rate=48000 channels=2',
-                            '--load=module-null-sink sink_name=frdp_playback rate=48000 channels=2'],
-                           'pulse', env=env, stdout=S.DEVNULL)
-            wait_for(lambda: pactl('info').returncode == 0)
-            progress('private Pulse daemon ready')
+            if backend == 'pipewire':
+                bus = launch(['dbus-daemon', '--session', '--nofork', '--print-address=1'],
+                             'dbus', stdout=S.PIPE, text=True)
+                env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().strip()
+                assert env['DBUS_SESSION_BUS_ADDRESS']
+                launch(['pipewire'], 'pipewire', env=env, stdout=S.DEVNULL)
+                launch(['wireplumber'], 'wireplumber', env=env, stdout=S.DEVNULL)
+                pulse = launch(['pipewire-pulse'], 'pipewire-pulse', env=env, stdout=S.DEVNULL)
+                wait_for(lambda: pactl('info').returncode == 0)
+                for sink in ('frdp_source', 'frdp_playback'):
+                    result = pactl('load-module', 'module-null-sink', 'sink_name=' + sink,
+                                   'rate=48000', 'channels=2')
+                    assert result.returncode == 0, result.stderr
+            else:
+                pulse = launch(['pulseaudio', '-n', '--daemonize=no', '--use-pid-file=no', '--exit-idle-time=-1',
+                                '--load=module-native-protocol-unix socket=' + temp + '/pulse.sock auth-anonymous=1',
+                                '--load=module-null-sink sink_name=frdp_source rate=48000 channels=2',
+                                '--load=module-null-sink sink_name=frdp_playback rate=48000 channels=2'],
+                               'pulse', env=env, stdout=S.DEVNULL)
+                wait_for(lambda: pactl('info').returncode == 0)
+            progress('private ' + backend + ' daemon ready')
             assert pactl('set-default-sink', 'frdp_source').returncode == 0
             os.environ['PULSE_SINK'] = 'frdp_playback'
             env.pop('PULSE_SINK', None)
@@ -157,25 +186,49 @@ def run():
                 record_path = output / f'playback-{cycle}.raw'
                 record_file = record_path.open('wb')
                 logs.append(record_file)
-                recorder = launch(['parec', '--raw', '--format=s16le', '--rate=48000', '--channels=2',
+                recorder = launch([fixture_tools['parec'], '--raw', '--format=s16le', '--rate=48000', '--channels=2',
                                    '--device=frdp_playback.monitor', '--latency-msec=40'],
                                   f'recorder-{cycle}', env=env, stdout=record_file)
                 # Default playback must work without an explicit client enable.
-                tone_player = launch(['paplay', '--raw', '--format=s16le', '--rate=48000', '--channels=2',
+                tone_player = launch([fixture_tools['paplay'], '--raw', '--format=s16le', '--rate=48000', '--channels=2',
                                       '--device=frdp_source', str(tone_file)], f'tone-{cycle}', env=env, stdout=S.DEVNULL)
                 def enough():
                     report = snapshot()
                     if report['audio']['error']:
                         raise AssertionError(report['audio']['error'])
-                    return report if report['audio']['received_packets'] >= 150 and frames >= 3 else None
+                    media = report['media_timing']
+                    ready = (report['audio']['received_packets'] >= 150 and frames >= 3
+                             and media['audio']['observations'] >= 150
+                             and media['video']['observations'] >= 3
+                             and media['latest_server_stamp_gap_video_minus_audio_us'] is not None)
+                    return report if ready else None
                 progress(f'cycle {cycle} playback requested')
-                report = wait_for(enough, 15)
+                try:
+                    report = wait_for(enough, 15)
+                except Exception:
+                    last = snapshot()
+                    summary = {key: last.get(key) for key in ('audio', 'media_timing', 'connection')}
+                    summary['video_frames_polled'] = frames
+                    print('::notice::Audio timeout snapshot ' + json.dumps(summary, separators=(',', ':')), flush=True)
+                    for kind in ('sink-inputs', 'source-outputs'):
+                        detail = pactl('list', 'short', kind).stdout.strip().replace('\n', '; ')
+                        print('::notice::Audio native ' + kind + ' ' + detail, flush=True)
+                    raise
                 progress(f'cycle {cycle} received packets')
+                media = report['media_timing']
+                assert media['generation'] == report['connection']['generation']
+                assert media['measurement'] == 'receiver_observation_not_playout_sync'
+                assert media['audio']['observations'] >= 150
+                assert media['audio']['observation_delta_minus_stamp_delta']['samples'] >= 149
+                assert media['video']['observations'] >= 3
+                assert media['latest_server_stamp_gap_video_minus_audio_us'] is not None
+
                 assert api.frdp_session_set_audio(session, 0) == 0
                 wait_for(lambda: not snapshot()['audio']['playing'])
                 progress(f'cycle {cycle} muted')
-                # Allow utility/backend/OS buffers to drain, then verify no remote
-                # paplay/parec remains (the test's recorder/source are separate).
+                wait_for(lambda: snapshot()['media_timing']['audio']['observations'] == 0)
+
+                # Allow backend/OS buffers to drain; native streams must close.
                 time.sleep(1)
                 inputs = pactl('list', 'sink-inputs').stdout
                 assert 'application.name = "foss-rdp"' not in inputs
@@ -205,9 +258,12 @@ def run():
                 progress(f'cycle {cycle} disconnecting')
                 api.frdp_session_disconnect(session)
                 session = None
+            assert not marker.exists(), 'application invoked a forbidden audio helper'
+            print('::notice::Native audio ' + backend + ' passed with paplay/parec forbidden on application PATH')
             (output / 'acceptance.json').write_text(json.dumps(reports, indent=2) + '\n')
-            print('::notice::Linux audio accepted ' + json.dumps([{'signal': r['signal'], 'audio': r['audio'],
-                  'video_frames_polled': r['video_frames_polled'], 'mute_tail_rms': r['mute_tail_rms']} for r in reports], separators=(',', ':')))
+            print('::notice::Linux audio ' + backend + ' accepted ' + json.dumps([{'signal': r['signal'], 'audio': r['audio'],
+                  'media_timing': r['media_timing'], 'video_frames_polled': r['video_frames_polled'],
+                  'mute_tail_rms': r['mute_tail_rms']} for r in reports], separators=(',', ':')))
         finally:
             progress('cleanup')
             faulthandler.cancel_dump_traceback_later()

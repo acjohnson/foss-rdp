@@ -3,6 +3,7 @@
 pub mod audio;
 mod input_gate;
 pub mod mailbox;
+mod media_timing;
 pub mod metrics;
 
 use crate::{Client, ClientError, StreamInfo};
@@ -122,6 +123,12 @@ impl LiveSession {
                         .await;
                     }
                 });
+                shared
+                    .metrics
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .media_timing
+                    .disconnect();
                 shared.frames.close();
             })?;
         Ok(Self {
@@ -200,6 +207,22 @@ struct Shared {
     congested: Arc<AtomicBool>,
     resume_tokens: Mutex<Vec<String>>,
 }
+impl Shared {
+    fn clear_audio_timing(&self) {
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .media_timing
+            .clear_audio();
+    }
+    fn restart_audio_timing(&self) {
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .media_timing
+            .restart_audio();
+    }
+}
 fn audio_available(client: &Client) -> bool {
     cfg!(target_os = "linux") && client.audio_format.as_deref() == Some(AUDIO_FORMAT)
 }
@@ -268,9 +291,21 @@ async fn supervise(
             state.reason = None;
             state.generation
         };
+        shared
+            .metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .media_timing
+            .reset(generation);
         let resume_token = client.resume_token.clone();
         let started = Instant::now();
         let end = connected(client, &mut commands, shared, generation).await;
+        shared
+            .metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .media_timing
+            .disconnect();
         shared.frames.clear();
         if started.elapsed() >= Duration::from_secs(30) {
             delay = Duration::from_millis(500);
@@ -382,7 +417,7 @@ async fn run_connected(
         }
         tokio::select! {
             _ = audio_tick.tick(), if playback.active() => {
-                if let Err(error) = playback.tick() { playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false; }
+                if let Err(error) = playback.tick() { shared.clear_audio_timing(); playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false; }
             }
             _ = heartbeat.tick() => {
                 if pending_ping.is_some_and(|(_,at)| at.elapsed() >= Duration::from_secs(6)) { return Err(End::Retry("heartbeat timeout".into())); }
@@ -395,6 +430,7 @@ async fn run_connected(
                     Some(Command::Audio) => {
                         let wanted = available && shared.desired_audio.load(Ordering::Acquire);
                         applied_audio = wanted;
+                        if !wanted { shared.clear_audio_timing(); }
                         if available { send(&mut writer, if wanted {ClientMessage::StartAudio {format:AUDIO_FORMAT.into()}} else {ClientMessage::StopAudio}).await?; }
                     }
                     Some(_) => {}, None => return Ok(()),
@@ -403,16 +439,29 @@ async fn run_connected(
             incoming = reader.recv_message::<ServerMessage>() => {
                 match incoming {
                     Ok(Some(ServerMessage::Pong {seq})) => { if pending_ping.is_some_and(|(expected,_)| expected == seq) {pending_ping = None;} }
-                    Ok(Some(ServerMessage::AudioStarted {format})) => { if let Err(error) = playback.start(&format) {playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false;} }
-                    Ok(Some(ServerMessage::AudioPacket {packet})) => { if let Err(error) = playback.packet(packet) {playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false;} }
-                    Ok(Some(ServerMessage::AudioStopped)) => playback.stop(),
-                    Ok(Some(ServerMessage::AudioError {message})) => {playback.fail(message); applied_audio = false;}
+                    Ok(Some(ServerMessage::AudioStarted {format})) => { shared.restart_audio_timing(); if let Err(error) = playback.start(&format) {playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false;} }
+                    Ok(Some(ServerMessage::AudioPacket {packet})) => {
+                        let pts_us = packet.pts_us;
+                        match playback.packet(packet) {
+                            Ok(true) => shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).media_timing.audio(pts_us),
+                            Ok(false) => {},
+                            Err(error) => {
+                                shared.clear_audio_timing();
+                                playback.fail(error);
+                                send(&mut writer,ClientMessage::StopAudio).await?;
+                                applied_audio = false;
+                            }
+                        }
+                    }
+                    Ok(Some(ServerMessage::AudioStopped)) => { shared.clear_audio_timing(); playback.stop(); },
+                    Ok(Some(ServerMessage::AudioError {message})) => {shared.clear_audio_timing(); playback.fail(message); applied_audio = false;}
                     Ok(Some(ServerMessage::VideoFrame {pts_us,key_frame,data})) => {
                         let at = Instant::now();
                         let frame = decoder.decode(&EncodedFrame {codec:CodecId::H264, data,key_frame,pts_us});
                         { let mut metrics = shared.metrics.lock().unwrap_or_else(|e| e.into_inner()); metrics.decode.observe(at.elapsed()); if frame.is_ok() {metrics.decoded += 1;} else {metrics.decode_errors += 1;} }
                         let frame = frame.map_err(|e| End::Retry(e.to_string()))?;
                         frame.sanity_check().map_err(|e| End::Stop(e.to_string()))?;
+                        shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).media_timing.video(pts_us);
                         last_frame = Instant::now();
                         if shared.frames.publish(Ok(frame)) {shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).superseded += 1;}
                     }
@@ -435,6 +484,7 @@ async fn run_connected(
         if wanted != applied_audio && requested == wanted {
             applied_audio = wanted;
             if !wanted {
+                shared.clear_audio_timing();
                 playback.stop();
             }
             send(

@@ -396,7 +396,8 @@ input-to-photon latency. [Linux audio scope and acceptance](docs/linux-audio.md)
 describes default-on Linux system-output audio (PulseAudio / PipeWire-Pulse).
 Audio uses the default output monitor and plays automatically in supported Linux
 Rust and Flutter viewers. Mute from the client, or use server `--no-audio` to disable it.
-It requires `pulseaudio-utils` and is best-effort—not synchronized A/V.
+It uses native `libpulse.so.0` with PulseAudio or PipeWire-Pulse—no `paplay`,
+`parec`, or `pulseaudio-utils` requirement—and is best-effort, not synchronized A/V.
 
 ### Unexpected connection drops
 

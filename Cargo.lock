@@ -314,6 +314,7 @@ dependencies = [
  "foss-rdp-protocol",
  "futures-util",
  "libc",
+ "libloading",
  "openh264",
  "pipewire",
  "thiserror",

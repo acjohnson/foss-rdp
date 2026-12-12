@@ -58,7 +58,19 @@ jobs:
 
       - name: Format
         if: runner.os == 'Linux'
-        run: cargo fmt --all -- --check
+        run: |
+          if ! cargo fmt --all -- --check; then
+            # Keep the gate strict, but make the exact fix retrievable even
+            # when the Actions log/artifact download endpoint is unavailable.
+            cargo fmt --all
+            python3 - <<'PYFMT'
+          import base64, gzip, subprocess
+          patch = base64.b64encode(gzip.compress(subprocess.check_output(['git', 'diff']))).decode()
+          for index, offset in enumerate(range(0, len(patch), 3000)):
+              print(f'::notice title=formatter-patch-{index:03}::' + patch[offset:offset+3000])
+          PYFMT
+            exit 1
+          fi
 
       - name: Clippy
         if: runner.os == 'Linux'
@@ -414,6 +426,64 @@ jobs:
           path: foss-rdp-flutter-linux-x86_64.tar.gz
           if-no-files-found: error
 
+      - name: Verify Linux system audio through private virtual sinks
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          cargo build --release -p foss-rdp-server
+          set +e
+          timeout -k 10s 300s sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o DPkg::Lock::Timeout=60 install -y pulseaudio pulseaudio-utils > /tmp/linux-audio-install.log 2>&1
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/linux-audio-install.log
+            exit "$code"
+          fi
+          echo '::notice::Audio dependencies installed; starting bounded runtime probe'
+          set +e
+          timeout -k 10s 90s python3 -u scripts/test-linux-audio.py > /tmp/linux-audio-probe.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/linux-audio-probe.log
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/linux-audio-probe.log
+            exit "$code"
+          fi
+          # Require both reconnect cycles and the daemon-loss check to have reached
+          # the explicit completion report, not merely a zero process exit status.
+          python3 -c 'import json; from pathlib import Path; r=json.loads(Path("linux-audio-results/pulse/acceptance.json").read_text()); assert len(r)==2 and all(x["signal"]["recorded_frames"] > 0 and x["mute_tail_rms"] < 100 for x in r)'
+
+      - name: Verify native audio through PipeWire-Pulse (no application CLI helpers)
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          set +e
+          timeout -k 10s 300s sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o DPkg::Lock::Timeout=60 install -y pipewire-pulse wireplumber > /tmp/pipewire-audio-install.log 2>&1
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/pipewire-audio-install.log
+            exit "$code"
+          fi
+          set +e
+          FRDP_AUDIO_BACKEND=pipewire timeout -k 10s 90s python3 -u scripts/test-linux-audio.py > /tmp/pipewire-audio-probe.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/pipewire-audio-probe.log
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/pipewire-audio-probe.log
+            exit "$code"
+          fi
+          python3 -c 'import json; from pathlib import Path; r=json.loads(Path("linux-audio-results/pipewire/acceptance.json").read_text()); assert len(r)==2 and all(x["signal"]["recorded_frames"] > 0 and x["mute_tail_rms"] < 100 for x in r)'
+
+      - name: Upload Linux audio evidence (not a release asset)
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-audio-evidence
+          path: linux-audio-results/
+          if-no-files-found: warn
+
       - name: Validate actual Flutter viewer stage timings (synthetic source)
         if: runner.os == 'Linux'
         timeout-minutes: 7
@@ -457,40 +527,6 @@ jobs:
         with:
           name: client-reconnect-evidence
           path: client-reconnect-results/
-          if-no-files-found: warn
-
-      - name: Verify Linux system audio through private virtual sinks
-        if: runner.os == 'Linux'
-        timeout-minutes: 8
-        run: |
-          set +e
-          timeout -k 10s 300s sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o DPkg::Lock::Timeout=60 install -y pulseaudio pulseaudio-utils > /tmp/linux-audio-install.log 2>&1
-          code=$?
-          set -e
-          if [ "$code" -ne 0 ]; then
-            scripts/ci-failure-tail.sh /tmp/linux-audio-install.log
-            exit "$code"
-          fi
-          echo '::notice::Audio dependencies installed; starting bounded runtime probe'
-          set +e
-          timeout -k 10s 90s python3 -u scripts/test-linux-audio.py > /tmp/linux-audio-probe.log 2>&1
-          code=$?
-          set -e
-          cat /tmp/linux-audio-probe.log
-          if [ "$code" -ne 0 ]; then
-            scripts/ci-failure-tail.sh /tmp/linux-audio-probe.log
-            exit "$code"
-          fi
-          # Require both reconnect cycles and the daemon-loss check to have reached
-          # the explicit completion report, not merely a zero process exit status.
-          python3 -c 'import json; from pathlib import Path; r=json.loads(Path("linux-audio-results/acceptance.json").read_text()); assert len(r)==2 and all(x["signal"]["recorded_frames"] > 0 and x["mute_tail_rms"] < 100 for x in r)'
-
-      - name: Upload Linux audio evidence (not a release asset)
-        if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-audio-evidence
-          path: linux-audio-results/
           if-no-files-found: warn
 
       - name: Upload client timing evidence (not a release asset)

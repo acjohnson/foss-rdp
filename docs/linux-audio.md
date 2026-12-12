@@ -3,10 +3,14 @@
 ## Scope and prerequisites
 
 The initial path is Linux server → Linux **Rust or Flutter** viewer, using PulseAudio or
-PipeWire's PulseAudio-compatible server through `parec` / `paplay`. Install
-`pulseaudio-utils` on both machines (and a running user Pulse-compatible audio
-server). Native PipeWire without Pulse compatibility, portal-only audio,
-non-Linux playback is not implemented. Non-Linux clients remain video-only. No new compile-time Pulse library dependency is required.
+PipeWire's PulseAudio-compatible server through native `libpulse.so.0`.
+No `paplay`, `parec`, or `pulseaudio-utils` package is required on either machine.
+The runtime library (`libpulse0` on Debian/Ubuntu) and a running user
+Pulse-compatible service are required. It is dynamically loaded, so missing
+native audio support fails audio only, not client/server startup. Native
+PipeWire without Pulse compatibility and non-Linux playback are not implemented.
+Non-Linux clients remain video-only. No compile-time Pulse development package
+is required.
 
 Audio is **enabled by default** on supported Linux servers and Flutter clients.
 The server uses Pulse's `@DEFAULT_MONITOR@`: the monitor of the default output
@@ -30,17 +34,36 @@ foss-rdp-server --audio-monitor YOUR_OUTPUT.monitor # specific output monitor
 The server's audio setting applies to all connections to that instance. System
 output may contain private notifications or conversations. Explicit monitor
 names must end in `.monitor`; there is no microphone/default-source fallback.
-Unavailable devices or missing utilities report an audio error rather than
+Unavailable devices or a missing runtime library report an audio error rather than
 selecting a recording source. Default monitor selection happens when capture
 starts; an already running stream does not automatically switch output devices.
 Use ordinary desktop audio settings to choose the client's output device;
-`paplay` follows the default Pulse output (or `PULSE_SINK`). Avoid routing that
+Native playback follows the default Pulse output (or `PULSE_SINK`). Avoid routing that
 output back into the server's selected monitor on the same machine.
 
 **There is still no network authentication/encryption.** Use only on trusted
 networks or over an independently secured tunnel. Capture/input permission is
 not audio permission. No microphone recording or automatic device fallback is
 implemented. Physical speaker/headphone validation remains separate from CI.
+
+## Troubleshooting native audio
+
+Older releases used `paplay`/`parec`; their `No such file or directory` tooltip
+usually meant a missing helper. Current builds do not spawn either native backend.
+Update **both** server and client (including the Flutter native bridge).
+
+On a PipeWire desktop, keep the existing audio stack and ensure `pipewire-pulse`
+is running in the user's session. Do not replace it with a PulseAudio daemon.
+Run the viewer as your desktop user, not with `sudo`. `PULSE_SERVER` and
+`PULSE_SINK` overrides are supported. If the runtime library is missing, install
+`libpulse0` on Debian/Ubuntu. Errors distinguish missing library, connection
+failure, and bounded connection timeout. After fixing the service, click the
+audio control to retry or reconnect.
+
+The application mainloop is nonblocking and bounded per tick. Connection setup
+has a five-second deadline; shutdown disconnects native streams immediately
+without waiting for a helper, worker thread, or buffered drain. Queue admission
+still does not measure physical speaker presentation.
 
 ## Negotiation, format and bounds
 
@@ -61,18 +84,18 @@ this is not a 3840-byte total deserialization-memory limit. Uncompressed PCM cos
 192 kB/s before the current JSON byte-array overhead (potentially roughly
 0.8 MB/s before framing), per enabled viewer. Compressed audio is future work.
 
-Server capture uses a nonblocking utility pipe and bounded drain work (at most
-32 packets/tick). Complete packets are admitted in order, including bursts from utility pipe
+Server capture uses a nonblocking native stream and bounded drain work (at most
+32 packets/tick). Complete packets are admitted in order, including bursts from native backend
 buffering; a full shared eight-message transport queue drops audio, **not H.264
-video deltas**. Discarding all but one packet per normal pipe burst would create
+video deltas**. Discarding all but one packet per normal backend burst would create
 unnecessary audible gaps and is deliberately avoided.
 Client playback has at most five packets (100 ms) queued in application memory.
 Unstarted packets older than 100 ms are discarded; overflow removes the oldest
 unstarted packet. A partially written packet is retained to preserve channel /
 sample alignment. Nonblocking writes cannot hold the receive loop waiting for
-an audio device. Utility/OS pipes and the Pulse backend have their own buffers:
-100 ms is **not a global audio latency bound**. Utility requested latency is
-40 ms, not a guaranteed hardware latency. Closing playback discards the utility
+an audio device. The Pulse backend and hardware have their own buffers:
+100 ms is **not a global audio latency bound**. Native playback requests a
+40 ms target and 100 ms maximum server buffer, not guaranteed hardware latency. Closing playback discards the native backend
 and its pending application queue rather than draining old sound indefinitely.
 
 Sequence numbers detect backwards/repeated packets and count gaps. Timestamps
@@ -86,7 +109,9 @@ load are preferable to unbounded stale-audio accumulation, but may be audible.
 ## Automated acceptance and remaining work
 
 `python3 scripts/test-linux-audio.py` requires built release server/FFI, Xvfb,
-PulseAudio and its utilities. It starts a **private** Pulse daemon with two
+PulseAudio and its utilities **for independent fixtures only**. Application PATH
+contains forbidden helper stubs, and the test fails if the production server or
+shared Rust/Flutter engine invokes them. It starts a **private** Pulse daemon with two
 virtual sinks. Distinct 440/660 Hz left/right tones go to the source sink; the
 production Rust server captures only its monitor, transmits PCM over the real
 transport, and the production native FFI receives/plays into a separate sink.
@@ -107,3 +132,37 @@ device testing. Existing ten-minute-per-profile stability runs are the accepted
 soak-duration budget; longer audio/reconnect soaks are not an additional gate.
 Virtual-sink tone proof is deliberately not called physical speaker, synchronized
 A/V, or cross-platform certification.
+
+## M4 receiver timeline diagnostics (next slice)
+
+The shared client timing JSON adds `media_timing`, available to both Rust and
+Flutter through their existing diagnostics. It records video observations after
+successful decode and audio observations only when PCM is admitted to the
+playback queue. Neither endpoint is a physical presentation/playout timestamp.
+
+Per stream it summarizes the signed difference between successive client
+observation intervals and successive server timestamp intervals, plus relative
+change from a segment's first observation. These compare **clock deltas**, not
+absolute timestamps on unsynchronized hosts. Network/transport buffering,
+decode/queue-admission work and clock-rate differences can all affect them; they
+cannot be uniquely interpreted as network latency or hardware clock drift.
+Equal server timestamps are allowed and counted (collection can be bursty).
+Backwards stamps/observation clocks re-anchor the segment rather than underflow.
+
+`latest_server_stamp_gap_video_minus_audio_us` compares only the latest two
+server-local stamps. It is null unless both observations are at most two seconds
+old, and is invalidated on disconnect, mute/stop/error, and audio restart. A
+negative value means the latest audio collection stamp is newer than the latest
+video capture stamp. Static-video refresh cadence alone can make this gap large:
+it is **not measured lip-sync error**, hardware playout skew or an A/V guarantee.
+
+Storage is constant-space; exported signed values saturate at i64 bounds.
+Connection generations reset both histories. Audio restart resets its own
+history/epoch without discarding video diagnostics. Mute/stop/error also clear
+audio observation history; `audio_epoch` advances on each AudioStarted reply.
+These counters are not the lifetime `audio.received_packets` count.
+No PCM, image contents,
+addresses, absolute clock origins, or resume secrets are exported by these new
+fields. This slice does not alter wire timestamps, scheduling, buffers, or
+physical-device coverage. Common-clock playout and drift correction remain next
+implementation work, not a completed milestone.

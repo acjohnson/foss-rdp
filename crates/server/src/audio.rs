@@ -49,7 +49,7 @@ impl AudioSession {
     pub fn tick(&mut self, tx: &mpsc::Sender<ServerMessage>) -> Result<(), String> {
         #[cfg(target_os = "linux")]
         if let Some(capture) = &mut self.capture {
-            // Pulse utility stdout can arrive in multi-packet bursts. Preserve
+            // Native Pulse capture can arrive in multi-packet bursts. Preserve
             // all complete packets in order while the bounded writer has room;
             // keeping only the newest packet here creates audible periodic gaps
             // even without overload. Only full-queue PCM is discarded.
