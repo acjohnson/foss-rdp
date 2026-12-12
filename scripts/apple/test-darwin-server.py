@@ -100,7 +100,14 @@ def run(output):
             thread = threading.Thread(target=reader, daemon=True)
             threads.append(thread)
             thread.start()
-            return child, ready.get(timeout=45)
+            def listening():
+                if child.poll() is not None:
+                    raise AssertionError('native server exited before listening: ' + name)
+                try:
+                    return ready.get_nowait()
+                except queue.Empty:
+                    return None
+            return child, wait(listening, 'native server listening: ' + name, timeout=45)
 
         api = C.CDLL(str(Path('target/release/libfoss_rdp_ffi.so').resolve()))
         api.frdp_session_connect.argtypes = [C.c_char_p, C.c_uint16, C.c_uint32, C.POINTER(Info), C.POINTER(C.c_void_p)]
@@ -146,7 +153,7 @@ def run(output):
                     return False
             wait(portal_ready, 'actual ScreenCast portal')
             background = launch('pattern', [str(output / 'wayland-capture-pattern')])
-            wait(lambda: 'WAYLAND_CAPTURE_PATTERN_COMMITTED' in (output / 'server-capture-pattern.log').read_text(), 'real fullscreen source')
+            wait(lambda: 'WAYLAND_CAPTURE_PATTERN_PRESENTED' in (output / 'server-capture-pattern.log').read_text(), 'real fullscreen source')
             assert background.poll() is None
             denied, port = server('denied', False)
             session, _, error = connect(port)
@@ -158,7 +165,14 @@ def run(output):
             stop(denied)
             granted, port = server('granted', True)
             cycles = []
+            palette = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
             for cycle in range(3):
+                if cycle:
+                    stop(background)
+                    name = 'pattern-' + str(cycle)
+                    background = launch(name, [str(output / 'wayland-capture-pattern'), str(cycle)])
+                    wait(lambda: 'WAYLAND_CAPTURE_PATTERN_PRESENTED' in (output / ('server-capture-' + name + '.log')).read_text(), 'new source phase presented')
+                expected = palette[cycle:] + palette[:cycle]
                 session, info, error = connect(port)
                 assert session, error
                 try:
@@ -171,7 +185,7 @@ def run(output):
                             assert code in (0, 1), C.string_at(error_ptr) if error_ptr.value else code
                             if code == 0:
                                 assert frame
-                                samples = check_pixels(frame.contents, ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)))
+                                samples = check_pixels(frame.contents, expected)
                                 decoded += 1
                         finally:
                             if frame:
@@ -184,6 +198,14 @@ def run(output):
                     cycles.append({'cycle': cycle + 1, 'decoded_frames': decoded, 'quadrant_rgba': samples})
                 finally:
                     api.frdp_session_disconnect(session)
+                wait(lambda: (output / 'server-capture-granted.log').read_text().count('stream worker released active_stream_workers=0') >= cycle + 1, 'native capture worker cleanup')
+            session, _, error = connect(port, 0xffffffff)
+            if session:
+                api.frdp_session_disconnect(session)
+                raise AssertionError('invalid display index unexpectedly streamed')
+            assert '4294967295' in error and 'unavailable' in error.lower(), error
+            report['invalid_display'] = error
+            wait(lambda: (output / 'server-capture-granted.log').read_text().count('stream worker released active_stream_workers=0') == 4, 'failed capture worker cleanup')
             report.update(passed=True, cycles=cycles, server_restart=False)
             assert granted.poll() is None, 'server exited during repeated connections'
         finally:

@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 # Disposable Linux x86_64 runner only. Actual Darwin binaries, not ELF substitutes.
 set -Eeuo pipefail
-trap 'echo "::error::macOS native acceptance failed at line $LINENO"' ERR
+failure() {
+  python3 - "$LINENO" <<'PYFAIL'
+from pathlib import Path
+import sys
+path=Path('macos-native-results/runtime.log')
+text=path.read_text(errors='replace')[-7000:] if path.exists() else 'runtime log unavailable'
+print('::error::Native runtime failure '+sys.argv[1]+': '+text.replace('%','%25').replace('\n','%0A').replace('\r','%0D'),flush=True)
+PYFAIL
+}
+trap failure ERR
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y sudo gh ca-certificates curl unzip git file python3 clang lld llvm dbus-x11 \

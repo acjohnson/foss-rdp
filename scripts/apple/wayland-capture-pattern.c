@@ -34,9 +34,17 @@ static void global(void *data, struct wl_registry *registry, uint32_t name,
 static void removed(void *data, struct wl_registry *registry, uint32_t name) {
     (void)data; (void)registry; (void)name;
 }
+static void presented(void *data, struct wl_callback *callback, uint32_t time) {
+    (void)data; (void)time;
+    puts("WAYLAND_CAPTURE_PATTERN_PRESENTED"); fflush(stdout);
+    wl_callback_destroy(callback);
+}
+static const struct wl_callback_listener frame_listener = { .done = presented };
 static void configure(void *data, struct xdg_surface *xdg, uint32_t serial) {
     (void)data;
     xdg_surface_ack_configure(xdg, serial);
+    struct wl_callback *callback = wl_surface_frame(surface);
+    wl_callback_add_listener(callback, &frame_listener, NULL);
     wl_surface_attach(surface, buffer, 0, 0);
     wl_surface_damage(surface, 0, 0, 640, 480);
     wl_surface_commit(surface);
@@ -51,7 +59,10 @@ static void size(void *data, struct xdg_toplevel *top, int32_t width, int32_t he
 }
 static void closed(void *data, struct xdg_toplevel *top) { (void)data; (void)top; exit(0); }
 static const struct xdg_toplevel_listener top_listener = { .configure = size, .close = closed };
-int main(void) {
+int main(int argc, char **argv) {
+    char *end = NULL;
+    long phase = argc == 2 ? strtol(argv[1], &end, 10) : 0;
+    if (argc > 2 || (argc == 2 && (!end || *end || end == argv[1])) || phase < 0 || phase > 2) return 7;
     struct wl_display *display = wl_display_connect(NULL);
     if (!display) return 1;
     struct wl_registry *registry = wl_display_get_registry(display);
@@ -66,7 +77,7 @@ int main(void) {
     const uint32_t colors[] = { 0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffff00 };
     for (int y = 0; y < 480; ++y)
         for (int x = 0; x < 640; ++x)
-            pixels[y * 640 + x] = colors[(y >= 240) * 2 + (x >= 320)];
+            pixels[y * 640 + x] = colors[((y >= 240) * 2 + (x >= 320) + phase) % 4];
     struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, length);
     buffer = wl_shm_pool_create_buffer(pool, 0, 640, 480, 640 * 4, WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool); close(fd);
