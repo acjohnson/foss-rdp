@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Enable real optional Darling capture code in a disposable x86_64 runtime.
+# The pinned distribution disables ENABLE_PIPEWIRE; no capture frames/consent
+# are fabricated here. Never ship these compatibility libraries in releases.
+set -euo pipefail
+output="$(cd "${1:?output directory}" && pwd)"
+source_dir="$output/capture-source"
+mkdir -p "$source_dir/include"
+python3 - "$source_dir" <<'PY'
+import base64, json, pathlib, subprocess, sys
+root=pathlib.Path(sys.argv[1])
+revision='3604bedb0c0263a9bff3bb1caccf4c0dda487f05'
+def get(path):
+    return json.loads(subprocess.check_output(['gh','api',f'repos/darlinghq/darling/contents/{path}?ref={revision}']))
+def save(path, destination):
+    data=get(path)
+    destination.write_bytes(base64.b64decode(data['content']))
+for directory in ('src/libpipewire/include','src/libdarlingdbus/include'):
+    for row in get(directory):
+        if row['type']=='file' and row['name'].endswith('.h'):
+            save(row['path'],root/'include'/row['name'])
+for name in ('camera_portal','portal_common','screencast_portal','screen_capture_backend','pipe_client','pipe_audio_info','pipe_volume'):
+    save(f'src/libpipewire/{name}.c',root/(name+'.c'))
+save('src/libdarlingdbus/darling_dbus.c',root/'darling_dbus.c')
+save('src/libelfloader/wrapgen/wrapgen.cpp',root/'wrapgen.cpp')
+save('src/startup/mldr/elfcalls/elfcalls.h',root/'include/elfcalls.h')
+(root/'revision.txt').write_text(revision+'\n')
+PY
+cp "$source_dir/revision.txt" "$output/capture-runtime-source.txt"
+# Host code uses the upstream real portal/PipeWire client and host DBus fallback.
+cc -shared -fPIC -O2 -D_GNU_SOURCE -I "$source_dir/include" \
+  '-DDARLING_DBUS_WRAPPER_PATH="/nonexistent/host-fallback-only"' \
+  "$source_dir/"*.c scripts/apple/screen-capture-host.c \
+  $(pkg-config --cflags --libs libpipewire-0.3) -ldl -lpthread -lm \
+  -Wl,-soname,"$output/libcapture-host.so" -Wl,-z,defs -o "$output/libcapture-host.so"
+c++ -O2 "$source_dir/wrapgen.cpp" -ldl -o "$source_dir/wrapgen"
+"$source_dir/wrapgen" "$output/libcapture-host.so" "$source_dir/capture-wrap.c" "$source_dir/capture-vars.h"
+sysroot=/usr/libexec/darling
+sdk="$output/sdk/MacOSX11.3.sdk"
+llvm_bin="${LLVM_BIN:?}"
+"$llvm_bin/clang" -target x86_64-apple-macos10.15 -isysroot "$sdk" -I "$source_dir/include" \
+  -c "$source_dir/capture-wrap.c" -o "$source_dir/capture-wrap.o"
+"$llvm_bin/ld64.lld" -dylib -arch x86_64 -platform_version macos 10.15 11.3 \
+  -syslibroot "$sysroot" -install_name /usr/lib/native/libfoss_capture.dylib \
+  -o "$source_dir/libfoss_capture.dylib" "$source_dir/capture-wrap.o" -lSystem
+install -m755 "$source_dir/libfoss_capture.dylib" "$sysroot/usr/lib/native/libfoss_capture.dylib"
+install_name=/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics
+original="$sysroot$install_name"
+backend="$(dirname "$original")/CGOriginal"
+test ! -e "$backend"
+sha256sum "$original" > "$output/capture-original.sha256"
+cp --preserve=mode "$original" "$backend"
+python3 scripts/apple/rename-macho-id.py "$backend" "$install_name" "${install_name%/CoreGraphics}/CGOriginal"
+"$llvm_bin/clang" -target x86_64-apple-macos10.15 -isysroot "$sdk" -Wall -Wextra -Werror \
+  -c scripts/apple/coregraphics-capture.m -o "$source_dir/capture.o"
+"$llvm_bin/ld64.lld" -dylib -arch x86_64 -platform_version macos 10.15 11.3 \
+  -syslibroot "$sysroot" -F "$sysroot/System/Library/Frameworks" \
+  -install_name "$install_name" -compatibility_version 64.0.0 -current_version 1070.22.0 \
+  -reexport_library "$backend" -framework CoreFoundation -lSystem \
+  "$sysroot/usr/lib/native/libfoss_capture.dylib" "$source_dir/capture.o" -o "$source_dir/CoreGraphics.extended"
+install -m755 "$source_dir/CoreGraphics.extended" "$original"
+sha256sum "$original" "$backend" "$output/libcapture-host.so" > "$output/capture-runtime.sha256"
+"$llvm_bin/llvm-objdump" --macho --dylibs-used "$original" > "$output/capture-runtime-dependencies.txt"
