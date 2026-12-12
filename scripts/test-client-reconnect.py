@@ -106,6 +106,7 @@ def run():
             external = os.environ.get('FOSS_RDP_TEST_VIEWER_DISPLAY') if name == 'viewer' else None
             if external:
                 assert re.fullmatch(r':\d+(?:\.\d+)?', external)
+                assert external not in displays, 'capture and viewer displays must be isolated'
                 displays.append(external)
                 continue
             read_fd, write_fd = os.pipe()
@@ -190,9 +191,13 @@ def run():
                 wait(lambda: 'session connected generation 2' in (out / 'rust-viewer.log').read_text())
                 window = wait(lambda: tool('search', '--name', 'foss-rdp.*127.0.0.1:' + str(connect_port)).stdout.strip().splitlines())[-1]
                 def new_pixels():
-                    pixels = S.run(['import', '-window', window, '-depth', '8', 'rgba:-'], env=viewer, capture_output=True, timeout=5, check=True).stdout
-                    # Last row center lies inside the image, away from any WM border.
-                    if len(pixels) < 640 * 240 * 4:
+                    # Capture actual visible screen composition. AppKit-compatible
+                    # runtimes may use a separate native layer window: reading only
+                    # the titled window backing pixmap excludes its Metal surface.
+                    # Source and viewer have distinct X displays, so the source's
+                    # xsetroot cannot satisfy this rendered-pixel assertion.
+                    pixels = S.run(['import', '-window', 'root', '-depth', '8', 'rgba:-'], env=viewer, capture_output=True, timeout=5, check=True).stdout
+                    if len(pixels) != 640 * 480 * 4:
                         return False
                     pixel = pixels[(240 * 640 + 320) * 4:][:3]
                     return list(pixel) if len(pixel) == 3 and pixel[0] > 150 and pixel[2] < 80 else False
