@@ -3,13 +3,12 @@
 #include <Cocoa/Cocoa.h>
 #include <Carbon/Carbon.h>
 #include <MetalKit/MetalKit.h>
+#include <QuartzCore/QuartzCore.h>
 #include <unistd.h>
 
 extern id<MTLCommandQueue> g_command_queue;
 extern id<MTLLibrary> g_library;
 extern id<MTLRenderPipelineState> g_pipeline_state;
-
-id<MTLDevice> g_metal_device;
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -47,8 +46,8 @@ NSString* g_shadersSrc = @
         // Sample the texture to obtain a color
         "const half4 colorSample = colorTexture.sample(textureSampler, input.texcoord);\n"
 
-        // We return the color of the texture
-        "return float4(colorSample);\n"
+        // minifb pixels are 0RGB: the high byte is ignored, not opacity.
+        "return float4(float(colorSample.r), float(colorSample.g), float(colorSample.b), 1.0);\n"
         //"return half4(input.texcoord.x, input.texcoord.y, 0.0, 1.0);\n"
     "}\n";
 
@@ -140,6 +139,7 @@ static bool create_shaders() {
     g_pipeline_state = [g_metal_device newRenderPipelineStateWithDescriptor:pipelineStateDescriptor error:&error];
     if (!g_pipeline_state) {
         NSLog(@"Failed to created pipeline state, error %@", error);
+        return false;
     }
 
     return true;
@@ -249,7 +249,17 @@ void* mfb_open(const char* name, int width, int height, uint32_t flags, int scal
     //viewController->m_height = height;
 
     MTKView* view = [[MTKView alloc] initWithFrame:rectangle];
+    // Make the native presentation surface explicit after initialization.
+    // An opaque desktop viewer must not inherit a transparent backing layer.
+    view.wantsLayer = YES;
+    view.layer.opaque = YES;
+    if (getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
+        NSLog(@"MFB_INITIAL_LAYER opacity=%g alpha=%g hidden=%d", view.layer.opacity, view.alphaValue, view.layer.hidden);
+    }
+    // The viewer's 0RGB surface is fully visible, not a translucent overlay.
+    view.layer.opacity = 1.0;
     view.device = g_metal_device;
+    if (getenv("FOSS_RDP_METAL_DIAGNOSTICS")) view.framebufferOnly = NO;
     view.delegate = viewController;
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     view.paused = YES;
@@ -523,6 +533,13 @@ int mfb_update_with_buffer(void* window, void* buffer, uint32_t buf_width, uint3
 
     int state = generic_update(win);
     MTKView* view = (MTKView*)win->metal_view;
+    static bool reported_surface = false;
+    if (!reported_surface && win->draw_parameters->buffer && getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
+        NSLog(@"MFB_SURFACE layer=%@ delegate=%@ bounds=%@ drawable=%@ pipeline=%@ buffer=%p window=%@ parent=%@ layerframe=%@ superlayer=%@ parentlayer=%@",
+              view.layer, view.delegate, NSStringFromRect(view.bounds), view.currentDrawable,
+              g_pipeline_state, win->draw_parameters->buffer, view.window, view.superview, NSStringFromRect(view.layer.frame), view.layer.superlayer, view.superview.layer);
+        reported_surface = true;
+    }
     [view draw];
     win->draw_parameters->buffer = NULL;
 

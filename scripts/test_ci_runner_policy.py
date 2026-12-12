@@ -78,18 +78,20 @@ class RunnerPolicy(unittest.TestCase):
             '    strategy:\n      matrix:\n        os: [ubuntu-latest]\n'
             '  unknown:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix: ${{ inputs.matrix }}\n'))
 
-    def test_seven_asset_publication_includes_audited_ios_excludes_evidence(self):
+    def test_eight_asset_publication_includes_native_macos_ios_excludes_evidence(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text()
-        self.assertIn('test "${#assets[@]}" -eq 7', ci)
+        self.assertIn('test "${#assets[@]}" -eq 8', ci)
         self.assertIn('foss-rdp-flutter-ios-unsigned.ipa', ci)
         self.assertIn('python3 scripts/collect-release-assets.py dist /tmp/release-assets.txt', ci)
         self.assertIn('needs: [release-layout]', ci)
-        self.assertIn('flutter-desktop, macos-linux-release, ios-linux-release]', ci)
+        self.assertIn('flutter-desktop, macos-linux-release, ios-linux-release, macos-native-linux]', ci)
         self.assertIn('uses: ./.github/workflows/ios-linux-release.yml', ci)
         self.assertNotIn('name: Build iOS app', ci)
         self.assertNotIn('name: Upload macOS Rust binaries', ci)
         self.assertIn('gh release delete-asset edge "$obsolete" --yes', ci)
-        self.assertIn('foss-rdp-flutter-ios-unsigned.zip|foss-rdp-*-macos-arm64.tar.gz)', ci)
+        self.assertIn('foss-rdp-flutter-ios-unsigned.zip)', ci)
+        self.assertNotIn('foss-rdp-flutter-ios-unsigned.zip|foss-rdp-*-macos-arm64.tar.gz)', ci)
+        self.assertIn('uses: ./.github/workflows/macos-native-linux.yml', ci)
 
     def test_accepts_linux_hosted_apple_build_names_not_apple_hosts(self):
         self.assertEqual(runner_errors('name: macOS cross-build\nruns-on: ubuntu-24.04'), [])

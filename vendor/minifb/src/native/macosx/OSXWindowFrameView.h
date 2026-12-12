@@ -2,6 +2,9 @@
 #import <MetalKit/MetalKit.h>
 #include "shared_data.h"
 
+// Defined once in OSXWindowFrameView.m; shared by the native window implementation.
+extern id<MTLDevice> g_metal_device;
+
 // Number of textures in flight (tripple buffered)
 #define MaxBuffersInFlight 3
 

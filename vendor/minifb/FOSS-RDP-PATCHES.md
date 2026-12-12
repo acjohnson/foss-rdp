@@ -12,9 +12,31 @@ Local changes:
 - X11 recognizes NumLock-off keypad navigation symbols as keypad keys, matching
   the Wayland backend (upstream also fixes this in newer minifb).
 
+- macOS declares the shared Metal device in `OSXWindowFrameView.h` and defines
+  it only in `OSXWindowFrameView.m`, removing duplicate tentative definitions
+  that fail current Clang/LLD native executable linking with `-fno-common`.
+- macOS explicitly requests a fully visible, opaque Metal backing layer. The
+  pinned Darling MetalKit initializes its layer before NSView initializes the
+  view alpha, leaving layer opacity at zero while view alpha is one. Independent
+  AppKit/QuartzCore/Metal probes isolate this: raw Metal presents, stock MTKView
+  is invisible, and setting layer opacity to one presents both red/blue phases.
+  The same production minifb initialization is used in ARM64 builds; it is not a
+  test-only renderer. The initial layer state can be logged with
+  `FOSS_RDP_METAL_DIAGNOSTICS`.
+- macOS initializes native frame/input pointers before processing the first
+  update, so the first frame and native event callbacks have valid state.
+- macOS's fragment shader forces alpha to one: minifb buffers are `0x00RRGGBB`,
+  with an unused high byte, not transparent RGBA. Shader setup fails if pipeline
+  creation fails. Optional native diagnostics include genuine GPU blit readback
+  and command failures. QuartzCore is explicitly linked for layer properties.
+
+Speculative content-wrapper, forced full-window redraw and event-loop wait
+changes were removed after the independent probes identified layer opacity;
+normal native window sizing, display updates and event timing are preserved.
+
 The production viewer uses this source on all desktop builds, not a test-only
-patched binary. No platform-native source outside the two Linux keyboard
-translation tables is locally modified. The workspace excludes the third-party
+patched binary. The Linux keyboard tables and macOS native window/Metal sources
+are the platform-native changes. The workspace excludes the third-party
 crate from workspace formatting/lints; cross-platform builds still compile it.
 Remove the patch once a released dependency includes these mappings and the
 real-window full-keyboard acceptance passes against that release.

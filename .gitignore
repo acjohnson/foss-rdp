@@ -44,3 +44,6 @@ Thumbs.db
 
 # iOS Linux app builds and SDK checkout (build-only, never committed)
 /ios-aot-results/
+
+# Linux-hosted macOS native executables, SDK and acceptance evidence
+/macos-native-results/

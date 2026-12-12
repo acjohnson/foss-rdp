@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 EVIDENCE = {'resolved-cargo-lock', 'm4-stream-baseline', 'macos-linux-release-evidence',
-            'ios-linux-release-evidence', 'client-screenshots', 'client-timing-evidence',
+            'ios-linux-release-evidence', 'macos-native-linux-evidence', 'client-screenshots', 'client-timing-evidence',
             'linux-audio-evidence', 'client-reconnect-evidence'}
 FIXED = {'foss-rdp-flutter-android.apk', 'foss-rdp-flutter-linux-x86_64.tar.gz',
          'foss-rdp-flutter-windows-x86_64.zip', 'foss-rdp-flutter-macos-arm64.zip',
@@ -17,12 +17,12 @@ def collect(root):
     files = sorted(path for path in root.rglob('*') if path.is_file()
                    and not EVIDENCE.intersection(path.relative_to(root).parts))
     names = [path.name for path in files]
-    if len(names) != 7 or len(set(names)) != 7 or not FIXED <= set(names):
-        raise ValueError('expected exactly seven distinct release assets, including the unsigned iOS IPA')
+    if len(names) != 8 or len(set(names)) != 8 or not FIXED <= set(names):
+        raise ValueError('expected exactly eight distinct release assets, including the unsigned iOS IPA')
     rust = set(names) - FIXED
     versions = set()
-    for platform, extension in (('linux', 'tar.gz'), ('windows', 'zip')):
-        matches = [re.fullmatch(r'foss-rdp-(.+)-' + platform + r'-x86_64\.' + re.escape(extension), name) for name in rust]
+    for platform, architecture, extension in (('linux', 'x86_64', 'tar.gz'), ('windows', 'x86_64', 'zip'), ('macos', 'arm64', 'tar.gz')):
+        matches = [re.fullmatch(r'foss-rdp-(.+)-' + platform + '-' + architecture + r'\.' + re.escape(extension), name) for name in rust]
         matches = [match for match in matches if match]
         if len(matches) != 1:
             raise ValueError('missing/ambiguous native Rust asset: ' + platform)
@@ -41,4 +41,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     assets = collect(args.directory)
     args.manifest.write_text(''.join(str(path) + '\n' for path in assets))
-    print('Validated seven release assets; unsigned iOS IPA included; evidence excluded.')
+    print('Validated eight release assets; unsigned iOS IPA included; evidence excluded.')
