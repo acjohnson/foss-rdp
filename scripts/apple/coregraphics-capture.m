@@ -5,15 +5,15 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-extern int darling_screen_capture_permitted(void);
-extern int darling_screen_capture_request_access(void);
-extern int foss_capture_copy_bgra(int32_t, int32_t, uint32_t, uint32_t, void *);
+extern int foss_capture_native_permitted(void);
+extern int foss_capture_native_request(void);
+extern int foss_capture_native_copy(int32_t, int32_t, uint32_t, uint32_t, void *);
 
 bool CGPreflightScreenCaptureAccess(void) {
-    return darling_screen_capture_permitted() != 0;
+    return foss_capture_native_permitted() == 1;
 }
 bool CGRequestScreenCaptureAccess(void) {
-    return darling_screen_capture_request_access() == 0;
+    return foss_capture_native_request() == 0;
 }
 CGImageRef CGDisplayCreateImage(CGDirectDisplayID display) {
     if (!CGPreflightScreenCaptureAccess() || !CGDisplayIsActive(display)) return NULL;
@@ -26,7 +26,7 @@ CGImageRef CGDisplayCreateImage(CGDirectDisplayID display) {
     CGColorSpaceRef space = NULL;
     CGContextRef context = NULL;
     CGImageRef image = NULL;
-    if (foss_capture_copy_bgra((int32_t)bounds.origin.x, (int32_t)bounds.origin.y, width, height, pixels))
+    if (foss_capture_native_copy((int32_t)bounds.origin.x, (int32_t)bounds.origin.y, width, height, pixels))
         goto cleanup;
     space = CGColorSpaceCreateDeviceRGB();
     if (!space) goto cleanup;
