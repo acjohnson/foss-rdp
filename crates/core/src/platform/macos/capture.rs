@@ -2,7 +2,6 @@
 //! required on the server capture thread. Screen Recording consent is checked
 //! without opening a permission dialog on behalf of an unauthenticated peer.
 use std::ffi::c_void;
-use std::ptr;
 
 use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat};
 use crate::platform::macos_frame::packed_layout;
@@ -30,6 +29,8 @@ extern "C" {
         stride: usize, space: *mut c_void, info: u32) -> *mut c_void;
     fn CGContextDrawImage(context: *mut c_void, rect: Rect, image: *mut c_void);
     fn CGContextRelease(context: *mut c_void);
+    #[cfg(test)]
+    fn CGBitmapContextCreateImage(context: *mut c_void) -> *mut c_void;
 }
 
 struct Image(*mut c_void);
@@ -87,6 +88,13 @@ impl Capture for DisplayCapture {
             return Err(CaptureError::DisplayUnavailable("CoreGraphics returned no display image".into()));
         }
         let image = Image(raw);
+        let frame = render_image(&image)?;
+        self.dimensions = (frame.width, frame.height);
+        Ok(frame)
+    }
+}
+
+fn render_image(image: &Image) -> Result<Frame, CaptureError> {
         let (width, height, stride, length) = packed_layout(
             unsafe { CGImageGetWidth(image.0) }, unsafe { CGImageGetHeight(image.0) })
             .map_err(|e| CaptureError::Failed(e.into()))?;
@@ -99,7 +107,7 @@ impl Capture for DisplayCapture {
         // of assuming the display image's provider is already BGRA8.
         let context = unsafe { CGBitmapContextCreate(data.as_mut_ptr().cast(), width as usize,
             height as usize, 8, stride, space.0, (2 << 12) | 6) };
-        if context == ptr::null_mut() {
+        if context.is_null() {
             return Err(CaptureError::Failed("BGRA bitmap context unavailable".into()));
         }
         let context = Context(context);
@@ -110,7 +118,35 @@ impl Capture for DisplayCapture {
         let frame = Frame { width, height, stride, data, format: PixelFormat::Bgra8,
             timestamp_us: now_us() };
         frame.sanity_check()?;
-        self.dimensions = (width, height);
         Ok(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_bitmap_conversion_preserves_rows_colors_and_odd_stride() {
+        // A padded, asymmetric image catches channel swapping, vertical flips,
+        // accidental padding copies and confusion between logical/pixel sizes.
+        let mut pixels = vec![
+            3u8, 20, 210, 255, 80, 170, 9, 255, 11, 12, 13, 255, 99, 99, 99, 99,
+            90, 40, 15, 255, 31, 32, 33, 255, 201, 51, 101, 255, 88, 88, 88, 88,
+        ];
+        let space = ColorSpace(unsafe { CGColorSpaceCreateDeviceRGB() });
+        assert!(!space.0.is_null());
+        let context = Context(unsafe { CGBitmapContextCreate(pixels.as_mut_ptr().cast(),
+            3, 2, 8, 16, space.0, (2 << 12) | 6) });
+        assert!(!context.0.is_null());
+        let image = Image(unsafe { CGBitmapContextCreateImage(context.0) });
+        assert!(!image.0.is_null());
+        let frame = render_image(&image).unwrap();
+        assert_eq!((frame.width, frame.height, frame.stride), (3, 2, 12));
+        assert_eq!(frame.format, PixelFormat::Bgra8);
+        let expected = [&pixels[..12], &pixels[16..28]].concat();
+        // Alpha is deliberately skipped; only actual BGR channels are contractual.
+        for (actual, expected) in frame.data.chunks_exact(4).zip(expected.chunks_exact(4)) {
+            assert_eq!(&actual[..3], &expected[..3]);
+        }
     }
 }
