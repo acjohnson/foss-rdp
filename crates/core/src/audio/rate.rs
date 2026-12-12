@@ -202,11 +202,11 @@ mod tests {
             assert_eq!(offset, bytes.len());
             for (channel, frequency) in [440.0, 660.0].into_iter().enumerate() {
                 let mut best: f64 = 0.0;
-                for block in recording.chunks_exact(4800 * 4) {
+                for block in recording.as_chunks::<{ 4800 * 4 }>().0 {
                     let mut real = 0.0;
                     let mut imag = 0.0;
                     let mut power = 0.0;
-                    for (n, frame) in block.chunks_exact(4).enumerate() {
+                    for (n, frame) in block.as_chunks::<4>().0.iter().enumerate() {
                         let sample =
                             i16::from_le_bytes([frame[channel * 2], frame[channel * 2 + 1]]) as f64;
                         let phase = std::f64::consts::TAU * frequency * n as f64 / 48_000.0;
@@ -243,7 +243,7 @@ mod tests {
         for frames in [959, 960, 961] {
             let output = resample(pcm(), frames);
             assert_eq!(output.len(), frames * 4);
-            for sample in output.chunks_exact(4) {
+            for sample in output.as_chunks::<4>().0 {
                 let left = i16::from_le_bytes([sample[0], sample[1]]);
                 let right = i16::from_le_bytes([sample[2], sample[3]]);
                 assert_eq!(left, -right);
