@@ -99,13 +99,11 @@ pub(super) fn request_permission() -> Result<(), CaptureError> {
 impl DisplayCapture {
     pub(super) fn open(index: u32) -> Result<Self, CaptureError> {
         permission()?;
-        eprintln!("CoreGraphics: enumerating active displays");
         // A bounded enumeration avoids an untrusted remote display index becoming
         // an allocation request. Hotplug is checked again by capture itself.
         let mut displays = [0u32; 128];
         let mut count = 0;
         let status = unsafe { CGGetActiveDisplayList(128, displays.as_mut_ptr(), &mut count) };
-        eprintln!("CoreGraphics: enumeration status={status} count={count}");
         if status != 0 || count > 128 || index >= count {
             return Err(CaptureError::DisplayUnavailable(format!(
                 "active display index {index} unavailable (count {count}, CGError {status})"
@@ -131,9 +129,7 @@ impl Capture for DisplayCapture {
     }
     fn capture(&mut self) -> Result<Frame, CaptureError> {
         permission()?;
-        eprintln!("CoreGraphics: creating image for display {}", self.display);
         let raw = unsafe { CGDisplayCreateImage(self.display) };
-        eprintln!("CoreGraphics: image pointer {raw:p}");
         if raw.is_null() {
             return Err(CaptureError::DisplayUnavailable(
                 "CoreGraphics returned no display image".into(),
