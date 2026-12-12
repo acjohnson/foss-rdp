@@ -196,7 +196,18 @@ def run():
                         return False
                     pixel = pixels[(240 * 640 + 320) * 4:][:3]
                     return list(pixel) if len(pixel) == 3 and pixel[0] > 150 and pixel[2] < 80 else False
-                rgb = wait(new_pixels)
+                try:
+                    rgb = wait(new_pixels)
+                except AssertionError:
+                    # Preserve actual presentation evidence, including compatibility
+                    # runtime window geometry; never substitute decoded memory.
+                    S.run(['import', '-window', window, str((out / (kind + '-failed-window.png')).resolve())], env=viewer, timeout=5)
+                    S.run(['import', '-window', 'root', str((out / (kind + '-failed-root.png')).resolve())], env=viewer, timeout=5)
+                    for query in (('getwindowgeometry', '--shell', window), ('getwindowname', window)):
+                        print('::error::Viewer presentation diagnostics ' + str(query) + ' ' + tool(*query).stdout.replace('\n', '%0A'), flush=True)
+                    histogram = S.run(['convert', str((out / (kind + '-failed-window.png')).resolve()), '-format', '%c', 'histogram:info:-'], capture_output=True, text=True, timeout=5).stdout
+                    print('::error::Viewer pixel histogram ' + histogram[:2500].replace('\n', '%0A'), flush=True)
+                    raise
                 if not retain:
                     stop(current)
                     wait(lambda: 'reconnecting' in tool('getwindowname', window).stdout)
