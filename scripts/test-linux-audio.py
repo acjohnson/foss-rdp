@@ -244,6 +244,18 @@ def run():
                 assert media['video']['observations'] >= 3
                 assert media['latest_server_stamp_gap_video_minus_audio_us'] is not None
 
+                def qualified_rate():
+                    current = snapshot()
+                    current_clock = current['audio']['playback_clock']
+                    rate = current_clock and current_clock['rate_correction']
+                    return current if rate and rate['warmup_packets'] == 100 and rate['updates'] > 0 else None
+                # Exercise actual enqueue-time native occupancy observations too,
+                # not only the test-only forced-rate PCM transport above.
+                try:
+                    report = wait_for(qualified_rate, 8)
+                except Exception:
+                    print('::notice::Rate qualification failure ' + json.dumps(snapshot()['audio']), flush=True)
+                    raise
                 clock = report['audio']['playback_clock']
                 assert clock['measurement'] == 'native_server_estimate_not_physical_presentation'
                 assert clock['sample_rate_hz'] == 48000
