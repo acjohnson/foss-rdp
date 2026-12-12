@@ -46,8 +46,8 @@ NSString* g_shadersSrc = @
         // Sample the texture to obtain a color
         "const half4 colorSample = colorTexture.sample(textureSampler, input.texcoord);\n"
 
-        // We return the color of the texture
-        "return float4(colorSample);\n"
+        // minifb pixels are 0RGB: the high byte is ignored, not opacity.
+        "return float4(colorSample.rgb, 1.0);\n"
         //"return half4(input.texcoord.x, input.texcoord.y, 0.0, 1.0);\n"
     "}\n";
 
@@ -252,6 +252,7 @@ void* mfb_open(const char* name, int width, int height, uint32_t flags, int scal
     // Make the native presentation surface explicit after initialization.
     // Some AppKit-compatible runtimes reset wantsLayer in NSView's init.
     view.wantsLayer = YES;
+    view.layer.opaque = YES;
     view.device = g_metal_device;
     view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
     view.drawableSize = CGSizeMake(rectangle.size.width, rectangle.size.height);

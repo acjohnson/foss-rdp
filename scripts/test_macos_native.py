@@ -18,6 +18,13 @@ class NativeArchiveTests(unittest.TestCase):
         self.assertEqual(sum(len(re.findall(definition, path.read_text(), re.M)) for path in root.glob('*.m')), 1)
         self.assertIn('extern id<MTLDevice> g_metal_device;', (root/'OSXWindowFrameView.h').read_text())
 
+    def test_macos_fragment_shader_ignores_unused_pixel_high_byte(self):
+        source = (Path(__file__).parents[1] / 'vendor/minifb/src/native/macosx/MacMiniFB.m').read_text()
+        # minifb's public buffer is 0x00RRGGBB, not RGBA. Forwarding its zero
+        # high byte makes the genuine GPU surface transparent in a compositor.
+        self.assertIn('return float4(colorSample.rgb, 1.0);', source)
+        self.assertNotIn('return float4(colorSample);', source)
+
     def fixture(self, directory, minimum=13 << 16):
         data = struct.pack('<8I', 0xfeedfacf, 0x100000c, 0, 2, 1, 24, 0, 0)
         data += struct.pack('<6I', 0x32, 24, 1, minimum, minimum, 0)
