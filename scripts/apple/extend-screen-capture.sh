@@ -38,7 +38,7 @@ PY
 cp "$source_dir/revision.txt" "$output/capture-runtime-source.txt"
 # Host code uses the upstream real portal/PipeWire client and host DBus fallback.
 cc -shared -fPIC -g -O1 -D_GNU_SOURCE -I "$source_dir/include" \
-  "$source_dir/"*.c scripts/apple/screen-capture-host.c \
+  "$source_dir/"*.c scripts/apple/screen-capture-host.c scripts/apple/capture-readable-memfd.c \
   $(pkg-config --cflags --libs libpipewire-0.3 dbus-1) -ldl -lpthread -lm \
   -Wl,-soname,"$output/libcapture-host.so" -Wl,-z,defs -o "$output/libcapture-host.so"
 cc scripts/apple/capture-host-probe.c "$output/libcapture-host.so" -o "$output/capture-host-probe"

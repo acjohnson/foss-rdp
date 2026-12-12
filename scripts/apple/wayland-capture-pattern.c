@@ -34,10 +34,17 @@ static void global(void *data, struct wl_registry *registry, uint32_t name,
 static void removed(void *data, struct wl_registry *registry, uint32_t name) {
     (void)data; (void)registry; (void)name;
 }
+static const struct wl_callback_listener frame_listener;
 static void presented(void *data, struct wl_callback *callback, uint32_t time) {
     (void)data; (void)time;
-    puts("WAYLAND_CAPTURE_PATTERN_PRESENTED"); fflush(stdout);
+    static int first = 1;
+    if (first) { puts("WAYLAND_CAPTURE_PATTERN_PRESENTED"); fflush(stdout); first = 0; }
     wl_callback_destroy(callback);
+    callback = wl_surface_frame(surface);
+    wl_callback_add_listener(callback, &frame_listener, NULL);
+    /* Real repeated compositor damage, not cached capture pixels. */
+    wl_surface_damage(surface, 0, 0, 640, 480);
+    wl_surface_commit(surface);
 }
 static const struct wl_callback_listener frame_listener = { .done = presented };
 static void configure(void *data, struct xdg_surface *xdg, uint32_t serial) {
