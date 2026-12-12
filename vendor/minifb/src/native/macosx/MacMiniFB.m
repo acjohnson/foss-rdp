@@ -456,7 +456,7 @@ static int update_events() {
     NSAutoreleasePool* pool = [[NSAutoreleasePool alloc] init];
 
     do {
-        event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
+        event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.001] inMode:NSDefaultRunLoopMode dequeue:YES];
 
         if (event) {
             [NSApp sendEvent:event];
@@ -467,7 +467,7 @@ static int update_events() {
 
     /*
     int state = 0;
-    NSEvent* event = [NSApp nextEventMatchingMask:NSAnyEventMask untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
+    NSEvent* event = [NSApp nextEventMatchingMask:NSAnyEventMask untilDate:[NSDate dateWithTimeIntervalSinceNow:0.001] inMode:NSDefaultRunLoopMode dequeue:YES];
     [NSApp sendEvent:event];
     */
 
