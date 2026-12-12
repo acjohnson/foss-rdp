@@ -31,6 +31,7 @@ for name in ('foss-rdp-client','foss-rdp-server'):
         assert result.returncode==0 and name in result.stdout,(name,option,result.stdout,result.stderr)
 print('::notice::Actual x86_64 Darwin CLI/shared-session suites and both native entrypoints passed under Darling; not ARM64 execution.',flush=True)
 PY
+export FOSS_RDP_METAL_DIAGNOSTICS=1
 export FOSS_RDP_TEST_VIEWER_DISPLAY="$DISPLAY"
 export FOSS_RDP_TEST_FRONTENDS=rust
 export FOSS_RDP_TEST_RUST_COMMAND="[\"darling\",\"shell\",\"/Volumes/SystemRoot$PWD/target/x86_64-apple-darwin/release/foss-rdp-client\"]"

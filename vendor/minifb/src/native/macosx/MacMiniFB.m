@@ -527,6 +527,13 @@ int mfb_update_with_buffer(void* window, void* buffer, uint32_t buf_width, uint3
 
     int state = generic_update(win);
     MTKView* view = (MTKView*)win->metal_view;
+    static bool reported_surface = false;
+    if (!reported_surface && getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
+        NSLog(@"MFB_SURFACE layer=%@ delegate=%@ bounds=%@ drawable=%@ pipeline=%@ buffer=%p",
+              view.layer, view.delegate, NSStringFromRect(view.bounds), view.currentDrawable,
+              g_pipeline_state, win->draw_parameters->buffer);
+        reported_surface = true;
+    }
     [view draw];
     win->draw_parameters->buffer = NULL;
 

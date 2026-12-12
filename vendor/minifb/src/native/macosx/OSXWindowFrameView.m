@@ -165,6 +165,12 @@ uint32_t upper_power_of_two(uint32_t v) {
 }
 
 - (void)drawInMTKView:(nonnull MTKView *)view {
+    static bool reported_draw = false;
+    if (!reported_draw && getenv("FOSS_RDP_METAL_DIAGNOSTICS")) {
+        NSLog(@"MFB_DELEGATE buffer=%p size=%dx%d drawable=%@", m_draw_parameters->buffer,
+              m_draw_parameters->buffer_width, m_draw_parameters->buffer_height, view.currentDrawable);
+        reported_draw = true;
+    }
     const int buffer_width = m_draw_parameters->buffer_width;
     const int buffer_height = m_draw_parameters->buffer_height;
 
@@ -288,7 +294,9 @@ uint32_t upper_power_of_two(uint32_t v) {
     __block dispatch_semaphore_t block_sema = m_semaphore;
     [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> buffer)
     {
-        (void)buffer;
+        if (buffer.status == MTLCommandBufferStatusError) {
+            NSLog(@"minifb Metal command failed: %@", buffer.error);
+        }
         dispatch_semaphore_signal(block_sema);
     }];
 
