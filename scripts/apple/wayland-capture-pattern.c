@@ -15,6 +15,7 @@ static struct wl_shm *shm;
 static struct xdg_wm_base *shell;
 static struct wl_surface *surface;
 static struct wl_buffer *buffer;
+static struct wl_buffer *alternate;
 static void ping(void *data, struct xdg_wm_base *base, uint32_t serial) {
     (void)data; xdg_wm_base_pong(base, serial);
 }
@@ -42,7 +43,11 @@ static void presented(void *data, struct wl_callback *callback, uint32_t time) {
     wl_callback_destroy(callback);
     callback = wl_surface_frame(surface);
     wl_callback_add_listener(callback, &frame_listener, NULL);
-    /* Real repeated compositor damage, not cached capture pixels. */
+    static unsigned int tick;
+    wl_surface_attach(surface, (++tick & 1) ? alternate : buffer, 0, 0);
+    /* Immutable alternating SHM buffers: genuine animation without writing a
+     * buffer while the compositor owns it. Pixel variation stays below the
+     * lossy-codec tolerance; quadrants and their orientation remain distinct. */
     wl_surface_damage(surface, 0, 0, 640, 480);
     wl_surface_commit(surface);
 }
@@ -78,15 +83,18 @@ int main(int argc, char **argv) {
     if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !shell) return 2;
     int fd = memfd_create("capture-pattern", MFD_CLOEXEC);
     const size_t length = 640 * 480 * 4;
-    if (fd < 0 || ftruncate(fd, length) != 0) return 3;
-    uint32_t *pixels = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (fd < 0 || ftruncate(fd, length * 2) != 0) return 3;
+    uint32_t *pixels = mmap(NULL, length * 2, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (pixels == MAP_FAILED) return 4;
     const uint32_t colors[] = { 0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffff00 };
     for (int y = 0; y < 480; ++y)
         for (int x = 0; x < 640; ++x)
             pixels[y * 640 + x] = colors[((y >= 240) * 2 + (x >= 320) + phase) % 4];
-    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, length);
+    for (size_t i = 0; i < length / 4; ++i)
+        pixels[length / 4 + i] = 0xff000000 | (pixels[i] & 0x00f0f0f0);
+    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, length * 2);
     buffer = wl_shm_pool_create_buffer(pool, 0, 640, 480, 640 * 4, WL_SHM_FORMAT_ARGB8888);
+    alternate = wl_shm_pool_create_buffer(pool, length, 640, 480, 640 * 4, WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool); close(fd);
     surface = wl_compositor_create_surface(compositor);
     struct xdg_surface *xdg = xdg_wm_base_get_xdg_surface(shell, surface);
@@ -97,7 +105,7 @@ int main(int argc, char **argv) {
     xdg_toplevel_set_fullscreen(top, NULL);
     wl_surface_commit(surface);
     while (wl_display_dispatch(display) >= 0) { }
-    munmap(pixels, length);
+    munmap(pixels, length * 2);
     wl_display_disconnect(display);
     return 5;
 }

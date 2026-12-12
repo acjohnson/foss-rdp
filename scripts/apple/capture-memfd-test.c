@@ -17,6 +17,7 @@ int main(void) {
     assert(foss_capture_readable_memfd(NULL, 4096, fd, 0) != 0);
     assert(foss_capture_readable_memfd(mapping, 0, fd, 0) != 0);
     assert(foss_capture_readable_memfd(mapping, 4096, -1, 0) != 0);
+    assert(foss_capture_readable_memfd(mapping, 4096, INT64_MAX, 0) != 0);
     assert(foss_capture_readable_memfd(mapping, 4097, fd, 0) != 0);
     assert(foss_capture_readable_memfd(mapping, 4096, fd, 1) != 0);
     assert(foss_capture_readable_memfd(mapping, 4096, fd, 0) == 0);
