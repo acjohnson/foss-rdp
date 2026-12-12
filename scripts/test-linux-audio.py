@@ -13,6 +13,7 @@ import subprocess as S
 import tempfile
 import threading
 import time
+from av_stamp_proxy import StampProxy
 
 
 class Info(C.Structure):
@@ -67,6 +68,7 @@ def run():
     children = []
     logs = []
     session = None
+    proxy = None
     with tempfile.TemporaryDirectory(prefix='frdp-audio-') as temp:
         os.chmod(temp, 0o700)
         # Fixtures may use CLI tools; application processes must not. Poison
@@ -136,6 +138,8 @@ def run():
             threading.Thread(target=read_server, daemon=True).start()
             port = wait_for(lambda: ready and ready[0])
             progress('server ready')
+            proxy = StampProxy(port)
+            port = proxy.port
             api = C.CDLL(str(Path('target/release/libfoss_rdp_ffi.so').resolve()))
             api.frdp_session_connect.argtypes = [C.c_char_p, C.c_uint16, C.c_uint32, C.POINTER(Info), C.POINTER(C.c_void_p)]
             api.frdp_session_connect.restype = C.c_void_p
@@ -166,7 +170,9 @@ def run():
                 pointer = api.frdp_session_metrics_json(session)
                 assert pointer
                 try:
-                    return json.loads(C.string_at(pointer))
+                    report = json.loads(C.string_at(pointer))
+                    assert report['video_playout']['pending_frames'] <= 1
+                    return report
                 finally:
                     api.frdp_string_free(pointer)
             tone = array.array('h')
@@ -176,6 +182,7 @@ def run():
             tone_file.write_bytes(tone.tobytes())
             reports = []
             for cycle in range(2):
+                proxy.mode = 'normal'
                 frames = 0
                 info, error = Info(), C.c_void_p()
                 session = api.frdp_session_connect(b'127.0.0.1', port, 0, C.byref(info), C.byref(error))
@@ -242,6 +249,43 @@ def run():
                             and current['estimated_server_sample_time_us'] > first_source)
                 wait_for(advancing_clock, 3)
 
+                if cycle == 0:
+                    scheduling = {}
+                    for mode, counter in [('early', 'aligned_releases'), ('late', 'late_releases'),
+                                          ('extreme', 'fallback_releases'), ('missing', 'fallback_releases'),
+                                          ('frozen', 'fallback_releases')]:
+                        proxy.mode = mode
+                        if mode in ('missing', 'frozen'):
+                            # Drain old source mappings / establish a truly stalled clock.
+                            time.sleep(.25)
+                        before = snapshot()['video_playout']
+                        before_frames = frames
+                        before_wire = proxy.counts.get(mode, 0)
+                        def scheduled():
+                            current = snapshot()['video_playout']
+                            ready = (current[counter] > before[counter] and frames > before_frames
+                                     and proxy.counts.get(mode, 0) > before_wire)
+                            if mode == 'early':
+                                ready = (ready and current['held_releases'] > before['held_releases']
+                                         and current['superseded_frames'] >= before['superseded_frames'] + 2)
+                            return current if ready else None
+                        try:
+                            result = wait_for(scheduled, 6)
+                        except Exception:
+                            print('::notice::Video scheduling failure ' + mode + ' ' + json.dumps(snapshot()['video_playout']), flush=True)
+                            raise
+                        assert result['maximum_observed_hold_us'] < 1_000_000
+                        if mode == 'early':
+                            assert abs(result['last_release_video_minus_audio_estimate_us']) <= 20_000
+                        scheduling[mode] = result
+                    assert not proxy.errors, proxy.errors
+                    report['video_scheduling'] = scheduling
+                    print('::notice::Native video scheduling ' + backend + ' accepted ' + json.dumps(
+                        {mode: {key: data[key] for key in ('held_releases', 'aligned_releases', 'late_releases',
+                         'fallback_releases', 'superseded_frames', 'maximum_observed_hold_us')}
+                         for mode, data in scheduling.items()}, separators=(',', ':')))
+                    proxy.mode = 'normal'
+
                 assert api.frdp_session_set_audio(session, 0) == 0
                 wait_for(lambda: not snapshot()['audio']['playing'])
                 assert snapshot()['audio']['playback_clock'] is None
@@ -279,6 +323,7 @@ def run():
                 progress(f'cycle {cycle} disconnecting')
                 api.frdp_session_disconnect(session)
                 session = None
+            assert not proxy.errors, proxy.errors
             assert not marker.exists(), 'application invoked a forbidden audio helper'
             print('::notice::Native audio ' + backend + ' passed with paplay/parec forbidden on application PATH')
             (output / 'acceptance.json').write_text(json.dumps(reports, indent=2) + '\n')
@@ -290,6 +335,8 @@ def run():
             faulthandler.cancel_dump_traceback_later()
             if session:
                 api.frdp_session_disconnect(session)
+            if proxy:
+                proxy.close()
             for child in reversed(children):
                 child.terminate()
                 try:

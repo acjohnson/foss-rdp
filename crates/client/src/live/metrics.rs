@@ -57,6 +57,7 @@ impl Distribution {
 }
 #[derive(Default)]
 pub struct ClientMetrics {
+    pub(super) video_playout: super::playout::Stats,
     pub(super) media_timing: super::media_timing::MediaTiming,
     pub decode: Distribution,
     pub queue_residence: Distribution,
@@ -71,7 +72,7 @@ impl ClientMetrics {
             "decode_errors":self.decode_errors,"decoded_frames_superseded":self.superseded,
             "polled_frames":self.polled,"decode":self.decode.json(),
             "decoded_queue_residence":self.queue_residence.json(),
-            "media_timing":self.media_timing.json()})
+            "media_timing":self.media_timing.json(),"video_playout":self.video_playout.json()})
     }
 }
 #[cfg(test)]

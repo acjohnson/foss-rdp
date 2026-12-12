@@ -210,8 +210,37 @@ The mapping is absent outside a covered span, when timing is missing, or at
 zero/negative native latency; it does not extrapolate across underruns. Timing
 corrections can overlap span estimates; the newest covering estimate wins.
 
-This finally supplies a common-domain **estimate** for future video scheduling;
-it does not yet hold/drop video, resample audio or enable an A/V correction loop.
+PR27 supplied a common-domain **estimate** for video scheduling. The following
+section describes the now-enabled bounded video-release policy; audio resampling
+and long-term rate correction are still not implemented.
 Native estimates, collection timestamps and physical screen/speaker timestamps
 remain distinct. Both peers must be updated to obtain source mapping; audio still
 works without it. Playback restart/mute/error/reconnect clears the mapping.
+
+## Bounded video release policy
+
+Both interactive Rust and Flutter clients use the same default-on native policy
+when an advancing estimated audio source clock is available. Decoded video more
+than 20 ms ahead of audio waits in one latest-wins pending slot until within the
+20 ms window. An entire hold batch has a 100 ms policy deadline; replacing its
+frame does not extend the deadline. Deadline checks occur on receive-loop work
+or the existing 5 ms audio tick, not a blocking sleep. A busy decoder/OS/UI can
+still delay actual release/presentation beyond that policy budget.
+
+All compressed frames are decoded in order. Only superseded *decoded images*
+are discarded. Late video is released immediately rather than dropping a lone
+update and freezing a static/low-FPS screen. The policy does not slow audio,
+resample PCM or implement a long-term drift/rate servo.
+
+Without metadata or a qualified clock, playback retains immediate video release.
+A clock stalled beyond 50 ms, backward/discontinuous clocks, an absolute estimated
+skew beyond 250 ms, mute, stop or audio failure also bypass holding. Native audio
+restart requalifies the clock; reconnect destroys the old pending image and clock.
+These fallbacks prioritize remote-desktop responsiveness over speculative sync.
+
+The shared JSON `video_playout` object exports policy thresholds, offered/held/
+superseded images, aligned/late/fallback/deadline releases, pending-frame count
+(always zero or one), maximum observed hold and last release-time video-minus-
+audio estimate. Counters are connection-local. The measurement endpoint is native
+mailbox release, **not Flutter raster, display scanout or speaker presentation**.
+Physical lip-sync and long-term rate correction remain unverified/open.

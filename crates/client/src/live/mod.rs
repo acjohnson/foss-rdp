@@ -4,6 +4,7 @@ pub mod audio;
 mod input_gate;
 pub mod mailbox;
 mod media_timing;
+mod playout;
 pub mod metrics;
 
 use crate::{Client, ClientError, StreamInfo};
@@ -300,12 +301,12 @@ async fn supervise(
         let resume_token = client.resume_token.clone();
         let started = Instant::now();
         let end = connected(client, &mut commands, shared, generation).await;
-        shared
-            .metrics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .media_timing
-            .disconnect();
+        {
+            let mut metrics = shared.metrics.lock().unwrap_or_else(|e| e.into_inner());
+            metrics.media_timing.disconnect();
+            metrics.video_playout.pending = false;
+            metrics.video_playout.last_release_skew_us = None;
+        }
         shared.frames.clear();
         if started.elapsed() >= Duration::from_secs(30) {
             delay = Duration::from_millis(500);
@@ -392,6 +393,9 @@ async fn run_connected(
         audio.error = None;
     }
     let mut playback = audio::Playback::new(shared.audio.clone());
+    let mut scheduler = playout::Scheduler::default();
+    let playout_origin = Instant::now();
+    shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).video_playout = Default::default();
     let (mut reader, mut writer) = client.split();
     let mut decoder = OpenH264Decoder::new().map_err(|e| End::Stop(e.to_string()))?;
     let mut audio_tick = tokio::time::interval(Duration::from_millis(5));
@@ -416,7 +420,7 @@ async fn run_connected(
             return Err(End::Retry("input queue saturated".into()));
         }
         tokio::select! {
-            _ = audio_tick.tick(), if playback.active() => {
+            _ = audio_tick.tick(), if playback.active() || scheduler.pending() => {
                 if let Err(error) = playback.tick() { shared.clear_audio_timing(); playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false; }
             }
             _ = heartbeat.tick() => {
@@ -439,7 +443,7 @@ async fn run_connected(
             incoming = reader.recv_message::<ServerMessage>() => {
                 match incoming {
                     Ok(Some(ServerMessage::Pong {seq})) => { if pending_ping.is_some_and(|(expected,_)| expected == seq) {pending_ping = None;} }
-                    Ok(Some(ServerMessage::AudioStarted {format})) => { shared.restart_audio_timing(); if let Err(error) = playback.start(&format) {playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false;} }
+                    Ok(Some(ServerMessage::AudioStarted {format})) => { scheduler.reset_clock(); shared.restart_audio_timing(); if let Err(error) = playback.start(&format) {playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false;} }
                     Ok(Some(ServerMessage::AudioPacket {packet})) => {
                         let pts_us = packet.pts_us;
                         match playback.packet(packet) {
@@ -463,7 +467,7 @@ async fn run_connected(
                         frame.sanity_check().map_err(|e| End::Stop(e.to_string()))?;
                         shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).media_timing.video(pts_us);
                         last_frame = Instant::now();
-                        if shared.frames.publish(Ok(frame)) {shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).superseded += 1;}
+                        scheduler.offer(frame, pts_us, playout_origin.elapsed().as_micros().min(u64::MAX as u128) as u64);
                     }
                     Ok(Some(ServerMessage::Bye | ServerMessage::StreamStopped)) => return Ok(()),
                     Ok(Some(ServerMessage::Error {message})) => return Err(End::Stop(message)),
@@ -498,6 +502,15 @@ async fn run_connected(
                 },
             )
             .await?;
+        }
+        let source = playback.source_time();
+        let now = playout_origin.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        let released = scheduler.poll(source, now);
+        shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).video_playout = scheduler.stats();
+        if let Some(frame) = released {
+            if shared.frames.publish(Ok(frame)) {
+                shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).superseded += 1;
+            }
         }
     }
 }
