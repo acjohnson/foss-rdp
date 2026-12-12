@@ -51,6 +51,7 @@ class _RemoteScrollRegionState extends State<RemoteScrollRegion> {
         _send(event, -event.panDelta);
       }
     },
+    onPointerCancel: (event) => _active.remove(event.pointer),
     onPointerPanZoomEnd: (event) => _active.remove(event.pointer),
     child: widget.child,
   );

@@ -500,41 +500,41 @@ class _ViewerPageState extends State<ViewerPage> {
           acceptPosition: _sendPointer,
           sendWheel: (delta) => _session.wheel(delta.dx, delta.dy),
           child: Listener(
-          behavior: HitTestBehavior.opaque,
-          onPointerHover: _sendPointer,
-          onPointerMove: _sendPointer,
-          onPointerDown: _onPointerDown,
-          onPointerUp: _onPointerUp,
-          onPointerCancel: _onPointerCancel,
-          child: ColoredBox(
-            color: Colors.black,
-            child: Center(
-              child: _error != null
-                  ? Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        _error!,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: colors.error),
+            behavior: HitTestBehavior.opaque,
+            onPointerHover: _sendPointer,
+            onPointerMove: _sendPointer,
+            onPointerDown: _onPointerDown,
+            onPointerUp: _onPointerUp,
+            onPointerCancel: _onPointerCancel,
+            child: ColoredBox(
+              color: Colors.black,
+              child: Center(
+                child: _error != null
+                    ? Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          _error!,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: colors.error),
+                        ),
+                      )
+                    : _image == null
+                    ? const Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(),
+                          SizedBox(height: 16),
+                          Text('Waiting for the first frame…'),
+                        ],
+                      )
+                    : RawImage(
+                        key: _surfaceKey,
+                        image: _image,
+                        fit: BoxFit.contain,
                       ),
-                    )
-                  : _image == null
-                  ? const Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        CircularProgressIndicator(),
-                        SizedBox(height: 16),
-                        Text('Waiting for the first frame…'),
-                      ],
-                    )
-                  : RawImage(
-                      key: _surfaceKey,
-                      image: _image,
-                      fit: BoxFit.contain,
-                    ),
+              ),
             ),
           ),
-        ),
         ),
       ),
     );
