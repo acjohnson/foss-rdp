@@ -9,6 +9,7 @@ pub struct PlaybackClock {
     application_queue_frames: u64,
     submitted_frames: u64,
     estimated_queue_delay_us: Option<i64>,
+    estimated_server_sample_time_us: Option<u64>,
 }
 impl PlaybackClock {
     fn json(&self) -> serde_json::Value {
@@ -16,7 +17,8 @@ impl PlaybackClock {
             "sample_rate_hz":48000,"interpolated":true,
             "stream_time_us":self.stream_time_us,"backend_latency_us":self.backend_latency_us,
             "application_queue_frames":self.application_queue_frames,"submitted_frames":self.submitted_frames,
-            "estimated_queue_delay_us":self.estimated_queue_delay_us})
+            "estimated_queue_delay_us":self.estimated_queue_delay_us,
+            "estimated_server_sample_time_us":self.estimated_server_sample_time_us})
     }
 }
 #[derive(Default)]
@@ -129,7 +131,9 @@ impl Playback {
         self.sequence = Some(packet.sequence);
         #[cfg(target_os = "linux")]
         if let Some(device) = &mut self.device {
-            device.enqueue(packet.data).map_err(|e| e.to_string())?;
+            device
+                .enqueue_timed(packet.data, packet.sample_time_us)
+                .map_err(|e| e.to_string())?;
             self.status
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -160,6 +164,7 @@ impl Playback {
                 application_queue_frames: timing.application_queue_frames,
                 submitted_frames: timing.submitted_frames,
                 estimated_queue_delay_us: timing.estimated_queue_delay_us(),
+                estimated_server_sample_time_us: timing.estimated_server_sample_time_us,
             });
             self.dropped_seen = device.dropped;
         }
@@ -203,6 +208,7 @@ mod tests {
         let packet = || AudioPacket {
             sequence: 0,
             pts_us: 1,
+            sample_time_us: None,
             data: vec![0; AUDIO_PACKET_BYTES],
         };
         assert!(!playback.packet(packet()).unwrap());

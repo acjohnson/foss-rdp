@@ -13,6 +13,10 @@ pub struct AudioPacket {
     pub sequence: u64,
     /// Server-local packet collection timestamp, never subtracted from a client clock.
     pub pts_us: u64,
+    /// Optional native-source estimate of the FIRST sample's time in the same
+    /// server clock domain as video. Not collection time or hardware timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_time_us: Option<u64>,
     #[serde(deserialize_with = "bounded_pcm")]
     pub data: Vec<u8>,
 }
@@ -48,6 +52,17 @@ fn bounded_pcm<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_packet_without_sample_time_still_decodes_and_omits_metadata() {
+        let value =
+            serde_json::json!({"sequence":0,"pts_us":42,"data":vec![0; AUDIO_PACKET_BYTES]});
+        let packet: AudioPacket = serde_json::from_value(value).unwrap();
+        assert_eq!(packet.sample_time_us, None);
+        assert!(serde_json::to_value(packet)
+            .unwrap()
+            .get("sample_time_us")
+            .is_none());
+    }
+    #[test]
     fn pcm_length_is_bounded_during_deserialization() {
         for size in [0, AUDIO_PACKET_BYTES - 1, AUDIO_PACKET_BYTES + 1, 100_000] {
             let value = serde_json::json!({"sequence":0,"pts_us":0,"data":vec![0;size]});
@@ -56,6 +71,7 @@ mod tests {
         let packet = AudioPacket {
             sequence: 2,
             pts_us: 3,
+            sample_time_us: None,
             data: vec![0; AUDIO_PACKET_BYTES],
         };
         assert!(
@@ -82,13 +98,14 @@ mod negotiation_tests {
             packet: super::AudioPacket {
                 sequence: 7,
                 pts_us: 100,
+                sample_time_us: Some(80),
                 data: vec![42; super::AUDIO_PACKET_BYTES],
             },
         };
         let encoded = serde_json::to_vec(&msg).unwrap();
         assert!(
             matches!(serde_json::from_slice::<ServerMessage>(&encoded).unwrap(),
-            ServerMessage::AudioPacket {packet} if packet.sequence == 7 && packet.valid())
+            ServerMessage::AudioPacket {packet} if packet.sequence == 7 && packet.sample_time_us == Some(80) && packet.valid())
         );
     }
 }
