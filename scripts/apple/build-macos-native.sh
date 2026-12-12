@@ -68,5 +68,5 @@ PYTESTS
 
 # Independent native-window versus layer-compositor diagnostic, not a release asset.
 "$output/x86_64-link" scripts/apple/appkit-presentation-probe.m \
-  -framework Cocoa -framework QuartzCore -framework CoreGraphics \
+  -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework Metal \
   -o "$output/appkit-presentation-probe"

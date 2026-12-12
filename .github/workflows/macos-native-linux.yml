@@ -26,6 +26,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-native-cli-linux
+          cache-on-failure: true
       - name: Test native archive audit helpers
         run: python3 -m unittest discover -s scripts -p 'test_macos_native.py'
       - name: Cross-build actual native executables and Darwin test suites

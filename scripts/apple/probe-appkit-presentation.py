@@ -14,7 +14,7 @@ import time
 def run(output):
     output = Path(output).resolve()
     results = {}
-    for mode in ('bitmap', 'layer'):
+    for mode in ('bitmap', 'layer', 'metal'):
         S.run(['xsetroot', '-solid', '#000000'], check=True, timeout=5)
         path = output / ('appkit-' + mode + '.log')
         with path.open('w') as log:
