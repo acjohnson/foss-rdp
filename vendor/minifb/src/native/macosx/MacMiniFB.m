@@ -247,7 +247,12 @@ void* mfb_open(const char* name, int width, int height, uint32_t flags, int scal
     //viewController->m_height = height;
 
     MTKView* view = [[MTKView alloc] initWithFrame:rectangle];
+    // Make the native presentation surface explicit after initialization.
+    // Some AppKit-compatible runtimes reset wantsLayer in NSView's init.
+    view.wantsLayer = YES;
     view.device = g_metal_device;
+    view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
+    view.drawableSize = CGSizeMake(rectangle.size.width, rectangle.size.height);
     view.delegate = viewController;
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     view.paused = YES;

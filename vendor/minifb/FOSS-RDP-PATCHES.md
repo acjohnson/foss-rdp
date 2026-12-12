@@ -15,6 +15,9 @@ Local changes:
 - macOS declares the shared Metal device in `OSXWindowFrameView.h` and defines
   it only in `OSXWindowFrameView.m`, removing duplicate tentative definitions
   that fail current Clang/LLD native executable linking with `-fno-common`.
+- macOS explicitly enables the MTKView backing layer after initialization, sets
+  its BGRA8 drawable format and initial drawable size rather than depending on
+  runtime initialization defaults.
 
 The production viewer uses this source on all desktop builds, not a test-only
 patched binary. The Linux keyboard tables and macOS shared Metal declaration
