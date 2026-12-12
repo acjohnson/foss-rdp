@@ -65,3 +65,8 @@ for line in (out/'darwin-tests.jsonl').read_text().splitlines():
 assert len(executables)>=2
 (out/'darwin-test-executables.json').write_text(json.dumps(sorted(executables)))
 PYTESTS
+
+# Independent native-window versus layer-compositor diagnostic, not a release asset.
+"$output/x86_64-link" scripts/apple/appkit-presentation-probe.m \
+  -framework Cocoa -framework QuartzCore -framework CoreGraphics \
+  -o "$output/appkit-presentation-probe"
