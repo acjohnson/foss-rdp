@@ -7,9 +7,13 @@ apt-get update
 apt-get install -y sudo gh ca-certificates curl unzip git file python3 clang lld llvm dbus-x11 \
   xvfb xauth x11-xserver-utils xdotool imagemagick libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 vulkan-tools \
   libpipewire-0.3-0 libxkbcommon0 libwayland-client0 pipewire wireplumber sway swaybg \
-  xdg-desktop-portal xdg-desktop-portal-wlr libglib2.0-bin
+  xdg-desktop-portal xdg-desktop-portal-wlr libglib2.0-bin libwayland-dev wayland-protocols pkg-config
 DARLING_INSTALL_TOOLS=0 bash scripts/apple/install-darling.sh /tmp/darling-native gui nightly
 unset GH_TOKEN GITHUB_TOKEN
+wayland-scanner client-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml macos-native-results/xdg-shell-client.h
+wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml macos-native-results/xdg-shell-protocol.c
+cc -Wall -Wextra -Werror -I macos-native-results scripts/apple/wayland-capture-pattern.c \
+  macos-native-results/xdg-shell-protocol.c $(pkg-config --cflags --libs wayland-client) -o macos-native-results/wayland-capture-pattern
 vulkaninfo --summary > macos-native-results/vulkan-summary.txt 2>&1
 cat macos-native-results/vulkan-summary.txt
 export LLVM_BIN="$(llvm-config --bindir)"

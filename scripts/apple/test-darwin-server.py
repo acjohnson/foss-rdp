@@ -55,7 +55,7 @@ def run(output):
     report = {'scope': 'actual x86_64 Darwin server under Linux compatibility runtime; not Apple TCC/ARM64 execution', 'passed': False}
     with tempfile.TemporaryDirectory(prefix='darwin-server-') as runtime:
         os.chmod(runtime, 0o700)
-        env = dict(os.environ, XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=runtime + '/config',
+        env = dict(os.environ, XDG_RUNTIME_DIR=os.environ['XDG_RUNTIME_DIR'], XDG_CONFIG_HOME=runtime + '/config',
                    XDG_CURRENT_DESKTOP='sway', XDG_SESSION_TYPE='wayland', WLR_BACKENDS='headless',
                    WLR_HEADLESS_OUTPUTS='1', WLR_LIBINPUT_NO_DEVICES='1', WLR_RENDERER='pixman')
 
@@ -128,10 +128,10 @@ def run(output):
             sway = Path(runtime) / 'sway.conf'
             sway.write_text('xwayland disable\noutput HEADLESS-1 mode 640x480\noutput * bg #222222 solid_color\n')
             launch('pipewire', ['pipewire'])
-            wait(lambda: Path(runtime, 'pipewire-0').exists(), 'PipeWire socket')
+            wait(lambda: Path(env['XDG_RUNTIME_DIR'], 'pipewire-0').exists(), 'PipeWire socket')
             launch('wireplumber', ['wireplumber'])
             launch('sway', ['sway', '-c', str(sway)])
-            socket = wait(lambda: next((p for p in Path(runtime).glob('wayland-*') if p.is_socket()), None), 'Wayland socket')
+            socket = wait(lambda: next((p for p in Path(env['XDG_RUNTIME_DIR']).glob('wayland-*') if p.is_socket()), None), 'Wayland socket')
             env['WAYLAND_DISPLAY'] = socket.name
             checked(['dbus-update-activation-environment', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_CURRENT_DESKTOP', 'WAYLAND_DISPLAY'])
             launch('portal-wlr', ['/usr/libexec/xdg-desktop-portal-wlr', '--replace'])
@@ -145,11 +145,8 @@ def run(output):
                 except S.TimeoutExpired:
                     return False
             wait(portal_ready, 'actual ScreenCast portal')
-            pattern = Path(runtime) / 'pattern.png'
-            checked(['convert', '-size', '640x480', 'xc:red', '-fill', 'lime', '-draw', 'rectangle 320,0 639,239',
-                     '-fill', 'blue', '-draw', 'rectangle 0,240 319,479', '-fill', 'yellow', '-draw', 'rectangle 320,240 639,479', str(pattern)])
-            background = launch('pattern', ['swaybg', '-i', str(pattern), '-m', 'stretch'])
-            time.sleep(1)
+            background = launch('pattern', [str(output / 'wayland-capture-pattern')])
+            wait(lambda: 'WAYLAND_CAPTURE_PATTERN_COMMITTED' in (output / 'server-capture-pattern.log').read_text(), 'real fullscreen source')
             assert background.poll() is None
             denied, port = server('denied', False)
             session, _, error = connect(port)

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 output="$(cd "${1:?output directory}" && pwd)"
+# Keep the host bridge's runtime socket directory stable from Darling startup.
+export XDG_RUNTIME_DIR="$(mktemp -d /tmp/foss-darwin-runtime.XXXXXX)"
+chmod 700 "$XDG_RUNTIME_DIR"
 # Genuine upstream compositor fallback: Vulkan/Metal render -> OpenGL layer
 # composition, rather than a direct native-window swapchain under Xvfb.
 # This preference only exists inside the disposable compatibility runtime.
