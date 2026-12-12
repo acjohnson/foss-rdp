@@ -207,6 +207,7 @@ mod tests {
                 DisplayCapture::open(u32::MAX),
                 Err(CaptureError::PermissionDenied(_))
             ));
+            println!("CG_CAPTURE_NATIVE_DENIAL_CHECKED");
         }
     }
 
