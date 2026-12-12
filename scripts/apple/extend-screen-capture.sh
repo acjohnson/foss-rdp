@@ -46,11 +46,11 @@ llvm_bin="${LLVM_BIN:?}"
 install -m755 "$source_dir/libfoss_capture.dylib" "$sysroot/usr/lib/native/libfoss_capture.dylib"
 install_name=/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics
 original="$sysroot$install_name"
-backend="$(dirname "$original")/CGOriginal"
+backend="$(dirname "$original")/CGOriginalBk"
 test ! -e "$backend"
 sha256sum "$original" > "$output/capture-original.sha256"
 cp --preserve=mode "$original" "$backend"
-python3 scripts/apple/rename-macho-id.py "$backend" "$install_name" "${install_name%/CoreGraphics}/CGOriginal"
+python3 scripts/apple/rename-macho-id.py "$backend" "$install_name" "${install_name%/CoreGraphics}/CGOriginalBk"
 "$llvm_bin/clang" -target x86_64-apple-macos10.15 -isysroot "$sdk" -Wall -Wextra -Werror \
   -c scripts/apple/coregraphics-capture.m -o "$source_dir/capture.o"
 "$llvm_bin/ld64.lld" -w -dylib -arch x86_64 -platform_version macos 10.15 11.3 \
