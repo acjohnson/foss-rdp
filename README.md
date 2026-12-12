@@ -397,7 +397,9 @@ describes default-on Linux system-output audio (PulseAudio / PipeWire-Pulse).
 Audio uses the default output monitor and plays automatically in supported Linux
 Rust and Flutter viewers. Mute from the client, or use server `--no-audio` to disable it.
 It uses native `libpulse.so.0` with PulseAudio or PipeWire-Pulse—no `paplay`,
-`parec`, or `pulseaudio-utils` requirement—and is best-effort, not synchronized A/V.
+`parec`, or `pulseaudio-utils` requirement. Shared Rust/Flutter clients apply
+bounded audio-clock-based video release scheduling when source timing is available;
+this remains best-effort, not a physical lip-sync guarantee or audio-rate servo.
 
 ### Unexpected connection drops
 
