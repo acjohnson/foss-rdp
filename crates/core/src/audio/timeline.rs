@@ -7,16 +7,34 @@ struct Span {
     start: u64,
     end: u64,
     server_start: u64,
+    source_duration: u64,
 }
 #[derive(Default)]
 pub(super) struct Timeline {
     spans: VecDeque<Span>,
 }
 impl Timeline {
+    #[cfg(test)]
     pub fn submitted(
         &mut self,
         server_start: Option<u64>,
         frames: usize,
+        stream_time: Option<u64>,
+        latency: Option<i64>,
+    ) {
+        self.submitted_scaled(
+            server_start,
+            frames,
+            frames as u64 * 1_000_000 / 48_000,
+            stream_time,
+            latency,
+        );
+    }
+    pub fn submitted_scaled(
+        &mut self,
+        server_start: Option<u64>,
+        frames: usize,
+        source_duration: u64,
         stream_time: Option<u64>,
         latency: Option<i64>,
     ) {
@@ -38,7 +56,10 @@ impl Timeline {
         let Some(start) = end.checked_sub(duration) else {
             return;
         };
-        if duration == 0 || server_start.checked_add(duration).is_none() {
+        if duration == 0
+            || source_duration == 0
+            || server_start.checked_add(source_duration).is_none()
+        {
             return;
         }
         if self.spans.len() == MAX_SPANS {
@@ -48,6 +69,7 @@ impl Timeline {
             start,
             end,
             server_start,
+            source_duration,
         });
     }
     pub fn at(&self, time: Option<u64>) -> Option<u64> {
@@ -58,12 +80,41 @@ impl Timeline {
             .iter()
             .rev()
             .find(|span| time >= span.start && time < span.end)
-            .and_then(|span| span.server_start.checked_add(time - span.start))
+            .and_then(|span| {
+                let offset = (time - span.start) as u128 * span.source_duration as u128
+                    / (span.end - span.start) as u128;
+                span.server_start.checked_add(u64::try_from(offset).ok()?)
+            })
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resampled_spans_and_partial_writes_map_source_not_output_duration() {
+        for frames in [959, 961] {
+            let mut map = Timeline::default();
+            let duration = frames * 1_000_000 / 48_000;
+            map.submitted_scaled(
+                Some(1_000_000),
+                frames,
+                20_000,
+                Some(0),
+                Some(duration as i64),
+            );
+            assert_eq!(map.at(Some(0)), Some(1_000_000));
+            assert_eq!(
+                map.at(Some(duration as u64 / 2)),
+                Some(1_000_000 + (duration as u64 / 2) * 20_000 / duration as u64)
+            );
+            assert_eq!(map.at(Some(duration as u64)), None);
+        }
+        let mut map = Timeline::default();
+        map.submitted_scaled(Some(500_000), 480, 9990, Some(0), Some(10_000));
+        map.submitted_scaled(Some(509_990), 481, 10010, Some(10_000), Some(10_020));
+        assert_eq!(map.at(Some(10_000)), Some(509_990));
+        assert_eq!(map.at(Some(20_020)), None);
+    }
     #[test]
     fn maps_only_written_intervals_without_bridging_dropped_audio() {
         let mut map = Timeline::default();

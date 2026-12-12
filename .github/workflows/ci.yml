@@ -426,6 +426,10 @@ jobs:
           path: foss-rdp-flutter-linux-x86_64.tar.gz
           if-no-files-found: error
 
+      - name: Precompile native corrected-PCM acceptance
+        if: runner.os == 'Linux'
+        run: cargo test -p foss-rdp-core --lib --no-run
+
       - name: Verify Linux system audio through private virtual sinks
         if: runner.os == 'Linux'
         timeout-minutes: 8

@@ -10,6 +10,7 @@ pub struct PlaybackClock {
     submitted_frames: u64,
     estimated_queue_delay_us: Option<i64>,
     estimated_server_sample_time_us: Option<u64>,
+    rate: serde_json::Value,
 }
 impl PlaybackClock {
     fn json(&self) -> serde_json::Value {
@@ -18,6 +19,7 @@ impl PlaybackClock {
             "stream_time_us":self.stream_time_us,"backend_latency_us":self.backend_latency_us,
             "application_queue_frames":self.application_queue_frames,"submitted_frames":self.submitted_frames,
             "estimated_queue_delay_us":self.estimated_queue_delay_us,
+            "rate_correction":self.rate,
             "estimated_server_sample_time_us":self.estimated_server_sample_time_us})
     }
 }
@@ -182,6 +184,15 @@ impl Playback {
             let mut state = self.status.lock().unwrap_or_else(|e| e.into_inner());
             state.dropped += device.dropped - self.dropped_seen;
             state.clock = Some(PlaybackClock {
+                rate: serde_json::json!({"measurement":"bounded_queue_servo_not_hardware_drift",
+                    "ppm":timing.rate.ppm,"limit_ppm":1000,
+                    "warmup_packets":timing.rate.warmup_packets,
+                    "target_queue_us":timing.rate.target_queue_us,
+                    "filtered_queue_us":timing.rate.filtered_queue_us,
+                    "updates":timing.rate.updates,"resets":timing.rate.resets,
+                    "input_frames":timing.rate.input_frames,"output_frames":timing.rate.output_frames,
+                    "shortened_packets":timing.rate.shortened_packets,
+                    "lengthened_packets":timing.rate.lengthened_packets}),
                 stream_time_us: timing.stream_time_us,
                 backend_latency_us: timing.backend_latency_us,
                 application_queue_frames: timing.application_queue_frames,

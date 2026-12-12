@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 mod native;
+mod rate;
 mod timeline;
+pub use rate::RateStatus;
 
 pub fn valid_monitor(name: &str) -> bool {
     name == "@DEFAULT_MONITOR@"
@@ -70,6 +72,7 @@ pub struct PlaybackTiming {
     pub application_queue_frames: u64,
     pub submitted_frames: u64,
     pub estimated_server_sample_time_us: Option<u64>,
+    pub rate: RateStatus,
 }
 impl PlaybackTiming {
     pub fn estimated_queue_delay_us(&self) -> Option<i64> {
@@ -91,6 +94,8 @@ pub struct PulsePlayback {
     pub dropped: u64,
     submitted_bytes: u64,
     timeline: timeline::Timeline,
+    rate: rate::Control,
+    last_source_time: Option<u64>,
 }
 impl PulsePlayback {
     pub fn open() -> io::Result<Self> {
@@ -100,6 +105,8 @@ impl PulsePlayback {
             dropped: 0,
             submitted_bytes: 0,
             timeline: timeline::Timeline::default(),
+            rate: rate::Control::default(),
+            last_source_time: None,
         })
     }
     pub fn enqueue(&mut self, data: Vec<u8>) -> io::Result<()> {
@@ -114,7 +121,26 @@ impl PulsePlayback {
             let index = usize::from(self.queue.front().is_some_and(|p| p.offset != 0));
             self.queue.remove(index);
             self.dropped += 1;
+            self.rate.reset();
         }
+        if let (Some(previous), Some(current)) = (self.last_source_time, sample_time_us) {
+            if current
+                .checked_sub(previous)
+                .is_none_or(|delta| !(18_000..=22_000).contains(&delta))
+            {
+                self.rate.reset();
+            }
+        }
+        self.last_source_time = sample_time_us;
+        let timing = self.timing();
+        let occupancy = if timing.stream_time_us.is_some()
+            && timing.backend_latency_us.is_some_and(|v| v > 0)
+        {
+            timing.estimated_queue_delay_us()
+        } else {
+            None
+        };
+        let data = self.rate.process(data, occupancy);
         self.queue.push_back(Pending {
             data,
             offset: 0,
@@ -138,6 +164,7 @@ impl PulsePlayback {
             backend_latency_us,
             application_queue_frames: queued_bytes as u64 / 4,
             submitted_frames: self.submitted_bytes / 4,
+            rate: self.rate.status(),
             estimated_server_sample_time_us: if backend_latency_us.is_some_and(|v| v > 0) {
                 self.timeline.at(stream_time_us)
             } else {
@@ -156,6 +183,7 @@ impl PulsePlayback {
             if packet.offset == 0 && packet.at.elapsed() > Duration::from_millis(100) {
                 self.queue.pop_front();
                 self.dropped += 1;
+                self.rate.reset();
                 continue;
             }
             match self.device.as_mut().map_or_else(
@@ -166,13 +194,21 @@ impl PulsePlayback {
                 Ok(n) => {
                     self.submitted_bytes = self.submitted_bytes.saturating_add(n as u64);
                     let server_start = packet.sample_time_us.and_then(|pts| {
-                        pts.checked_add(packet.offset as u64 * 1_000_000 / 192_000)
+                        pts.checked_add(packet.offset as u64 * 20_000 / packet.data.len() as u64)
                     });
                     let (time, latency) = self
                         .device
                         .as_mut()
                         .map_or((None, None), native::Stream::timing);
-                    self.timeline.submitted(server_start, n / 4, time, latency);
+                    let source_end = (packet.offset + n) as u64 * 20_000 / packet.data.len() as u64;
+                    let source_start = packet.offset as u64 * 20_000 / packet.data.len() as u64;
+                    self.timeline.submitted_scaled(
+                        server_start,
+                        n / 4,
+                        source_end - source_start,
+                        time,
+                        latency,
+                    );
                     packet.offset += n;
                     if packet.offset == packet.data.len() {
                         self.queue.pop_front();
@@ -201,6 +237,8 @@ mod tests {
             dropped: 0,
             submitted_bytes: 0,
             timeline: timeline::Timeline::default(),
+            rate: rate::Control::default(),
+            last_source_time: None,
         };
         playback.enqueue(vec![0; AUDIO_PACKET_BYTES]).unwrap();
         playback.queue.front_mut().unwrap().offset = 4;
@@ -222,6 +260,7 @@ mod tests {
             application_queue_frames: 960,
             submitted_frames: 0,
             estimated_server_sample_time_us: None,
+            rate: RateStatus::default(),
         };
         assert_eq!(timing.estimated_queue_delay_us(), Some(-10_000));
         timing.application_queue_frames = u64::MAX;
@@ -249,6 +288,8 @@ mod tests {
             dropped: 0,
             submitted_bytes: 0,
             timeline: timeline::Timeline::default(),
+            rate: rate::Control::default(),
+            last_source_time: None,
         };
         for _ in 0..20 {
             playback.enqueue(vec![0; AUDIO_PACKET_BYTES]).unwrap();
@@ -271,6 +312,8 @@ mod tests {
             dropped: 0,
             submitted_bytes: 0,
             timeline: timeline::Timeline::default(),
+            rate: rate::Control::default(),
+            last_source_time: None,
         };
         playback.enqueue(vec![1; AUDIO_PACKET_BYTES]).unwrap();
         playback.queue.front_mut().unwrap().offset = 2;
