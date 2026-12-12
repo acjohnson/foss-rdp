@@ -260,6 +260,9 @@ void* mfb_open(const char* name, int width, int height, uint32_t flags, int scal
     view.delegate = viewController;
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     view.paused = YES;
+    // Keep the native Metal view in a single layer-backed content tree rather
+    // than depending on mixed layer/non-layer subview composition.
+    window.contentView.wantsLayer = YES;
     [window.contentView addSubview:view];
 
     window->metal_view = view;
