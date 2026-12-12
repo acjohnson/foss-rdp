@@ -383,8 +383,8 @@ are artwork, not UI screenshots.
 The macOS Flutter archive is now **compiled and packaged on Linux**: real ARM64
 release AOT, native launcher, Rust FFI, ad-hoc signing, and static bundle/ZIP audits.
 This is build evidence, **not** ARM64 runtime, rendering, complete input, or
-Gatekeeper/notarization validation. Mac runners still cover iOS and native
-CLI/tests. Darling shader compatibility is deferred, not hidden behind a
+Gatekeeper/notarization validation. No Mac runners remain; iOS app packaging
+and native macOS CLI/tests are currently unprovided. Darling shader compatibility is deferred, not hidden behind a
 successful compile. See the [validation record](docs/apple-builds.md).
 
 ### Client load measurements and Linux audio

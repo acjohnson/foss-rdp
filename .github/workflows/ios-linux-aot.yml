@@ -1,0 +1,64 @@
+name: iOS release AOT on Linux (not app packaging)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/ios-linux-aot.yml'
+      - 'scripts/apple/*ios*'
+      - 'scripts/test_ios_aot.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-linux-aot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  aot:
+    name: Production iOS ARM64 AOT (Linux; not a linked app)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test independent device-platform gate
+        run: python3 -m unittest discover -s scripts -p 'test_ios_aot.py'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Prepare actual production iOS release kernel and matching engine
+        run: |
+          set -o pipefail
+          mkdir ios-aot-results
+          bash scripts/apple/prepare-ios-aot.sh "$GITHUB_WORKSPACE/ios-aot-results" 2>&1 | tee ios-aot-results/prepare.log || {
+            scripts/ci-failure-tail.sh ios-aot-results/prepare.log
+            exit 1
+          }
+      - name: Generate actual iOS ARM64 release AOT under Linux-hosted Darling
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          docker pull ubuntu:26.04
+          docker image inspect ubuntu:26.04 --format '{{json .RepoDigests}}' > ios-aot-results/container-image.json
+          docker run --rm --privileged -v "$GITHUB_WORKSPACE:/workspace" \
+            -e GH_TOKEN -w /workspace ubuntu:26.04 \
+            bash scripts/apple/ios-aot-container.sh 2>&1 | tee ios-aot-results/container.log || {
+            scripts/ci-failure-tail.sh ios-aot-results/container.log
+            exit 1
+          }
+      - name: Upload intermediate evidence only (never release assets)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-linux-aot-evidence-not-an-app
+          path: |
+            ios-aot-results/*.json
+            ios-aot-results/*.txt
+            ios-aot-results/*.log
+            ios-aot-results/*.sha256
+          if-no-files-found: warn
