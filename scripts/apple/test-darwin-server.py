@@ -208,8 +208,9 @@ def run(output):
             assert '4294967295' in error and 'unavailable' in error.lower(), error
             report['invalid_display'] = error
             wait(lambda: (output / 'server-capture-granted.log').read_text().count('stream worker released active_stream_workers=0') == 4, 'failed capture worker cleanup')
-            report.update(passed=True, cycles=cycles, server_restart=False)
             assert granted.poll() is None, 'server exited during repeated connections'
+            report.update(passed=True, cycles=cycles, server_restart=False,
+                          host_real_snapshots=3, released_stream_workers=4)
         finally:
             for child in reversed(children):
                 stop(child)
