@@ -28,7 +28,7 @@ save('src/startup/mldr/elfcalls/elfcalls.h',root/'include/elfcalls.h')
 PY
 cp "$source_dir/revision.txt" "$output/capture-runtime-source.txt"
 # Host code uses the upstream real portal/PipeWire client and host DBus fallback.
-cc -shared -fPIC -O2 -D_GNU_SOURCE -I "$source_dir/include" \
+cc -shared -fPIC -g -O1 -D_GNU_SOURCE -I "$source_dir/include" \
   "$source_dir/"*.c scripts/apple/screen-capture-host.c \
   $(pkg-config --cflags --libs libpipewire-0.3 dbus-1) -ldl -lpthread -lm \
   -Wl,-soname,"$output/libcapture-host.so" -Wl,-z,defs -o "$output/libcapture-host.so"
