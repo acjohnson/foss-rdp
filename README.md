@@ -339,9 +339,9 @@ launch/render/input/streaming remain untested. The SDK is a pinned, Apple-licens
 build-only mirror dependency, not part of the download. The native macOS archive
 requires actual Darwin CLI/window/reconnect/input acceptance on Linux as well as
 ARM64 package audits; its first successful main publication restores it to edge.
-CoreGraphics server capture is an initial implementation; native server input is
-still missing and granted-permission desktop capture/ARM64 runtime parity is not
-yet qualified. See [Apple build boundaries and iOS signing](docs/apple-builds.md).
+CoreGraphics server capture now has granted-desktop streaming acceptance under
+the Linux-hosted compatibility runtime. Native server input, Apple TCC semantics
+and ARM64 runtime parity remain unqualified. See [Apple build boundaries and iOS signing](docs/apple-builds.md).
 
 ## Repository layout
 
