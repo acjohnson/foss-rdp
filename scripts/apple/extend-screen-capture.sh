@@ -31,7 +31,7 @@ cp "$source_dir/revision.txt" "$output/capture-runtime-source.txt"
 cc -shared -fPIC -O2 -D_GNU_SOURCE -I "$source_dir/include" \
   '-DDARLING_DBUS_WRAPPER_PATH="/nonexistent/host-fallback-only"' \
   "$source_dir/"*.c scripts/apple/screen-capture-host.c \
-  $(pkg-config --cflags --libs libpipewire-0.3) -ldl -lpthread -lm \
+  $(pkg-config --cflags --libs libpipewire-0.3 dbus-1) -ldl -lpthread -lm \
   -Wl,-soname,"$output/libcapture-host.so" -Wl,-z,defs -o "$output/libcapture-host.so"
 c++ -O2 "$source_dir/wrapgen.cpp" -ldl -o "$source_dir/wrapgen"
 "$source_dir/wrapgen" "$output/libcapture-host.so" "$source_dir/capture-wrap.c" "$source_dir/capture-vars.h"
