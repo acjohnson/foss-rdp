@@ -100,9 +100,15 @@ impl PulsePlayback {
         Ok(())
     }
     pub fn timing(&mut self) -> PlaybackTiming {
-        let (stream_time_us, backend_latency_us) = self.device.as_mut()
+        let (stream_time_us, backend_latency_us) = self
+            .device
+            .as_mut()
             .map_or((None, None), native::Stream::timing);
-        let queued_bytes: usize = self.queue.iter().map(|packet| packet.data.len() - packet.offset).sum();
+        let queued_bytes: usize = self
+            .queue
+            .iter()
+            .map(|packet| packet.data.len() - packet.offset)
+            .sum();
         PlaybackTiming {
             stream_time_us,
             backend_latency_us,
@@ -152,7 +158,12 @@ mod tests {
     use super::*;
     #[test]
     fn queue_clock_counts_only_unwritten_samples_and_keeps_missing_timing_missing() {
-        let mut playback = PulsePlayback { device: None, queue: VecDeque::new(), dropped: 0, submitted_bytes: 0 };
+        let mut playback = PulsePlayback {
+            device: None,
+            queue: VecDeque::new(),
+            dropped: 0,
+            submitted_bytes: 0,
+        };
         playback.enqueue(vec![0; AUDIO_PACKET_BYTES]).unwrap();
         playback.queue.front_mut().unwrap().offset = 4;
         let timing = playback.timing();
@@ -167,7 +178,12 @@ mod tests {
     }
     #[test]
     fn estimated_delay_preserves_negative_backend_latency_and_saturates() {
-        let mut timing = PlaybackTiming { stream_time_us: None, backend_latency_us: Some(-30_000), application_queue_frames: 960, submitted_frames: 0 };
+        let mut timing = PlaybackTiming {
+            stream_time_us: None,
+            backend_latency_us: Some(-30_000),
+            application_queue_frames: 960,
+            submitted_frames: 0,
+        };
         assert_eq!(timing.estimated_queue_delay_us(), Some(-10_000));
         timing.application_queue_frames = u64::MAX;
         assert_eq!(timing.estimated_queue_delay_us(), Some(i64::MAX));

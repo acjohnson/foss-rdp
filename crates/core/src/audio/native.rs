@@ -15,7 +15,11 @@ const ADJUST_LATENCY: c_int = 0x2000;
 const PLAYBACK_TIMING: c_int = 0x0002 | 0x0008; // INTERPOLATE_TIMING | AUTO_TIMING_UPDATE
 
 fn signed_latency(value: u64, negative: bool) -> i64 {
-    let value = if negative { -(value as i128) } else { value as i128 };
+    let value = if negative {
+        -(value as i128)
+    } else {
+        value as i128
+    };
     value.clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 #[repr(C)]
@@ -214,7 +218,9 @@ impl Stream {
     /// Server-estimated, interpolated stream clock/latency, NOT a physical
     /// speaker timestamp. Timing may be unavailable during startup/underrun.
     pub fn timing(&mut self) -> (Option<u64>, Option<i64>) {
-        if !self.ready { return (None, None); }
+        if !self.ready {
+            return (None, None);
+        }
         // SAFETY: unique owner and ready playback stream, correctly sized
         // output pointers. NODATA is normal; never substitute zero as a sample.
         unsafe {
@@ -222,8 +228,9 @@ impl Stream {
             let mut latency = 0;
             let mut negative = 0;
             let time = ((self.api.pa_stream_get_time)(self.stream, &mut time) == 0).then_some(time);
-            let latency = ((self.api.pa_stream_get_latency)(self.stream, &mut latency, &mut negative) == 0)
-                .then(|| signed_latency(latency, negative != 0));
+            let latency =
+                ((self.api.pa_stream_get_latency)(self.stream, &mut latency, &mut negative) == 0)
+                    .then(|| signed_latency(latency, negative != 0));
             (time, latency)
         }
     }
