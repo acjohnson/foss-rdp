@@ -16,7 +16,8 @@ OPTIONS:
       --fps N                 Frames per second, 1–240 (default 30)
       --encoder-preset NAME   balanced (default) or fast; fast trades compression for CPU
       --encoder-usage NAME    camera (default) or screen; experimental software tuning
-      --encoder-threads N     auto (default), 1 or 2 requested threads; single-slice wrapper
+      --encoder-slices N      single (default), 2 or 4 fixed slices; experimental
+      --encoder-threads N     auto (default), 1, 2 or 4 requested threads
       --bitrate BPS           H.264 bitrate in bits/sec (default 8000000)
       --name NAME             Server name announced to clients
       --display N             Force a display index instead of the client's selection
@@ -97,6 +98,11 @@ const SPECS: &[OptionSpec] = &[
     },
     OptionSpec {
         name: "encoder-usage",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "encoder-slices",
         short: None,
         takes_value: true,
     },
@@ -207,6 +213,11 @@ where
         _ => return Err("--encoder-preset must be balanced or fast".into()),
     };
     let encoder_tuning = foss_rdp_core::codec::openh264::EncoderTuning {
+        slices: args
+            .value("encoder-slices")
+            .unwrap_or("single")
+            .parse()
+            .map_err(|e| format!("--{e}"))?,
         usage: args
             .value("encoder-usage")
             .unwrap_or("camera")
@@ -466,7 +477,7 @@ mod tests {
             EncoderTuning::default()
         );
         for usage in ["camera", "screen"] {
-            for threads in ["auto", "1", "2"] {
+            for threads in ["auto", "1", "2", "4"] {
                 let tuning = config(
                     &["--encoder-usage", usage, "--encoder-threads", threads],
                     &[],
@@ -480,6 +491,20 @@ mod tests {
         for value in ["0", "3", "-1", "65536", "no"] {
             assert!(config(&["--encoder-threads", value], &[]).is_err());
         }
+        for slices in ["single", "2", "4"] {
+            assert_eq!(
+                config(&["--encoder-slices", slices], &[])
+                    .unwrap()
+                    .encoder_tuning
+                    .slices
+                    .name(),
+                slices
+            );
+        }
+        for slices in ["0", "1", "3", "8", "auto", ""] {
+            assert!(config(&["--encoder-slices", slices], &[]).is_err());
+        }
+        assert!(config(&["--encoder-slices"], &[]).is_err());
         assert!(config(&["--encoder-usage", "other"], &[]).is_err());
         assert!(config(&["--encoder-usage"], &[]).is_err());
     }

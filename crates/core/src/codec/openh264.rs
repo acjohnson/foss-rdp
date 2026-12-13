@@ -55,13 +55,14 @@ impl EncoderUsage {
     }
 }
 /// Requested OpenH264 internal thread setting. This does not prove effective
-/// parallelism: the wrapper still configures one slice, unchanged from default.
+/// parallelism: effective workers also depend on slice settings and geometry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EncoderThreads {
     #[default]
     Auto,
     One,
     Two,
+    Four,
 }
 impl std::str::FromStr for EncoderThreads {
     type Err = &'static str;
@@ -70,7 +71,8 @@ impl std::str::FromStr for EncoderThreads {
             "auto" => Ok(Self::Auto),
             "1" => Ok(Self::One),
             "2" => Ok(Self::Two),
-            _ => Err("encoder threads must be auto, 1 or 2"),
+            "4" => Ok(Self::Four),
+            _ => Err("encoder threads must be auto, 1, 2 or 4"),
         }
     }
 }
@@ -80,6 +82,7 @@ impl EncoderThreads {
             Self::Auto => "auto",
             Self::One => "1",
             Self::Two => "2",
+            Self::Four => "4",
         }
     }
     fn count(self) -> u16 {
@@ -87,6 +90,35 @@ impl EncoderThreads {
             Self::Auto => 0,
             Self::One => 1,
             Self::Two => 2,
+            Self::Four => 4,
+        }
+    }
+}
+/// Bounded fixed-slice experiment; single preserves the upstream default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EncoderSlices {
+    #[default]
+    Single,
+    Two,
+    Four,
+}
+impl std::str::FromStr for EncoderSlices {
+    type Err = &'static str;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "single" => Ok(Self::Single),
+            "2" => Ok(Self::Two),
+            "4" => Ok(Self::Four),
+            _ => Err("encoder slices must be single, 2 or 4"),
+        }
+    }
+}
+impl EncoderSlices {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Two => "2",
+            Self::Four => "4",
         }
     }
 }
@@ -94,6 +126,7 @@ impl EncoderThreads {
 pub struct EncoderTuning {
     pub usage: EncoderUsage,
     pub threads: EncoderThreads,
+    pub slices: EncoderSlices,
 }
 
 /// Software H.264 encoder (OpenH264).
@@ -140,6 +173,11 @@ impl OpenH264Encoder {
                 EncoderPreset::Balanced => Complexity::Medium,
                 EncoderPreset::Fast => Complexity::Low,
             });
+        let config = match tuning.slices {
+            EncoderSlices::Single => config,
+            EncoderSlices::Two => config.fixed_slice_count(std::num::NonZeroU16::new(2).unwrap()),
+            EncoderSlices::Four => config.fixed_slice_count(std::num::NonZeroU16::new(4).unwrap()),
+        };
         let encoder = Encoder::with_api_config(OpenH264API::from_source(), config)
             .map_err(|e| CodecError::EncodeFailed(e.to_string()))?;
         Ok(Self { encoder })
@@ -340,12 +378,63 @@ mod tests {
     }
 
     #[test]
+    fn fixed_slices_decode_refresh_and_reconfigure_geometry() {
+        for slices in [EncoderSlices::Two, EncoderSlices::Four] {
+            assert_eq!(slices.name().parse::<EncoderSlices>().unwrap(), slices);
+            let mut encoder = OpenH264Encoder::with_tuning(
+                120,
+                8_000_000,
+                EncoderPreset::Balanced,
+                EncoderTuning {
+                    threads: EncoderThreads::Four,
+                    slices,
+                    ..EncoderTuning::default()
+                },
+            )
+            .unwrap();
+            for (width, height) in [(640u32, 368u32), (1280, 720)] {
+                let mut frame = solid_frame(30, 80, 170, 456);
+                frame.width = width;
+                frame.height = height;
+                frame.stride = width as usize * 4;
+                frame.data = [30, 80, 170, 255].repeat(width as usize * height as usize);
+                let mut decoder = OpenH264Decoder::new().unwrap();
+                for i in 0..3 {
+                    if i == 2 {
+                        encoder.force_keyframe();
+                    }
+                    let encoded = encoder.encode(&frame).unwrap().unwrap();
+                    let decoded = decoder.decode(&encoded).unwrap();
+                    assert_eq!(
+                        (decoded.width, decoded.height, decoded.timestamp_us),
+                        (width, height, 456)
+                    );
+                    let count = encoded
+                        .data
+                        .windows(4)
+                        .filter(|w| w[..3] == [0, 0, 1] && matches!(w[3] & 31, 1 | 5))
+                        .count();
+                    assert_eq!(count, if slices == EncoderSlices::Two { 2 } else { 4 });
+                    if i == 2 {
+                        assert!(encoded.key_frame);
+                        OpenH264Decoder::new().unwrap().decode(&encoded).unwrap();
+                    }
+                }
+            }
+        }
+        for s in ["0", "1", "3", "auto", "-1", ""] {
+            assert!(s.parse::<EncoderSlices>().is_err());
+        }
+    }
+
+    #[test]
     fn tuning_defaults_parsing_and_codec_refresh() {
         assert_eq!(
             EncoderTuning::default(),
             EncoderTuning {
                 usage: EncoderUsage::Camera,
-                threads: EncoderThreads::Auto
+                threads: EncoderThreads::Auto,
+                slices: EncoderSlices::Single
             }
         );
         assert!("other".parse::<EncoderUsage>().is_err());
@@ -364,7 +453,11 @@ mod tests {
                     120,
                     8_000_000,
                     EncoderPreset::Balanced,
-                    EncoderTuning { usage, threads },
+                    EncoderTuning {
+                        usage,
+                        threads,
+                        ..EncoderTuning::default()
+                    },
                 )
                 .unwrap();
                 let frame = solid_frame(30, 80, 170, 456);
