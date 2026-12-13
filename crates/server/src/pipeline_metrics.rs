@@ -97,7 +97,11 @@ mod tests {
             unchanged_skipped: 2,
             encoded: 2,
             encoded_bytes: 1234,
-            ..PipelineMetrics::default()
+            capture: Histogram::default(),
+            compare: Histogram::default(),
+            encode: Histogram::default(),
+            admission: Histogram::default(),
+            keyframes: 0,
         };
         for _ in 0..3 {
             metrics.encode.observe(Duration::from_micros(100));

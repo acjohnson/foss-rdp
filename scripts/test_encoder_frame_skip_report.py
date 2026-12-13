@@ -60,6 +60,17 @@ class FrameSkipReportTests(unittest.TestCase):
             for sample in r['samples']:sample['encode_us'] = 10000
         self.assertFalse(report.compare(rows)['selection']['recommendable'])
 
+    def test_beating_slow_no_skip_serial_is_not_enough_to_beat_defaults(self):
+        rows = fixture()
+        for r in rows:
+            seconds = .96 if r['slices'] == 'single' and r['frame_skip'] == 'disabled' else (.6 if r['slices'] == '2' and r['frame_skip'] == 'disabled' else .48)
+            r['encode_seconds'] = seconds
+            for sample in r['samples']:sample['encode_us'] = seconds*1e6/48
+        selection = report.compare(rows)['selection']
+        self.assertGreater(selection['no_skip_parallel_over_no_skip_serial_ratio'], 1.1)
+        self.assertLess(selection['no_skip_parallel_over_current_default_ratio'], 1)
+        self.assertFalse(selection['recommendable'])
+
     def test_malformed_matrix_or_missing_worker_slice_evidence_fails(self):
         for mutate in (lambda r:r.pop(), lambda r:r.append(copy.deepcopy(r[0])), lambda r:r[0].update(vcl_counts=[8]*48), lambda r:r[0].update(encode_process_cpu_seconds=float('nan')), lambda r:r[0].update(frame_skip='off')):
             rows = fixture(); mutate(rows)

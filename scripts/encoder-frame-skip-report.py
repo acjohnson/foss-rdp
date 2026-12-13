@@ -46,7 +46,7 @@ def compare(rows):
         del comparison['selection']
     eligible = all(c['quality_coverage_bytes_pass'] for c in candidates)
     ratio = candidates[1]['worst_fixture_median_rate_ratio']
-    selection = dict(usage='camera', threads='2', slices='2', frame_skip='disabled', quality_coverage_bytes_pass=eligible, recommendable=eligible and ratio >= 1.1, no_skip_parallel_over_no_skip_serial_ratio=ratio, rationale='fixed no-skip parallel candidate; must pass both baseline comparisons and live verification; otherwise diagnostic only')
+    selection = dict(usage='camera', threads='2', slices='2', frame_skip='disabled', quality_coverage_bytes_pass=eligible, recommendable=eligible and min(c['worst_fixture_median_rate_ratio'] for c in candidates) >= 1.1, no_skip_parallel_over_no_skip_serial_ratio=ratio, no_skip_parallel_over_current_default_ratio=candidates[0]['worst_fixture_median_rate_ratio'], rationale='fixed no-skip parallel candidate; must pass both baseline comparisons and live verification; otherwise diagnostic only')
     return dict(selection=selection, **comparisons, endpoint='validated outputs per encode wall time, not live FPS; no-skip pair uses all 48 identical inputs; default comparison retains common emitted identities')
 
 
