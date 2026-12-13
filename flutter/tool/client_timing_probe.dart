@@ -114,9 +114,11 @@ Future<void> main() async {
               final px = (image.width * (2 * x + 1)) ~/ 16;
               final py = (image.height * (2 * y + 1)) ~/ 12;
               final offset = (py * image.width + px) * 4;
-              tiles.add(((pixels.getUint8(offset) >> 4) << 8) |
-                  ((pixels.getUint8(offset + 1) >> 4) << 4) |
-                  (pixels.getUint8(offset + 2) >> 4));
+              tiles.add(
+                ((pixels.getUint8(offset) >> 4) << 8) |
+                    ((pixels.getUint8(offset + 1) >> 4) << 4) |
+                    (pixels.getUint8(offset + 2) >> 4),
+              );
             }
           }
           if (tiles.length < 16) {

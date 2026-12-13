@@ -28,6 +28,7 @@ def summarize(reports):
                      'decoded': native['decoded_frames'], 'polled': native['polled_frames'],
                      'superseded': native['decoded_frames_superseded'],
                      'image_callbacks': dart['image_callbacks'],
+                     'distinct_ui_tiles': report.get('synthetic_ui_image_distinct_tiles'),
                      'largest_observed_p95_stage': max(stages, key=lambda key: stages[key]['p95_upper_us']),
                      'stages': stages})
     if set(reports) != {'idle', 'changing', 'cpu-contention', 'tiled-changing'}:
