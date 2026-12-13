@@ -119,7 +119,7 @@ Encode process CPU was serial1.00/0.93cores (tiles/text) vsparallel1.83/1.63.
 Common-input RGB/edge/foreground quality gates passed against **both**
 references. Text overall RGB MAE was1.168 serial-no-skip vs1.077 parallel-no-skip;
 this does not certify subjective text legibility. However, no-skip parallel
-text bytes increased **11.86% over no-skip serial**, and **12.81% over current
+text bytes increased **11.86% over no-skip serial**, and **12.80% over current
 defaults** (637,170bytes). It therefore fails the unchanged10% byte gate in
 every round and is **diagnostic, not recommendable as a default replacement**.
 The equivalent-output speedup is now demonstrated without codec skips; the
