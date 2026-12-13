@@ -84,7 +84,7 @@ def main():
     (autostart / 'org.buddiesofbudgie.labwc-bridge.desktop').write_text('[Desktop Entry]\nType=Application\nHidden=true\n')
     lab = config / 'budgie-desktop/labwc'
     lab.mkdir(parents=True)
-    (lab / 'rc.xml').write_text('<labwc_config><keyboard><keybind key="W-F24"><action name="None"/></keybind><keybind key="W-F23"><action name="ToggleFullscreen"/></keybind></keyboard></labwc_config>')
+    (lab / 'rc.xml').write_text('<labwc_config><keyboard><keybind key="W-F24"><action name="None"/></keybind><keybind key="W-F11"><action name="ToggleFullscreen"/></keybind></keyboard></labwc_config>')
     portals = config / 'xdg-desktop-portal'
     portals.mkdir()
     (portals / 'budgie-portals.conf').write_text('[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.ScreenCast=wlr\n')

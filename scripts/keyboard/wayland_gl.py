@@ -93,8 +93,8 @@ def run(h):
             # Unfullscreen/fullscreen delivers actual xdg-shell configure sizes.
             control('focus',app)
             # wlrctl has set-fullscreen but no unset-fullscreen action. A
-            # fixture-only labwc W-F23 binding requests the real configure.
-            edge(133,1); edge(201,1); edge(201,0); edge(133,0)
+            # fixture-only labwc W-F11 binding requests the real configure.
+            edge(133,1); edge(95,1); edge(95,0); edge(133,0)
             time.sleep(.5)
             control('fullscreen',app)
             h.wait(lambda:len(set(re.findall(r'RUST_SURFACE_SIZE (\d+ \d+)',log(prefix+'-viewer'))))>=2,'Wayland configure resize')
