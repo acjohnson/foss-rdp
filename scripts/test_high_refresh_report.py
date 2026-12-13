@@ -21,6 +21,10 @@ def fixture():
                                synthetic_ui_image_distinct_tiles=32,
                                viewer_process_cpu_seconds=12, server_process_cpu_seconds=18,
                                headless=dict(decoded_frames=120, elapsed_seconds=4, decoded_hz=30))
+    for report in reports.values():
+        pipeline = dict(encoded_frames=120, **{name: dict(samples=120, mean_us=10, p95_upper_us=100)
+                        for name in ('capture_or_damage_poll', 'pixel_compare', 'encode', 'queue_reservation_wait')})
+        report['server_pipeline'] = dict(viewer=copy.deepcopy(pipeline), headless=copy.deepcopy(pipeline))
     return reports
 
 
@@ -63,5 +67,11 @@ class HighRefreshTests(unittest.TestCase):
             refresh.summarize(value)
         value = fixture()
         value[120]['native']['decode_errors'] = 1
+        with self.assertRaises(ValueError):
+            refresh.summarize(value)
+
+    def test_missing_server_stage_is_not_accepted_as_zero_cost(self):
+        value = fixture()
+        value[120]['server_pipeline']['headless']['encode']['p95_upper_us'] = None
         with self.assertRaises(ValueError):
             refresh.summarize(value)

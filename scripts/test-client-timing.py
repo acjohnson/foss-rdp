@@ -11,6 +11,7 @@ import threading
 import sys
 import argparse
 import resource
+import importlib.util
 
 
 def line_with_timeout(pipe, timeout=15):
@@ -148,6 +149,13 @@ def run(load=False, target_fps=None, skip_build=False):
                         cpu_after.ru_utime + cpu_after.ru_stime -
                         cpu_before.ru_utime - cpu_before.ru_stime)
                 if target_fps:
+                    spec = importlib.util.spec_from_file_location(
+                        'pipeline', Path(__file__).with_name('pipeline-report.py'))
+                    pipeline = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(pipeline)
+                    # Require viewer teardown before starting the next stream,
+                    # so log order is an unambiguous association, not guesswork.
+                    viewer_pipeline = pipeline.wait_for_summaries(output / 'server.log', 1)[0]
                     # Sequential same-source comparison: production CLI decoder
                     # without Flutter image creation/raster. Not an isolated codec
                     # benchmark; capture/encode/network and source still apply.
@@ -160,6 +168,8 @@ def run(load=False, target_fps=None, skip_build=False):
                         raise RuntimeError('headless comparison failed: ' + headless.stdout[-1000:] + headless.stderr[-1000:])
                     report['headless'] = dict(decoded_frames=120, elapsed_seconds=float(decoded[1]),
                                               decoded_hz=float(decoded[2]))
+                    headless_pipeline = pipeline.wait_for_summaries(output / 'server.log', 2)[1]
+                    report['server_pipeline'] = dict(viewer=viewer_pipeline, headless=headless_pipeline)
                 (output / f'{scenario}-client-timing.json').write_text(json.dumps(report, indent=2) + '\n')
                 print('::notice::Client timing accepted ' + json.dumps({
                     'decoded': report['native']['decoded_frames'],
