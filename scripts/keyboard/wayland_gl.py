@@ -23,7 +23,7 @@ def run(h):
     spec.loader.exec_module(helpers)
     env = dict(os.environ, LIBGL_ALWAYS_SOFTWARE='1')
     env.pop('DISPLAY', None)
-    source_env = dict(os.environ, DISPLAY=':91')
+    source_env = dict(os.environ, DISPLAY=':92')
     out = h.OUT / 'budgie-native-gl'
     out.mkdir(exist_ok=True)
     driver = h.native_driver('budgie-pixel-keyboard', env)
@@ -62,6 +62,8 @@ def run(h):
             observed.append(rgb)
         S.run(['grim', str(out / (name + '.png'))], env=env, check=True, timeout=5)
         return observed
+    launch('capture-xvfb',['Xvfb',':92','-screen','0','640x480x24','-noreset','-nolisten','tcp'],source_env)
+    h.wait(lambda:S.run(['xdpyinfo'],env=source_env,capture_output=True).returncode==0,'isolated pixel source X server')
     reports=[]
     for retain in (False, True):
         prefix='retain' if retain else 'restart'
@@ -69,7 +71,7 @@ def run(h):
             sock.bind(('127.0.0.1',0))
             port=sock.getsockname()[1]
         def workload(color, suffix):
-            child=launch(prefix+'-source-'+suffix,[sys.executable,'scripts/high-refresh-workload.py','--fps','60','--orientation-markers','--marker-color',color,'--report',str(out/(prefix+'-source-'+suffix+'.json'))],source_env)
+            child=launch(prefix+'-source-'+suffix,[sys.executable,'scripts/high-refresh-workload.py','--fps','60','--width','640','--height','480','--orientation-markers','--marker-color',color,'--report',str(out/(prefix+'-source-'+suffix+'.json'))],source_env)
             h.wait(lambda:'workload ready' in log(prefix+'-source-'+suffix),'pattern ready')
             return child
         def server(suffix):
@@ -97,14 +99,14 @@ def run(h):
             control('focus',app)
             edge(38,1); edge(38,0)
             h.wait(lambda:'input backend ready' in log(prefix+'-server-1'),'initial production input approval')
-            stop(source)
-            source=workload('#aa4422','2')
             if proxy:
                 proxy.blip()
             else:
                 stop(current)
                 current=server('2')
             h.wait(lambda:'session connected generation 2' in log(prefix+'-viewer'),'Wayland fresh connection')
+            stop(source)
+            source=workload('#aa4422','2')
             fresh=h.wait(lambda:screenshot(prefix+'-reconnected',[170,68,34]),'fresh composited pixels after reconnect')
             control('focus',app)
             edge(9,1)
