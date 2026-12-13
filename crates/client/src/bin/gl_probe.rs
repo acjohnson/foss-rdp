@@ -42,12 +42,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut decoder = OpenH264Decoder::new()?;
             let mut reference = OpenH264Decoder::new()?;
             let mut renderer = Renderer::new(w, h, rgba)?;
+            let mut process_cpu = 0.0;
             let mut decode = Duration::ZERO;
             let mut render = Duration::ZERO;
             let mut max_error = 0u8;
             let mut total_error = 0u64;
             let mut samples = 0usize;
             for encoded in &fixture {
+                let cpu_start = Renderer::cpu_seconds();
                 let at = Instant::now();
                 if rgba {
                     let frame = decoder.decode(encoded)?;
@@ -64,6 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     renderer.finish()?;
                     render += at.elapsed();
                 }
+                process_cpu += Renderer::cpu_seconds() - cpu_start;
                 // Readback/reference conversion excluded from timing, required
                 // for EVERY frame so stale content and chroma swaps fail.
                 let expected = reference.decode(encoded)?;
@@ -84,15 +87,63 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err(format!("shader pixel mismatch max={max_error} mae={mae}").into());
             }
             let frames = fixture.len();
-            let report = serde_json::json!({"round":round,"backend":if rgba {"rgba_gl"}else{"yuv_gl"},"frames":frames,"decode_us_per_frame":decode.as_secs_f64()*1e6/frames as f64,"completed_upload_draw_us_per_frame":render.as_secs_f64()*1e6/frames as f64,"pipeline_hz":frames as f64/(decode+render).as_secs_f64(),"rgba_mae":mae,"rgba_max_error":max_error,"live_contexts":Renderer::live_contexts(),"endpoint":"software decode plus glFinish offscreen; excludes correctness readback; not swap/scanout or live session"});
+            let report = serde_json::json!({"round":round,"backend":if rgba {"rgba_gl"}else{"yuv_gl"},"frames":frames,"decode_us_per_frame":decode.as_secs_f64()*1e6/frames as f64,"completed_upload_draw_us_per_frame":render.as_secs_f64()*1e6/frames as f64,"pipeline_hz":frames as f64/(decode+render).as_secs_f64(),"timed_process_cpu_seconds":process_cpu,"rgba_mae":mae,"rgba_max_error":max_error,"live_contexts":Renderer::live_contexts(),"endpoint":"software decode plus glFinish offscreen; excludes correctness readback; not swap/scanout or live session"});
             println!("::notice::RUST_GL_REFERENCE {report}");
             results.push(report);
         }
     }
     // Fixed-size contexts are intentionally recreated for size changes. Check
     // odd plane geometry, rejection before FFI, and repeated cleanup too.
-    for (width, height) in [(2, 2), (66, 50), (128, 72)] {
-        let renderer = Renderer::new(width, height, false)?;
+    for (width, height) in [(2, 2), (67, 51), (128, 72)] {
+        let mut renderer = Renderer::new(width, height, false)?;
+        if Renderer::new(width, height, false).is_ok() {
+            return Err("overlapping EGL owner accepted".into());
+        }
+        let mut frame = foss_rdp_core::codec::openh264::Yuv420Frame {
+            width,
+            height,
+            timestamp_us: 0,
+            planes: [
+                vec![96; width * height],
+                vec![64; width.div_ceil(2) * height.div_ceil(2)],
+                vec![176; width.div_ceil(2) * height.div_ceil(2)],
+            ],
+        };
+        frame.planes[0].pop();
+        if renderer.yuv(&frame).is_ok() {
+            return Err("short plane accepted".into());
+        }
+        frame.planes[0].push(96);
+        for (i, pixel) in frame.planes[1].iter_mut().enumerate() {
+            *pixel = (i % 200 + 20) as u8;
+        }
+        renderer.yuv(&frame)?;
+        let pixels = renderer.read()?;
+        for y in 0..height {
+            for x in 0..width {
+                let luma = (96.0 - 16.0) * 255.0 / 219.0;
+                let u = (f64::from(frame.planes[1][(y / 2) * width.div_ceil(2) + x / 2]) - 128.0)
+                    * 255.0
+                    / 224.0;
+                let v = (176.0 - 128.0) * 255.0 / 224.0;
+                for (channel, expected) in [
+                    luma + 1.402 * v,
+                    luma - 0.344136 * u - 0.714136 * v,
+                    luma + 1.772 * u,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if (f64::from(pixels[(y * width + x) * 4 + channel])
+                        - expected.clamp(0.0, 255.0))
+                    .abs()
+                        > 2.0
+                    {
+                        return Err("odd-plane chroma geometry mismatch".into());
+                    }
+                }
+            }
+        }
         renderer.close()?;
     }
     if Renderer::live_contexts() != 0 {

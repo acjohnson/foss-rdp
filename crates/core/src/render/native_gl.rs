@@ -25,6 +25,7 @@ unsafe extern "C" {
     fn rdp_gl_finish(ctx: *mut c_void) -> i32;
     fn rdp_gl_destroy(ctx: *mut c_void) -> i32;
     fn rdp_gl_live() -> u32;
+    fn rdp_gl_cpu_seconds() -> f64;
 }
 /// One current EGL context per owning thread; do not interleave instances.
 /// Separate instances/modes are used sequentially by the finite probe.
@@ -133,6 +134,11 @@ impl Renderer {
         } else {
             Ok(())
         }
+    }
+    /// Process CPU (including driver workers), not GPU time.
+    pub fn cpu_seconds() -> f64 {
+        // SAFETY: reads a process clock, no pointers or context mutation.
+        unsafe { rdp_gl_cpu_seconds() }
     }
     pub fn live_contexts() -> u32 {
         // SAFETY: probe queries on its only GL thread.

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#include <time.h>
 
 typedef struct {
   EGLDisplay display;
@@ -13,6 +14,7 @@ typedef struct {
   int width, height, allocated;
 } RdpGl;
 static _Atomic unsigned live_contexts;
+double rdp_gl_cpu_seconds(void) { struct timespec t; if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t)) return -1.0; return (double)t.tv_sec+(double)t.tv_nsec/1e9; }
 unsigned rdp_gl_live(void) { return live_contexts; }
 static GLuint shader(GLenum type, const char* source) {
   GLuint result = glCreateShader(type);
@@ -69,7 +71,7 @@ RdpGl* rdp_gl_create(int width, int height) {
       !eglMakeCurrent(self->display, self->surface, self->surface, self->context)) goto fail;
   const char* vertex = "attribute vec2 position; varying vec2 uv; void main(){uv=(position+1.0)*0.5;gl_Position=vec4(position,0.,1.);}";
   // Same BT.601 limited-range conversion contract as OpenH264 write_rgba8.
-  const char* fragment = "precision highp float; varying vec2 uv; uniform sampler2D yp; uniform sampler2D up; uniform sampler2D vp; uniform int rgb; void main(){if(rgb==1){gl_FragColor=texture2D(yp,uv);return;}float y=(texture2D(yp,uv).r-16.0/255.0)*255.0/219.0; float u=(texture2D(up,uv).r-128.0/255.0)*255.0/224.0; float v=(texture2D(vp,uv).r-128.0/255.0)*255.0/224.0;gl_FragColor=vec4(y+1.402*v,y-0.344136*u-0.714136*v,y+1.772*u,1.0);}";
+  const char* fragment = "precision highp float; varying vec2 uv; uniform sampler2D yp; uniform sampler2D up; uniform sampler2D vp; uniform int rgb; uniform vec2 image_size; void main(){if(rgb==1){gl_FragColor=texture2D(yp,uv);return;}float y=(texture2D(yp,uv).r-16.0/255.0)*255.0/219.0; vec2 cuv=(floor(uv*image_size/2.0)+0.5)/ceil(image_size/2.0); float u=(texture2D(up,cuv).r-128.0/255.0)*255.0/224.0; float v=(texture2D(vp,cuv).r-128.0/255.0)*255.0/224.0;gl_FragColor=vec4(y+1.402*v,y-0.344136*u-0.714136*v,y+1.772*u,1.0);}";
   GLuint vs = shader(GL_VERTEX_SHADER, vertex), fs = shader(GL_FRAGMENT_SHADER, fragment);
   if (!vs || !fs) { if(vs) glDeleteShader(vs); if(fs) glDeleteShader(fs); goto fail; }
   self->program = glCreateProgram();
@@ -79,6 +81,7 @@ RdpGl* rdp_gl_create(int width, int height) {
   GLint linked = 0; glGetProgramiv(self->program, GL_LINK_STATUS, &linked);
   if (!linked) goto fail;
   glUseProgram(self->program);
+  glUniform2f(glGetUniformLocation(self->program,"image_size"),(float)width,(float)height);
   glUniform1i(glGetUniformLocation(self->program,"yp"),0);
   glUniform1i(glGetUniformLocation(self->program,"up"),1);
   glUniform1i(glGetUniformLocation(self->program,"vp"),2);

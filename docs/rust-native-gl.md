@@ -1,0 +1,68 @@
+# Rust-first software decode / native GL iteration
+
+Flutter renderer work is paused. The portable clients and wire/FFI contracts
+remain unchanged. This first reference milestone deliberately isolates codec
+output and GL ownership before integrating a new interactive renderer.
+
+## Implemented reference pipeline
+
+* `OpenH264Decoder::decode_yuv` copies visible Y/U/V rows into owned packed
+  planes before the next decoder call can invalidate borrowed decoder memory.
+  It preserves the timestamp and avoids CPU YUV-to-RGBA conversion. This is
+  software decoding and a plane copy, **not zero-copy decoding**.
+* A Linux-only, opt-in `native-gl` feature builds an EGL/GLES2 reference renderer.
+  One owner creates, uses, and explicitly destroys the context and pbuffer.
+  Rust rejects concurrent reference owners; the renderer is neither Send nor
+  Sync. It does not borrow a Flutter context. Uploads use persistent textures,
+  with a BT.601 limited-range shader, nearest sampling and explicit chroma
+  addressing (including odd dimensions).
+* `foss-rdp-gl-probe` encodes a changing 1280x720 fixture once, then supplies
+  identical access units to separate software decoders. It alternates four
+  rounds of RGBA decode/upload/draw and YUV decode/upload/shader draw. Both
+  paths complete each frame with `glFinish`; CPU RGBA conversion is included
+  only in the RGBA path. Every output is read back and compared to independent
+  OpenH264 RGBA output, outside the timed region. Tight maximum-error/MAE gates
+  reject stale frames, swapped chroma, wrong range and incorrect output.
+* Explicit close and repeated create/destroy, malformed planes, competing
+  owners and odd chroma geometry are checked. Decoder tests check ownership
+  across reuse/destruction and timestamps. Fixed-size surfaces are recreated
+  for geometry changes, not silently resized underneath EGL.
+
+## Reproduce on Linux
+
+Install EGL/GLES development headers plus the normal build prerequisites and
+Xvfb. No hardware codec or physical GPU is required:
+
+```sh
+cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-gl-probe
+LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a target/release/foss-rdp-gl-probe
+```
+
+Results are printed as `RUST_GL_REFERENCE` notices and written to
+`rust-gl-reference.json` (CI artifact: `rust-gl-reference`). The CI feature
+build also gets strict Clippy coverage. Normal/Flutter/Apple/mobile builds do
+not acquire EGL linkage from this feature unless explicitly enabled on Linux.
+
+## Measurement boundaries and remaining work
+
+`pipeline_hz` measures software decode plus **completed offscreen upload/draw**.
+It excludes encoder fixture construction, reference conversion and pixel
+readback. Process CPU includes driver worker threads during the timed region.
+It is **not** an interactive window, swap rate, refresh cadence, physical
+scanout, network session, or comparison against minifb's existing software
+presentation backend. The RGBA GL comparator holds presentation technology
+constant to isolate decoder-output/conversion/upload differences.
+
+Next: use the evidence to decide whether to integrate this owner/shader into
+an opt-in Rust interactive window, retaining the shared latest-frame,
+audio/input/consent/reconnect engine and testing those paths. Then measure live
+Rust server/client sessions against the current Rust viewer. Independently
+profile server capture/conversion/encoding and count successful emitted/decoded
+frames at comparable quality; encode calls or skipped inputs are not delivered
+FPS. Existing server measurements already exceed the 8.33 ms budget in the
+720p software fixture. Do not force a 120 default or claim a live throughput
+improvement from this finite reference experiment.
+
+Flutter integration only resumes after the Rust interactive pipeline has
+correct lifetime/resize/reconnect behavior and measured benefit. This reference
+milestone alone does not complete that acceptance criterion.
