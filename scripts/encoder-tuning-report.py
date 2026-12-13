@@ -81,7 +81,14 @@ def compare(rows):
 
 if __name__ == '__main__':
     root = Path(sys.argv[1])
-    result = compare(json.loads((root/'matrix.json').read_text()))
+    rows = json.loads((root/'matrix.json').read_text())
+    result = compare(rows)
+    for config in result['configurations']:
+        measurements = {}
+        for fixture in ('tiles', 'text'):
+            group = [r for r in rows if (r['usage'], r['threads'], r['fixture']) == (config['usage'], config['threads'], fixture)]
+            measurements[fixture] = dict(encode_us_per_input=stats.median(r['encode_seconds']*1e6/r['inputs'] for r in group), decoded_per_encode_second=stats.median(r['decoded']/r['encode_seconds'] for r in group), emitted=[r['emitted'] for r in group], skipped=[r['skipped'] for r in group], keyframes=[r['keyframes'] for r in group], median_bytes=stats.median(r['bytes'] for r in group), median_rgb_mae=stats.median(stats.mean(s['rgb_mae'] for s in r['samples'] if s['emitted']) for r in group))
+        print('::notice::Encoder tuning matrix '+json.dumps(dict(usage=config['usage'], threads=config['threads'], eligible=config['quality_coverage_bytes_pass'], ratio=config['worst_fixture_median_rate_ratio'], reasons=config['reasons'], measurements=measurements)))
     (root/'selection.json').write_text(json.dumps(result['selection'],indent=2)+'\n')
     (root/'comparison.json').write_text(json.dumps(result,indent=2)+'\n')
     print('::notice::Encoder tuning selection '+json.dumps(result['selection']))
