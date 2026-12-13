@@ -838,3 +838,29 @@ The first passing native gate is
 viewer/retained-session controls and the ARM64 executable/static-signature audit
 passed. The ARM64 audit is not ARM64 execution. Integrated CI for the final PR
 revision remains required in addition to this focused run.
+
+
+## Final macOS server pass: lifecycle, input and ScreenCaptureKit
+
+See [macOS server backends: implementation and qualification](macos-server.md)
+for the current backend choices, complete safety/ownership model and evidence
+matrix. This supersedes earlier "native input unimplemented" implementation
+notes, but does **not** turn their runtime gaps into positive qualification.
+
+This final pass implements Accessibility-preauthorized CGEvent injection,
+explicit runtime-loaded asynchronous ScreenCaptureKit video, and macOS 13+
+system-output PCM audio (no microphone). CoreGraphics remains the qualified
+default. The Darwin gate now tests live source loss/dead-source reopen rejection
+and six released production workers, native event-object/held-release fixtures
+without posting, and failed/unapproved ScreenCaptureKit startup. Contract tests
+exercise geometry/revocation cleanup online and during retained transport gaps.
+Native audio conversion has separate compiled controls, not substitute capture.
+
+The exact Linux runtime limits remain: Darling's Accessibility trust API is a
+false-returning stub; ScreenCaptureKit depends on the disabled CGDisplayStream
+backend and rejects audio outputs. No fake trust grant, positive SCK/audio stream
+or Apple hardware qualification is claimed. The earlier compatibility adapter's
+process-scoped authorized source is still not per-session portal teardown.
+Live Apple resize/hotplug/TCC behavior, granted input, positive native SCK/audio,
+native client playback and remaining Flutter parity are deferred qualification.
+After this PR the planned work returns to **M4**, not another macOS detour.

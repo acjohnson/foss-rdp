@@ -234,8 +234,6 @@ int foss_sck_video(void *handle, uint64_t previous, int force, uint32_t timeout,
                (!capture.video || (!force && capture.generation == previous)))
             if (![capture.condition waitUntilDate:deadline]) break;
         int result = capture.failed || capture.closing ? -1 : 0;
-        uint64_t now = foss_sck_clock_us();
-        if (!result && capture.activity && now - capture.activity > 5000000) result = -1;
         if (!result && capture.video && (force || capture.generation != previous)) {
             *length = capture.video.length;
             *pixels = malloc(*length);

@@ -159,6 +159,40 @@ fn post(event: *mut c_void, modifiers: u8) -> Result<(), InputError> {
     }
     Ok(())
 }
+fn release_held(
+    keys: &BTreeMap<u32, u16>,
+    buttons: &BTreeSet<u32>,
+    pointer: Point,
+    mut emit: impl FnMut(*mut c_void, u8) -> Result<(), InputError>,
+) -> Result<(), InputError> {
+    let mut failed = false;
+    for code in keys.values() {
+        failed |= emit(
+            unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), *code, false) },
+            0,
+        )
+        .is_err();
+    }
+    for button in buttons {
+        let kind = match button {
+            0 => 2,
+            1 => 4,
+            _ => 26,
+        };
+        failed |= emit(
+            unsafe { CGEventCreateMouseEvent(std::ptr::null(), kind, pointer, *button) },
+            0,
+        )
+        .is_err();
+    }
+    if failed {
+        Err(InputError::Failed(
+            "held-input release allocation failed".into(),
+        ))
+    } else {
+        Ok(())
+    }
+}
 pub(super) struct NativeInput {
     display: u32,
     bounds: Rect,
@@ -332,37 +366,14 @@ impl InputInjector for NativeInput {
         // Try releases even after cancellation/revocation; the OS may reject
         // them, but we must never silently claim a retained session is safe.
         let permitted = trusted();
-        let mut failed = false;
-        for code in self.keys.values() {
-            failed |= post(
-                unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), *code, false) },
-                0,
-            )
-            .is_err();
-        }
-        for button in &self.buttons {
-            let kind = match button {
-                0 => 2,
-                1 => 4,
-                _ => 26,
-            };
-            failed |= post(
-                unsafe { CGEventCreateMouseEvent(std::ptr::null(), kind, self.pointer, *button) },
-                0,
-            )
-            .is_err();
-        }
+        let released = release_held(&self.keys, &self.buttons, self.pointer, post);
         permitted?;
+        trusted()?;
+        released?;
         self.keys.clear();
         self.buttons.clear();
         self.modifiers = 0;
-        if failed {
-            Err(InputError::Failed(
-                "held-input release allocation failed".into(),
-            ))
-        } else {
-            Ok(())
-        }
+        Ok(())
     }
 }
 impl Drop for NativeInput {
@@ -390,12 +401,10 @@ mod tests {
     fn native_event_fixtures_cover_key_releases_and_all_buttons_without_posting() {
         // These are native event-object fixtures, NOT granted OS injection.
         unsafe {
-            for key in (0xffbe..=0xffc9).chain(0xffb0..=0xffb9).chain([
-                0xff08, 0xff09, 0xff0d, 0xff1b, 0xffff, 0xff50, 0xff57, 0xff51, 0xff52, 0xff53,
-                0xff54, 0xff55, 0xff56, 0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe5, 0xffe9, 0xffea,
-                0xffeb, 0xffec, 0xffaa, 0xffab, 0xffad, 0xffae, 0xffaf, 0xff8d, 0xffbd,
-            ]) {
-                let code = macos_keys::special_key(key).unwrap();
+            for symbol in 0..=0xffff {
+                let Some(code) = macos_keys::special_key(symbol) else {
+                    continue;
+                };
                 for down in [true, false] {
                     let event = CGEventCreateKeyboardEvent(std::ptr::null(), code, down);
                     assert!(!event.is_null());
@@ -424,6 +433,39 @@ mod tests {
             }
         }
         println!("CG_EVENT_OBJECT_FIXTURES_CHECKED_NO_POSTING");
+    }
+    #[test]
+    fn held_release_constructs_all_ups_even_after_one_failure_without_posting() {
+        let keys: BTreeMap<_, _> = (0..=0xffff)
+            .filter_map(|symbol| macos_keys::special_key(symbol).map(|code| (symbol, code)))
+            .collect();
+        let buttons = (0..5).collect();
+        let mut count = 0;
+        let result = release_held(
+            &keys,
+            &buttons,
+            Point { x: 20.0, y: 30.0 },
+            |event, modifiers| {
+                assert_eq!(modifiers, 0);
+                assert!(!event.is_null());
+                let kind = unsafe { CGEventGetType(event) };
+                assert!(
+                    [11, 12, 2, 4, 26].contains(&kind),
+                    "not a release event: {kind}"
+                );
+                unsafe {
+                    CFRelease(event);
+                }
+                count += 1;
+                if count == 1 {
+                    Err(InputError::Failed("injected emit failure".into()))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(count, keys.len() + 5);
     }
     #[test]
     fn denied_accessibility_never_prompts() {

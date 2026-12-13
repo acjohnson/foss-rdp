@@ -7,6 +7,12 @@ pub(super) fn special_key(keysym: u32) -> Option<u16> {
         0xff0d => 36,
         0xff1b => 53,
         0xffff => 117,
+        0xff63 => 114,          // Insert -> Help
+        0xff67 => 110,          // contextual menu
+        0xff7f => 71,           // NumLock -> keypad Clear
+        0xff14 | 0xffcb => 107, // ScrollLock / F14
+        0xff13 | 0xffcc => 113, // Pause / F15
+        0xff61 | 0xffca => 105, // Print / F13
         0xff50 => 115,
         0xff57 => 119,
         0xff51 => 123,
@@ -85,6 +91,36 @@ mod tests {
         }
         assert_eq!(special_key(0), None);
         assert_eq!(special_key(0x61), None);
+    }
+    #[test]
+    fn both_clients_entire_supported_key_set_has_a_native_mapping_path() {
+        let rust = include_str!("../../../client/src/input_map.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let flutter = include_str!("../../../../flutter/lib/keysym.dart")
+            .split("};")
+            .next()
+            .unwrap();
+        let mut keys = std::collections::BTreeSet::new();
+        for source in [rust, flutter] {
+            for token in source.split(|c: char| !c.is_ascii_hexdigit() && c != 'x') {
+                if let Some(hex) = token.strip_prefix("0x") {
+                    let key = u32::from_str_radix(hex, 16).unwrap();
+                    assert!(
+                        special_key(key).is_some() || unicode(key).is_some(),
+                        "unsupported client key {key:x}"
+                    );
+                    keys.insert(key);
+                }
+            }
+        }
+        assert!(keys.len() >= 100);
+        // macOS has no native PC lock/pause semantics; these are its physical
+        // Clear/F14/F15 counterparts, not a claim of identical OS behavior.
+        assert_eq!(special_key(0xff7f), Some(71));
+        assert_eq!(special_key(0xff14), special_key(0xffcb));
+        assert_eq!(special_key(0xff13), special_key(0xffcc));
     }
     #[test]
     fn printable_symbols_do_not_assume_a_us_physical_layout() {
