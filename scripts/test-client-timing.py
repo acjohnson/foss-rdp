@@ -69,12 +69,22 @@ def run(load=False):
         bundle = Path('flutter/build/linux/x64/release/bundle')
         shutil.copy2('target/release/libfoss_rdp_ffi.so', bundle / 'lib/libfoss_rdp_ffi.so')
         summaries = {}
-        scenarios = ('idle', 'changing', 'cpu-contention') if load else ('idle',)
+        scenarios = ('idle', 'changing', 'cpu-contention', 'tiled-changing') if load else ('idle',)
         for scenario in scenarios:
             stop_animation.clear()
             stress = []
             animation_errors = []
-            if scenario != 'idle':
+            tiled = None
+            if scenario == 'tiled-changing':
+                tiled_log = (output / 'tiled-workload.log').open('w')
+                streams.append(tiled_log)
+                tiled = subprocess.Popen([sys.executable, 'scripts/stability-workload.py',
+                                          '--client-timing-marker'], env=source_env,
+                                         stdout=subprocess.PIPE, stderr=tiled_log, text=True)
+                processes.append(tiled)
+                if line_with_timeout(tiled.stdout) != 'workload ready':
+                    raise RuntimeError('tiled workload did not become ready')
+            if scenario in ('changing', 'cpu-contention'):
                 def animate_inner():
                     color = 0
                     while not stop_animation.is_set():
@@ -98,7 +108,8 @@ def run(load=False):
                 result = subprocess.run([str((bundle / 'foss_rdp_client').resolve())],
                                         env=dict(os.environ, DISPLAY=displays[1], GDK_BACKEND='x11', LIBGL_ALWAYS_SOFTWARE='1',
                                                  FOSS_RDP_PROBE_PORT=port, FOSS_RDP_PROBE_SECONDS='15' if load else '0',
-                                                 FOSS_RDP_PROBE_CHANGING='1' if scenario != 'idle' else '0'),
+                                                 FOSS_RDP_PROBE_CHANGING='1' if scenario in ('changing', 'cpu-contention') else '0',
+                                                 FOSS_RDP_PROBE_TILED='1' if tiled else '0'),
                                         capture_output=True, text=True, timeout=60)
                 (output / f'{scenario}-viewer.log').write_text(result.stdout + result.stderr)
                 if result.returncode:
@@ -106,6 +117,8 @@ def run(load=False):
                 match = re.search(r'FRDP_CLIENT_TIMING_JSON (\{[^\n]+\})', result.stdout)
                 if not match:
                     raise RuntimeError('native Flutter probe returned no stage report')
+                if tiled is not None and tiled.poll() is not None:
+                    raise RuntimeError('tiled source exited before acceptance')
                 if animation_errors:
                     raise RuntimeError('source animation failed: ' + str(animation_errors[0]))
                 report = json.loads(match[1])
@@ -120,6 +133,11 @@ def run(load=False):
                 summaries[scenario] = report
             finally:
                 stop_animation.set()
+                if tiled is not None:
+                    tiled.terminate()
+                    tiled.wait(timeout=10)
+                    processes.remove(tiled)
+                    tiled.stdout.close()
                 if animation is not None:
                     animation.join(timeout=10)
                     animation = None
