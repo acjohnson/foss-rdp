@@ -512,6 +512,14 @@ jobs:
           cargo test --release -p foss-rdp-core compare_direct_and_legacy_rgba_conversion_cost -- --ignored --nocapture | tee client-timing-results/conversion-comparison.log
           grep RGBA_CONVERSION_COMPARISON client-timing-results/conversion-comparison.log | while read -r result; do echo "::notice::$result"; done
 
+      - name: Compare encoder preparation and native encode cost (release)
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: |
+          set -o pipefail
+          cargo test --release -p foss-rdp-core compare_encoder_preparation_and_native_cost -- --ignored --nocapture | tee client-timing-results/encoder-comparison.log
+          grep ENCODER_COST_COMPARISON client-timing-results/encoder-comparison.log | while read -r result; do echo "::notice::$result"; done
+
       - name: Observe high-refresh targets without throughput certification
         if: runner.os == 'Linux'
         timeout-minutes: 6

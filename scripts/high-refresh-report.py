@@ -35,7 +35,19 @@ def summarize(reports):
         headless = report['headless']
         if headless['decoded_frames'] != 120 or headless['elapsed_seconds'] <= 0 or headless['decoded_hz'] <= 0:
             raise ValueError('missing headless comparison')
+        pipeline_stages = {}
+        for session in ('viewer', 'headless'):
+            pipeline = report['server_pipeline'][session]
+            if pipeline['encoded_frames'] < 30:
+                raise ValueError('insufficient server encoded progress')
+            pipeline_stages[session] = {}
+            for name in ('capture_or_damage_poll', 'pixel_compare', 'encode', 'queue_reservation_wait'):
+                stage = pipeline[name]
+                if stage['samples'] < 30 or stage['p95_upper_us'] is None:
+                    raise ValueError('missing server stage: ' + name)
+                pipeline_stages[session][name] = stage
         rows.append(dict(target_fps=target,
+                         server_pipeline_stages=pipeline_stages,
                          headless_decode_hz=headless['decoded_hz'],
                          source_update_hz=source['updates'] / source['elapsed_seconds'],
                          decoded_hz=native['decoded_frames'] / seconds,

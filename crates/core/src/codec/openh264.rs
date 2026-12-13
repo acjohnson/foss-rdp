@@ -75,7 +75,10 @@ impl VideoEncoder for OpenH264Encoder {
         };
 
         let bgra = BgraSliceU8::new(&packed, (w, h));
-        let yuv = YUVBuffer::from_rgb_source(bgra);
+        // The generic RGBSource path performs per-pixel floating-point
+        // access. The contiguous BGRA path uses the wrapper's optimized
+        // RGB8/SIMD conversion with the same I420 output contract.
+        let yuv = YUVBuffer::from_bgra8_source(bgra);
         let stream = self
             .encoder
             .encode(&yuv)
@@ -360,5 +363,110 @@ mod tests {
             println!("RGBA_CONVERSION_COMPARISON legacy_mean_us={:.1} direct_mean_us={:.1} iterations=150 width=1280 height=720",
                 legacy.as_secs_f64() * 1e6 / 150.0, direct.as_secs_f64() * 1e6 / 150.0);
         }
+    }
+    #[test]
+    fn contiguous_bgra_yuv_matches_generic_reference() {
+        for (w, h) in [(2, 2), (66, 50), (128, 72)] {
+            let frame = patterned_frame(w, h);
+            let source = BgraSliceU8::new(&frame.data, (w as usize, h as usize));
+            let reference = YUVBuffer::from_rgb_source(source);
+            let optimized = YUVBuffer::from_bgra8_source(BgraSliceU8::new(
+                &frame.data,
+                (w as usize, h as usize),
+            ));
+            for (a, b) in [
+                (reference.y(), optimized.y()),
+                (reference.u(), optimized.u()),
+                (reference.v(), optimized.v()),
+            ] {
+                assert_eq!(a.len(), b.len());
+                for (&old, &new) in a.iter().zip(b) {
+                    assert!(old.abs_diff(new) <= 1, "YUV mismatch {old} vs {new}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn encoder_repack_preserves_rgba_and_padded_bgra_colors() {
+        for format in [PixelFormat::Bgra8, PixelFormat::Rgba8] {
+            let mut frame = patterned_frame(66, 50);
+            let tight = frame.data.clone();
+            frame.stride += 12;
+            frame.format = format;
+            frame.data = vec![0xA5; frame.stride * frame.height as usize];
+            for (source, dest) in tight
+                .as_chunks::<264>()
+                .0
+                .iter()
+                .zip(frame.data.chunks_exact_mut(frame.stride))
+            {
+                dest[..66 * 4].copy_from_slice(source);
+                if format == PixelFormat::Rgba8 {
+                    for pixel in dest[..66 * 4].as_chunks_mut::<4>().0 {
+                        pixel.swap(0, 2);
+                    }
+                }
+            }
+            let mut a = OpenH264Encoder::new(120, 8_000_000).unwrap();
+            let mut b = OpenH264Encoder::new(120, 8_000_000).unwrap();
+            let encoded_a = a.encode(&patterned_frame(66, 50)).unwrap().unwrap();
+            let encoded_b = b.encode(&frame).unwrap().unwrap();
+            let decoded_a = OpenH264Decoder::new().unwrap().decode(&encoded_a).unwrap();
+            let decoded_b = OpenH264Decoder::new().unwrap().decode(&encoded_b).unwrap();
+            assert_eq!(decoded_a.data, decoded_b.data);
+        }
+    }
+
+    #[test]
+    #[ignore = "release-only encoder preparation/native encode comparison"]
+    fn compare_encoder_preparation_and_native_cost() {
+        if cfg!(debug_assertions) {
+            return;
+        }
+        let frame = patterned_frame(1280, 720);
+        let mut generic = std::time::Duration::ZERO;
+        let mut contiguous = std::time::Duration::ZERO;
+        for round in 0..6 {
+            for path in [round % 2, (round + 1) % 2] {
+                let start = std::time::Instant::now();
+                for _ in 0..25 {
+                    let source = BgraSliceU8::new(std::hint::black_box(&frame.data), (1280, 720));
+                    let yuv = if path == 0 {
+                        YUVBuffer::from_rgb_source(source)
+                    } else {
+                        YUVBuffer::from_bgra8_source(source)
+                    };
+                    std::hint::black_box(yuv);
+                }
+                if path == 0 {
+                    generic += start.elapsed();
+                } else {
+                    contiguous += start.elapsed();
+                }
+            }
+        }
+        let yuv = YUVBuffer::from_bgra8_source(BgraSliceU8::new(&frame.data, (1280, 720)));
+        let mut encoder = Encoder::with_api_config(
+            OpenH264API::from_source(),
+            EncoderConfig::new()
+                .max_frame_rate(FrameRate::from_hz(120.0))
+                .bitrate(BitRate::from_bps(8_000_000)),
+        )
+        .unwrap();
+        let mut alternate = patterned_frame(1280, 720);
+        for pixel in alternate.data.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let alternate_yuv =
+            YUVBuffer::from_bgra8_source(BgraSliceU8::new(&alternate.data, (1280, 720)));
+        let start = std::time::Instant::now();
+        for index in 0..150 {
+            let source = if index % 2 == 0 { &yuv } else { &alternate_yuv };
+            std::hint::black_box(encoder.encode(source).unwrap().to_vec());
+        }
+        println!("ENCODER_COST_COMPARISON generic_prepare_mean_us={:.1} contiguous_prepare_mean_us={:.1} native_encode_alternating_mean_us={:.1} iterations=150 width=1280 height=720",
+            generic.as_secs_f64() * 1e6 / 150.0, contiguous.as_secs_f64() * 1e6 / 150.0,
+            start.elapsed().as_secs_f64() * 1e6 / 150.0);
     }
 }
