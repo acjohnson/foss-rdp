@@ -546,6 +546,8 @@ jobs:
           for backend in gl-rgba gl-yuv; do
             FOSS_RDP_RUST_RENDERER=$backend python3 scripts/test-client-reconnect.py
             FOSS_RDP_RUST_RENDERER=$backend python3 scripts/test-client-reconnect.py --retain
+            mkdir -p rust-viewer-results/$backend/reconnect
+            cp -r client-reconnect-results/restart client-reconnect-results/retained rust-viewer-results/$backend/reconnect/
           done
           python3 scripts/test-rust-viewer-timing.py
       - name: Upload Rust interactive renderer evidence

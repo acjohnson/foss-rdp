@@ -465,7 +465,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let metrics = session.metrics.lock().unwrap_or_else(|e| e.into_inner());
     println!(
         "RUST_VIEWER_TIMING {}",
-        serde_json::json!({"backend":renderer_mode,"elapsed_seconds":viewer_start.elapsed().as_secs_f64(),"unique_frames":unique_frames,"decoded_during_loop":metrics.decoded.saturating_sub(initial_decoded),"upload_submission":update_cost.json(),"native":metrics.json(),"endpoint":"unique frames consumed by window loop; EGL swap submission or minifb update; not physical scanout","gl_cleanup":"closed_on_owner_before_window"})
+        serde_json::json!({"backend":renderer_mode,"elapsed_seconds":viewer_start.elapsed().as_secs_f64(),"unique_frames":unique_frames,"decoded_during_loop":metrics.decoded.saturating_sub(initial_decoded),"upload_submission":update_cost.json(),"native":metrics.json(),"endpoint":"unique frames consumed by window loop; EGL swap submission or minifb update; not physical scanout","gl_cleanup":if renderer_mode=="software" {"not_applicable"}else{"closed_on_owner_before_window"}})
     );
     drop(metrics);
     drop(session);
