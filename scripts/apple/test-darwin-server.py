@@ -78,9 +78,9 @@ def run(output):
         def checked(command):
             return S.run(command, env=env, capture_output=True, text=True, check=True, timeout=15)
 
-        def server(name, grant):
+        def server(name, grant, backend='coregraphics'):
             command = ['darling', 'shell', '/Volumes/SystemRoot' + str(Path('target/x86_64-apple-darwin/release/foss-rdp-server').resolve()),
-                       '--host', '127.0.0.1', '--port', '0', '--capture-backend', 'coregraphics',
+                       '--host', '127.0.0.1', '--port', '0', '--capture-backend', backend,
                        '--no-input', '--no-audio', '--fps', '15']
             if grant:
                 command.append('--request-capture-permission')
@@ -134,7 +134,7 @@ def run(output):
             (config / 'xdg-desktop-portal-wlr/config').write_text('[screencast]\nchooser_type=none\nmax_fps=15\n')
             sway = Path(runtime) / 'sway.conf'
             sway.write_text('xwayland disable\noutput HEADLESS-1 mode 640x480\noutput * bg #222222 solid_color\n')
-            launch('pipewire', ['pipewire'])
+            pipewire = launch('pipewire', ['pipewire'])
             wait(lambda: Path(env['XDG_RUNTIME_DIR'], 'pipewire-0').exists(), 'PipeWire socket')
             launch('wireplumber', ['wireplumber'])
             launch('sway', ['sway', '-c', str(sway)])
@@ -208,9 +208,52 @@ def run(output):
             assert '4294967295' in error and 'unavailable' in error.lower(), error
             report['invalid_display'] = error
             wait(lambda: (output / 'server-capture-granted.log').read_text().count('stream worker released active_stream_workers=0') == 4, 'failed capture worker cleanup')
+            # Exercise the real packaged ScreenCaptureKit failure path. Its
+            # CGDisplayStream backend is disabled in this pinned compatibility
+            # runtime; do not count this as positive SCK execution qualification.
+            sck, sck_port = server('screenkit', True, 'screenkit')
+            session, _, error = connect(sck_port)
+            if session:
+                api.frdp_session_disconnect(session)
+                raise AssertionError('pinned disabled ScreenCaptureKit unexpectedly streamed')
+            assert 'screencapturekit' in error.lower(), error
+            report['screenkit_runtime_failure'] = error
+            stop(sck)
+
+            # Kill the genuine PipeWire source while an actual Darwin stream is
+            # live. This tests source loss, NOT Apple's permission-revocation UI.
+            session, _, error = connect(port)
+            assert session, error
+            try:
+                stop(pipewire)
+                lost = None
+                for _ in range(15):
+                    frame, error_ptr = C.POINTER(Frame)(), C.c_void_p()
+                    code = api.frdp_session_poll_frame(session, 1000, C.byref(frame), C.byref(error_ptr))
+                    try:
+                        if code not in (0, 1):
+                            lost = C.string_at(error_ptr).decode(errors='replace') if error_ptr.value else str(code)
+                            break
+                    finally:
+                        if frame:
+                            api.frdp_frame_free(frame)
+                        if error_ptr.value:
+                            api.frdp_string_free(error_ptr)
+                assert lost and any(word in lost.lower() for word in ('stream', 'display', 'capture')), lost
+                report['live_source_loss'] = lost
+            finally:
+                api.frdp_session_disconnect(session)
+            wait(lambda: (output / 'server-capture-granted.log').read_text().count('stream worker released active_stream_workers=0') == 5, 'source loss worker cleanup')
+            session, _, error = connect(port)
+            if session:
+                api.frdp_session_disconnect(session)
+                raise AssertionError('dead source replayed cached desktop pixels')
+            assert any(word in error.lower() for word in ('display', 'capture')), error
+            report['dead_source_reopen_rejected'] = error
+            wait(lambda: (output / 'server-capture-granted.log').read_text().count('stream worker released active_stream_workers=0') == 6, 'dead source startup cleanup')
             assert granted.poll() is None, 'server exited during repeated connections'
             report.update(passed=True, cycles=cycles, server_restart=False,
-                          host_real_snapshots=3, released_stream_workers=4)
+                          host_real_snapshots=3, released_stream_workers=6)
         finally:
             for child in reversed(children):
                 stop(child)

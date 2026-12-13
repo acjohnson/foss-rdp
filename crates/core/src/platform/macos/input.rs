@@ -352,10 +352,10 @@ impl InputInjector for NativeInput {
             )
             .is_err();
         }
+        permitted?;
         self.keys.clear();
         self.buttons.clear();
         self.modifiers = 0;
-        permitted?;
         if failed {
             Err(InputError::Failed(
                 "held-input release allocation failed".into(),
@@ -380,15 +380,60 @@ mod tests {
             assert_eq!(flags(mask), (mask as u64) << 17);
         }
     }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventGetIntegerValueField(event: *const c_void, field: u32) -> i64;
+        fn CGEventGetType(event: *const c_void) -> u32;
+        fn CGEventGetFlags(event: *const c_void) -> u64;
+    }
+    #[test]
+    fn native_event_fixtures_cover_key_releases_and_all_buttons_without_posting() {
+        // These are native event-object fixtures, NOT granted OS injection.
+        unsafe {
+            for key in (0xffbe..=0xffc9).chain(0xffb0..=0xffb9).chain([
+                0xff08, 0xff09, 0xff0d, 0xff1b, 0xffff, 0xff50, 0xff57, 0xff51, 0xff52, 0xff53,
+                0xff54, 0xff55, 0xff56, 0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe5, 0xffe9, 0xffea,
+                0xffeb, 0xffec, 0xffaa, 0xffab, 0xffad, 0xffae, 0xffaf, 0xff8d, 0xffbd,
+            ]) {
+                let code = macos_keys::special_key(key).unwrap();
+                for down in [true, false] {
+                    let event = CGEventCreateKeyboardEvent(std::ptr::null(), code, down);
+                    assert!(!event.is_null());
+                    assert_eq!(CGEventGetIntegerValueField(event, 9), code as i64);
+                    CGEventSetFlags(event, flags(15));
+                    assert_eq!(CGEventGetFlags(event), flags(15));
+                    CFRelease(event);
+                }
+            }
+            for button in 0..5 {
+                let kind = match button {
+                    0 => 2,
+                    1 => 4,
+                    _ => 26,
+                };
+                let event = CGEventCreateMouseEvent(
+                    std::ptr::null(),
+                    kind,
+                    Point { x: 50.0, y: 80.0 },
+                    button,
+                );
+                assert!(!event.is_null());
+                assert_eq!(CGEventGetType(event), kind);
+                assert_eq!(CGEventGetIntegerValueField(event, 3), button as i64);
+                CFRelease(event);
+            }
+        }
+        println!("CG_EVENT_OBJECT_FIXTURES_CHECKED_NO_POSTING");
+    }
     #[test]
     fn denied_accessibility_never_prompts() {
-        if std::env::var_os("FOSS_RDP_TEST_CAPTURE_DENIED").is_some()
-            && !unsafe { AXIsProcessTrusted() }
-        {
+        if std::env::var_os("FOSS_RDP_TEST_CAPTURE_DENIED").is_some() {
+            assert!(!unsafe { AXIsProcessTrusted() });
             assert!(matches!(
                 NativeInput::open(None),
                 Err(InputError::PermissionDenied(_))
             ));
+            println!("INPUT_NATIVE_DENIAL_CHECKED");
         }
     }
 }

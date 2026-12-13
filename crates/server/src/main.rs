@@ -990,6 +990,77 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    /// Production stream-loop contract control, not a live desktop fixture.
+    struct LifecycleCapture {
+        revoked: bool,
+        drops: Arc<AtomicUsize>,
+    }
+    impl Capture for LifecycleCapture {
+        fn backend_name(&self) -> &'static str {
+            "lifecycle-contract"
+        }
+        fn dimensions(&self) -> (u32, u32) {
+            (16, 16)
+        }
+        fn capture(
+            &mut self,
+        ) -> Result<foss_rdp_core::Frame, foss_rdp_core::capture::CaptureError> {
+            if self.revoked {
+                return Err(foss_rdp_core::capture::CaptureError::PermissionDenied(
+                    "contract revocation".into(),
+                ));
+            }
+            Ok(foss_rdp_core::Frame {
+                width: 32,
+                height: 16,
+                stride: 128,
+                data: vec![0; 32 * 16 * 4],
+                format: foss_rdp_core::capture::PixelFormat::Bgra8,
+                timestamp_us: 0,
+            })
+        }
+    }
+    impl Drop for LifecycleCapture {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    #[test]
+    fn geometry_and_permission_loss_cancel_input_and_drop_capture_even_offline() {
+        for revoked in [false, true] {
+            for offline in [false, true] {
+                let drops = Arc::new(AtomicUsize::new(0));
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let (tx, mut rx) = mpsc::channel(2);
+                let route = Arc::new(Mutex::new(if offline { None } else { Some(tx) }));
+                stream_loop(
+                    Box::new(LifecycleCapture {
+                        revoked,
+                        drops: drops.clone(),
+                    }),
+                    OpenH264Encoder::new(30, 1_000_000).unwrap(),
+                    30,
+                    Arc::new(AtomicBool::new(false)),
+                    cancelled.clone(),
+                    route,
+                    Arc::new(AtomicBool::new(false)),
+                );
+                assert!(cancelled.load(Ordering::Acquire));
+                assert_eq!(drops.load(Ordering::SeqCst), 1);
+                if !offline {
+                    let ServerMessage::Error { message } = rx.try_recv().unwrap() else {
+                        panic!("must not encode changed/unauthorized pixels");
+                    };
+                    assert!(message.contains(if revoked {
+                        "permission denied"
+                    } else {
+                        "geometry changed"
+                    }));
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn full_stream_queue_cancels_without_a_reader() {
         let (tx, _rx) = mpsc::channel(1);

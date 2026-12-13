@@ -44,6 +44,7 @@ pub(super) struct ScreenCapture {
     handle: Handle,
     display: u32,
     dimensions: (u32, u32),
+    geometry: [f64; 4],
     pending: Option<Frame>,
 }
 impl ScreenCapture {
@@ -53,6 +54,7 @@ impl ScreenCapture {
             handle: Handle::open(display, false)?,
             display,
             dimensions: (0, 0),
+            geometry: capture::display_state(display)?,
             pending: None,
         };
         let first = capture.capture()?;
@@ -71,7 +73,7 @@ impl Capture for ScreenCapture {
         capture::monitor(self.display)
     }
     fn capture(&mut self) -> Result<Frame, CaptureError> {
-        capture::permission()?;
+        capture::validate_display(self.display, self.geometry)?;
         if let Some(frame) = self.pending.take() {
             return Ok(frame);
         }
@@ -108,6 +110,7 @@ impl Capture for ScreenCapture {
         }
         let stride = width as usize * 4;
         let data = unsafe { std::slice::from_raw_parts(pixels.0, length) }.to_vec();
+        capture::validate_display(self.display, self.geometry)?;
         self.dimensions = (width, height);
         Ok(Frame {
             width,
@@ -155,6 +158,20 @@ impl SystemAudioCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unapproved_screenkit_and_audio_fail_before_native_startup() {
+        if std::env::var_os("FOSS_RDP_TEST_CAPTURE_DENIED").is_some() {
+            assert!(matches!(
+                ScreenCapture::open(0),
+                Err(CaptureError::PermissionDenied(_))
+            ));
+            assert!(matches!(
+                SystemAudioCapture::open(),
+                Err(CaptureError::PermissionDenied(_))
+            ));
+            println!("SCK_NATIVE_DENIAL_CHECKED");
+        }
+    }
     #[test]
     fn absent_runtime_does_not_become_a_fake_capture() {
         if unsafe { foss_sck_available(0) } == 0 {
