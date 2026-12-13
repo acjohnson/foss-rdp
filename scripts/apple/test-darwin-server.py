@@ -11,6 +11,8 @@ from pathlib import Path
 import queue
 import re
 import signal
+import socket as net
+import struct
 import subprocess as S
 import sys
 import tempfile
@@ -78,10 +80,12 @@ def run(output):
         def checked(command):
             return S.run(command, env=env, capture_output=True, text=True, check=True, timeout=15)
 
-        def server(name, grant, backend='coregraphics'):
+        def server(name, grant, backend='coregraphics', audio=False):
             command = ['darling', 'shell', '/Volumes/SystemRoot' + str(Path('target/x86_64-apple-darwin/release/foss-rdp-server').resolve()),
                        '--host', '127.0.0.1', '--port', '0', '--capture-backend', backend,
-                       '--no-input', '--no-audio', '--fps', '15']
+                       '--no-input', '--fps', '15']
+            if not audio:
+                command.append('--no-audio')
             if grant:
                 command.append('--request-capture-permission')
             log = (output / ('server-capture-' + name + '.log')).open('w')
@@ -219,6 +223,47 @@ def run(output):
             assert 'screencapturekit' in error.lower(), error
             report['screenkit_runtime_failure'] = error
             stop(sck)
+
+            # Actual native system-audio negotiation. No replacement audio
+            # source is installed: the pinned runtime's unsupported result is
+            # evidence of a backend gap, not a successful audio stream.
+            audio_server, audio_port = server('system-audio', True, audio=True)
+            with net.create_connection(('127.0.0.1', audio_port), timeout=20) as peer:
+                def send(message):
+                    data = json.dumps(message).encode()
+                    peer.sendall(struct.pack('!I', len(data)) + data)
+                def exact(length):
+                    chunks = bytearray()
+                    while len(chunks) < length:
+                        chunk = peer.recv(length - len(chunks))
+                        assert chunk, 'native audio control connection closed'
+                        chunks.extend(chunk)
+                    return bytes(chunks)
+                def receive():
+                    length, = struct.unpack('!I', exact(4))
+                    assert 0 < length <= 16 * 1024 * 1024
+                    return json.loads(exact(length))
+                send({'type': 'hello', 'version': 1, 'client_name': 'native-system-audio-boundary'})
+                hello = receive()
+                assert hello['type'] == 'hello', hello
+                advertised = hello.get('audio')
+                report['system_audio_runtime'] = {'advertised': advertised, 'positive_capture': False}
+                if advertised:
+                    send({'type': 'start_stream', 'display': 0})
+                    assert receive()['type'] == 'stream_started'
+                    send({'type': 'start_audio', 'format': advertised})
+                    for _ in range(100):
+                        message = receive()
+                        if message['type'] == 'video_frame':
+                            continue
+                        assert message['type'] == 'audio_error', message
+                        assert 'screencapturekit' in message['message'].lower(), message
+                        report['system_audio_runtime']['unsupported_error'] = message['message']
+                        break
+                    else:
+                        raise AssertionError('missing native audio result')
+                send({'type': 'bye'})
+            stop(audio_server)
 
             # Kill the genuine PipeWire source while an actual Darwin stream is
             # live. This tests source loss, NOT Apple's permission-revocation UI.

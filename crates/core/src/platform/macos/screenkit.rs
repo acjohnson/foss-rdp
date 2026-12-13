@@ -6,12 +6,18 @@ use std::{ffi::c_void, ptr::NonNull};
 extern "C" {
     fn foss_sck_available(audio: i32) -> i32;
     fn foss_sck_open(display: u32, audio: i32) -> *mut c_void;
+    fn foss_sck_clock_us() -> u64;
     fn foss_sck_video(
         handle: *mut c_void,
+        previous: u64,
+        force: i32,
+        timeout: u32,
         pixels: *mut *mut u8,
         width: *mut u32,
         height: *mut u32,
         length: *mut usize,
+        generation: *mut u64,
+        timestamp: *mut u64,
     ) -> i32;
     fn foss_sck_audio(handle: *mut c_void, packet: *mut u8) -> i32;
     fn foss_sck_free(pixels: *mut c_void);
@@ -46,46 +52,51 @@ pub(super) struct ScreenCapture {
     dimensions: (u32, u32),
     geometry: [f64; 4],
     pending: Option<Frame>,
+    generation: u64,
+    native_origin: u64,
+    rust_origin: u64,
 }
 impl ScreenCapture {
     pub(super) fn open(index: u32) -> Result<Self, CaptureError> {
         let display = capture::display_id(index)?;
+        let native_origin = unsafe { foss_sck_clock_us() };
+        let rust_origin = now_us();
         let mut capture = Self {
             handle: Handle::open(display, false)?,
             display,
             dimensions: (0, 0),
             geometry: capture::display_state(display)?,
             pending: None,
+            generation: 0,
+            native_origin,
+            rust_origin,
         };
         let first = capture.capture()?;
         capture.pending = Some(first);
         Ok(capture)
     }
 }
-impl Capture for ScreenCapture {
-    fn backend_name(&self) -> &'static str {
-        "screenkit"
-    }
-    fn dimensions(&self) -> (u32, u32) {
-        self.dimensions
-    }
-    fn wayland_monitor(&self) -> Option<WaylandMonitor> {
-        capture::monitor(self.display)
-    }
-    fn capture(&mut self) -> Result<Frame, CaptureError> {
+impl ScreenCapture {
+    fn read(&mut self, force: bool, timeout: u32) -> Result<Option<Frame>, CaptureError> {
         capture::validate_display(self.display, self.geometry)?;
         if let Some(frame) = self.pending.take() {
-            return Ok(frame);
+            return Ok(Some(frame));
         }
         let mut pixels = std::ptr::null_mut();
         let (mut width, mut height, mut length) = (0, 0, 0);
+        let (mut generation, mut timestamp) = (0, 0);
         let result = unsafe {
             foss_sck_video(
                 self.handle.0.as_ptr(),
+                self.generation,
+                i32::from(force),
+                timeout,
                 &mut pixels,
                 &mut width,
                 &mut height,
                 &mut length,
+                &mut generation,
+                &mut timestamp,
             )
         };
         struct Buffer(*mut u8);
@@ -99,6 +110,9 @@ impl Capture for ScreenCapture {
             }
         }
         let pixels = Buffer(pixels);
+        if result == 0 {
+            return Ok(None);
+        }
         let layout = crate::platform::macos_frame::packed_layout(width as usize, height as usize);
         if result != 1
             || pixels.0.is_null()
@@ -112,14 +126,36 @@ impl Capture for ScreenCapture {
         let data = unsafe { std::slice::from_raw_parts(pixels.0, length) }.to_vec();
         capture::validate_display(self.display, self.geometry)?;
         self.dimensions = (width, height);
-        Ok(Frame {
+        self.generation = generation;
+        Ok(Some(Frame {
             width,
             height,
             stride,
             data,
             format: PixelFormat::Bgra8,
-            timestamp_us: now_us(),
+            timestamp_us: self
+                .rust_origin
+                .saturating_add(timestamp.saturating_sub(self.native_origin)),
+        }))
+    }
+}
+impl Capture for ScreenCapture {
+    fn backend_name(&self) -> &'static str {
+        "screenkit"
+    }
+    fn dimensions(&self) -> (u32, u32) {
+        self.dimensions
+    }
+    fn wayland_monitor(&self) -> Option<WaylandMonitor> {
+        capture::monitor(self.display)
+    }
+    fn capture(&mut self) -> Result<Frame, CaptureError> {
+        self.read(true, 5000)?.ok_or_else(|| {
+            CaptureError::DisplayUnavailable("ScreenCaptureKit produced no initial frame".into())
         })
+    }
+    fn capture_if_changed(&mut self, force: bool) -> Result<Option<Frame>, CaptureError> {
+        self.read(force, 20)
     }
 }
 pub struct CapturedAudio {

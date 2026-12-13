@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 extern int foss_sck_pcm_to_s16le(const float *, const float *, size_t, int, uint8_t *, size_t);
 
@@ -54,7 +55,9 @@ extern int foss_sck_pcm_to_s16le(const float *, const float *, size_t, int, uint
 - (void)stopCaptureWithCompletionHandler:(void (^)(NSError *))handler;
 @end
 
+static atomic_int terminalTimeout;
 static void *framework;
+uint64_t foss_sck_clock_us(void) { return (uint64_t)([NSProcessInfo processInfo].systemUptime * 1000000.0); }
 static const CFStringRef *frameStatusKey;
 static BOOL loadFramework(void) {
     static dispatch_once_t once;
@@ -74,6 +77,8 @@ static BOOL loadFramework(void) {
 @property BOOL failed;
 @property BOOL closing;
 @property BOOL audioOnly;
+@property uint64_t generation;
+@property uint64_t activity;
 @end
 @implementation FOSSCapture
 - (instancetype)init {
@@ -100,7 +105,14 @@ static BOOL loadFramework(void) {
             if (!attachments || CFArrayGetCount(attachments) == 0) return;
             NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
             NSNumber *status = info[(__bridge NSString *)*frameStatusKey];
-            if (!status || status.integerValue != 0) return; /* complete frames only */
+            if (!status) return;
+            if (status.integerValue == 1) { /* idle: current pixels are unchanged */
+                [_condition lock]; _activity = foss_sck_clock_us(); [_condition signal]; [_condition unlock]; return;
+            }
+            if (status.integerValue == 2 || status.integerValue == 3 || status.integerValue == 5) {
+                [_condition lock]; _failed = YES; [_condition broadcast]; [_condition unlock]; return;
+            }
+            if (status.integerValue != 0) return; /* complete frames only */
             CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
             if (!image || CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_32BGRA) return;
             size_t w = CVPixelBufferGetWidth(image), h = CVPixelBufferGetHeight(image);
@@ -116,7 +128,7 @@ static BOOL loadFramework(void) {
             CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
             if (pixels) {
                 [_condition lock];
-                if (!_closing) { _video = pixels; _width = (uint32_t)w; _height = (uint32_t)h; [_condition signal]; }
+                if (!_closing) { _video = pixels; _width = (uint32_t)w; _height = (uint32_t)h; ++_generation; _activity = foss_sck_clock_us(); [_condition signal]; }
                 [_condition unlock];
             }
         } else if (type == 1 && _audioOnly) {
@@ -173,11 +185,11 @@ static void closeCapture(FOSSCapture *capture) {
         capture.stream = nil;
         dispatch_semaphore_signal(stopped);
     }];
-    dispatch_semaphore_wait(stopped, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    if (dispatch_semaphore_wait(stopped, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) atomic_store(&terminalTimeout, 1);
 }
 void *foss_sck_open(uint32_t displayID, int audio) {
     @autoreleasepool {
-        if (!loadFramework()) return NULL;
+        if (atomic_load(&terminalTimeout) || !loadFramework()) return NULL;
         if (audio && ![[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){13,0,0}]) return NULL;
         __block SCShareableContent *content = nil;
         dispatch_semaphore_t fetched = dispatch_semaphore_create(0);
@@ -185,7 +197,8 @@ void *foss_sck_open(uint32_t displayID, int audio) {
             if (!error) content = value;
             dispatch_semaphore_signal(fetched);
         }];
-        if (dispatch_semaphore_wait(fetched, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) || !content) return NULL;
+        if (dispatch_semaphore_wait(fetched, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) { atomic_store(&terminalTimeout, 1); return NULL; }
+        if (!content) return NULL;
         SCDisplay *display = nil;
         for (SCDisplay *candidate in content.displays) if (candidate.displayID == displayID) { display = candidate; break; }
         if (!display || display.width <= 0 || display.height <= 0 || display.width > 16384 || display.height > 16384) return NULL;
@@ -205,28 +218,39 @@ void *foss_sck_open(uint32_t displayID, int audio) {
         dispatch_semaphore_t started = dispatch_semaphore_create(0);
         __block BOOL success = NO;
         [capture.stream startCaptureWithCompletionHandler:^(NSError *failure) { success = !failure; dispatch_semaphore_signal(started); }];
-        if (dispatch_semaphore_wait(started, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) || !success) { closeCapture(capture); return NULL; }
+        if (dispatch_semaphore_wait(started, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) { atomic_store(&terminalTimeout, 1); closeCapture(capture); return NULL; }
+        if (!success) { closeCapture(capture); return NULL; }
         return (__bridge_retained void *)capture;
     }
 }
-int foss_sck_video(void *handle, uint8_t **pixels, uint32_t *width, uint32_t *height, size_t *length) {
+int foss_sck_video(void *handle, uint64_t previous, int force, uint32_t timeout,
+                   uint8_t **pixels, uint32_t *width, uint32_t *height, size_t *length,
+                   uint64_t *generation, uint64_t *timestamp) {
     @autoreleasepool {
         FOSSCapture *capture = (__bridge FOSSCapture *)handle;
         [capture.condition lock];
-        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
-        while (!capture.video && !capture.failed && !capture.closing)
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:(double)MIN(timeout, 5000u) / 1000.0];
+        while (!capture.failed && !capture.closing &&
+               (!capture.video || (!force && capture.generation == previous)))
             if (![capture.condition waitUntilDate:deadline]) break;
-        int result = -1;
-        if (!capture.failed && !capture.closing && capture.video) {
+        int result = capture.failed || capture.closing ? -1 : 0;
+        uint64_t now = foss_sck_clock_us();
+        if (!result && capture.activity && now - capture.activity > 5000000) result = -1;
+        if (!result && capture.video && (force || capture.generation != previous)) {
             *length = capture.video.length;
             *pixels = malloc(*length);
-            if (*pixels) { memcpy(*pixels, capture.video.bytes, *length); *width = capture.width; *height = capture.height; result = 1; }
-            capture.video = nil;
+            if (*pixels) {
+                memcpy(*pixels, capture.video.bytes, *length);
+                *width = capture.width; *height = capture.height;
+                *generation = capture.generation; *timestamp = capture.activity;
+                result = 1;
+            } else result = -1;
         }
         [capture.condition unlock];
         return result;
     }
 }
+
 int foss_sck_audio(void *handle, uint8_t *packet) {
     @autoreleasepool {
         FOSSCapture *capture = (__bridge FOSSCapture *)handle;
@@ -248,6 +272,6 @@ void foss_sck_close(void *handle) {
 
 int foss_sck_available(int audio) {
     @autoreleasepool {
-        return loadFramework() && (!audio || [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){13,0,0}]);
+        return !atomic_load(&terminalTimeout) && loadFramework() && (!audio || [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){13,0,0}]);
     }
 }
