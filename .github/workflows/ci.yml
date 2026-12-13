@@ -273,6 +273,10 @@ jobs:
         working-directory: flutter
         run: flutter create --platforms=android .
 
+      # Cache Gradle dependency artifacts/wrapper using the action's managed
+      # cleanup (not whole ~/.gradle, daemon state or local credentials).
+      - uses: gradle/actions/setup-gradle@v4
+
       - name: Apply android application icons
         run: python3 scripts/apply-app-icons.py android
 
@@ -298,16 +302,27 @@ jobs:
             exit "$code"
           fi
 
-      - name: Build APK
+      - name: Build APK (bounded Maven rate-limit recovery)
         working-directory: flutter
         shell: bash
+        timeout-minutes: 12
         run: |
           code=0
-          flutter build apk --release 2>&1 | tee /tmp/android-apk.log || code=$?
+          python3 ../scripts/build-android-apk.py --log-dir /tmp/android-apk-logs || code=$?
           if [ "$code" -ne 0 ]; then
-            ../scripts/ci-failure-tail.sh /tmp/android-apk.log
+            for log in /tmp/android-apk-logs/apk-attempt-*.log; do
+              ../scripts/ci-failure-tail.sh "$log"
+            done
             exit "$code"
           fi
+
+      - name: Upload Android build diagnostics (not release assets)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-diagnostics
+          path: /tmp/android-apk-logs/
+          if-no-files-found: warn
 
       - name: Package APK
         run: cp flutter/build/app/outputs/flutter-apk/app-release.apk foss-rdp-flutter-android.apk
