@@ -77,7 +77,7 @@ jobs:
           from pathlib import Path
           for path in Path('keyboard-results').glob('*/results.json'):
               report = json.loads(path.read_text())
-              summary = {'source': report['source'], 'passed': len(report['passed']), 'failures': report['failures']}
+              summary = {'source': report['source'], 'renderer': report.get('renderer', 'software'), 'passed': len(report['passed']), 'failures': report['failures']}
               level = 'error' if summary['failures'] else 'notice'
               print(f'::{level}::Keyboard matrix ' + json.dumps(summary)[:5500])
           PYREPORT

@@ -144,3 +144,31 @@ CPU interval. The production software renderer remains unchanged, including
 its RGBA-to-minifb conversion. No default is switched and no gain is assumed.
 Server capture/conversion/encoding optimization remains a separate next step;
 this PR does not claim to remove its measured 8.33ms-budget bottleneck.
+
+### First accepted interactive evidence
+
+At e7651dc, CI **49127544546** and Forky **49127544565** passed. Sequential
+120-target sessions on software Mesa produced:
+
+| Backend | Unique window-consumed frames/s | Viewer CPU cores | Server CPU cores |
+| --- | ---: | ---: | ---: |
+| Existing software | 76.14 | 0.410 | 0.995 |
+| RGBA + EGL | 73.73 | 0.747 | 0.995 |
+| YUV + shader EGL | 71.64 | 1.124 | 0.991 |
+
+Both GL modes rendered all asymmetric markers in the correct orientation,
+passed live surface resize, restart and retained-input resumption, and exited
+cleanly with renderer destruction before the window. Both passed **119**
+deterministic native-keyboard cases through the Wayland server; original
+software X11 and Wayland input each retained their 119-case pass.
+
+These observations **do not show a GL throughput/CPU improvement**. They are
+sequential animated windows, not identical frames or physical scanout. In this
+configuration the existing Rust software path already consumes substantially
+more frames than the earlier Flutter texture client-stage endpoint, but those
+are different runs/endpoints and not a controlled Rust-vs-Flutter benchmark.
+The server used roughly one CPU core across all three windows; its software
+capture/encode pipeline remains the next independent profiling target. Do not
+switch defaults or resume Flutter GL integration on a claimed performance win.
+The tested EGL ownership and interactive integration are retained as opt-in
+infrastructure, unlike the rejected leaking Flutter implementation.
