@@ -45,7 +45,9 @@ def run(h):
     def log(name):
         return (out / (name + '.log')).read_text(errors='replace')
     def control(action, app):
-        h.checked(['wlrctl', 'toplevel', action, 'app_id:' + app], env=env)
+        command = (['/opt/keyboard/toplevel', action, app] if action in ('fullscreen', 'unfullscreen') else ['wlrctl', 'toplevel', action, 'app_id:' + app])
+        result=S.run(command,env=env,capture_output=True,text=True,timeout=5)
+        assert result.returncode==0, (command,result.stdout,result.stderr)
     def screenshot(name, center):
         raw = S.run(['grim', '-t', 'ppm', '-'], env=env, check=True, capture_output=True, timeout=5).stdout
         magic, geometry, maximum, pixels = raw.split(b'\n', 3)
@@ -92,11 +94,8 @@ def run(h):
             first=h.wait(lambda:screenshot(prefix+'-initial',[34,102,170]),'Budgie native EGL composition')
             # Unfullscreen/fullscreen delivers actual xdg-shell configure sizes.
             before_resize=len(re.findall(r'RUST_SURFACE_SIZE (\d+ \d+)',log(prefix+'-viewer')))
-            control('focus',app)
-            # wlrctl has set-fullscreen but no unset-fullscreen action. A
-            # fixture-only labwc W-F11 binding requests the real configure.
-            edge(133,1); edge(95,1); edge(95,0); edge(133,0)
-            time.sleep(.5)
+            control('unfullscreen',app)
+            h.wait(lambda:len(re.findall(r'RUST_SURFACE_SIZE (\d+ \d+)',log(prefix+'-viewer')))>before_resize,'unfullscreen configure consumed')
             control('fullscreen',app)
             h.wait(lambda:len(re.findall(r'RUST_SURFACE_SIZE (\d+ \d+)',log(prefix+'-viewer')))>=before_resize+2,'Wayland configure resize transitions')
             h.wait(lambda:screenshot(prefix+'-resized',[34,102,170]),'post-configure composition')
