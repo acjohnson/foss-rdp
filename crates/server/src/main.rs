@@ -649,7 +649,7 @@ async fn start_stream(
             };
             enqueue_stream(&tx, stream_info.clone(), &stop_task)
                 .map_err(|_| "connection closed".to_string())?;
-            info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={} slices={}",encoder_tuning.usage.name(),encoder_tuning.threads.name(),encoder_tuning.slices.name());
+            info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={} slices={} frame_skip={}",encoder_tuning.usage.name(),encoder_tuning.threads.name(),encoder_tuning.slices.name(),encoder_tuning.frame_skip.name());
             Ok((capture, encoder, stream_info))
         };
         match setup() {
@@ -949,6 +949,7 @@ fn stream_loop(
             let pts_us = frame.timestamp_us;
             policy.encoded(frame, now, encoded.key_frame);
             metrics.encoded += 1;
+            metrics.encoded_bytes += encoded.data.len() as u64;
             metrics.keyframes += u64::from(encoded.key_frame);
             Ok(Some((pts_us, encoded)))
         })(

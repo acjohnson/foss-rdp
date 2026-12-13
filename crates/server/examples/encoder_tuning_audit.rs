@@ -2,7 +2,10 @@
 use foss_rdp_core::{
     capture::{Frame, PixelFormat},
     codec::{
-        openh264::{EncoderPreset, EncoderSlices, EncoderThreads, EncoderTuning, EncoderUsage},
+        openh264::{
+            EncoderFrameSkip, EncoderPreset, EncoderSlices, EncoderThreads, EncoderTuning,
+            EncoderUsage,
+        },
         OpenH264Decoder, OpenH264Encoder, VideoDecoder, VideoEncoder,
     },
 };
@@ -106,7 +109,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "encoder-tuning-matrix.json".into());
-    let parallelism = std::env::args().nth(2).as_deref() == Some("--parallelism");
+    let mode = std::env::args().nth(2);
+    let skip_audit = mode.as_deref() == Some("--frame-skip");
+    let parallelism = skip_audit || mode.as_deref() == Some("--parallelism");
     let configs: Vec<_> = [EncoderUsage::Camera, EncoderUsage::Screen]
         .into_iter()
         .flat_map(|usage| {
@@ -123,7 +128,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
         })
         .collect();
-    let configs = if parallelism {
+    let configs = if skip_audit {
+        [EncoderFrameSkip::Enabled, EncoderFrameSkip::Disabled]
+            .into_iter()
+            .flat_map(|frame_skip| {
+                [
+                    (EncoderThreads::Auto, EncoderSlices::Single),
+                    (EncoderThreads::Two, EncoderSlices::Two),
+                ]
+                .into_iter()
+                .map(move |(threads, slices)| EncoderTuning {
+                    frame_skip,
+                    threads,
+                    slices,
+                    ..EncoderTuning::default()
+                })
+            })
+            .collect()
+    } else if parallelism {
         [
             (EncoderThreads::Auto, EncoderSlices::Single),
             (EncoderThreads::One, EncoderSlices::Single),
@@ -136,6 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             usage: EncoderUsage::Camera,
             threads,
             slices,
+            ..EncoderTuning::default()
         })
         .collect()
     } else {
@@ -234,7 +257,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     emitted >= 6 && keyframes >= 2 && !refresh_pending,
                     "emitted={emitted} keyframes={keyframes} refresh_pending={refresh_pending}"
                 );
-                let report = json!({"fixture":if text {"text"}else{"tiles"},"round":round,"usage":tuning.usage.name(),"threads":tuning.threads.name(),"slices":tuning.slices.name(),"vcl_counts":vcl_counts,"encode_process_cpu_seconds":encode_cpu_ticks as f64/ticks_per_second,"width":W,"height":H,"inputs":INPUTS,"emitted":emitted,"decoded":emitted,"skipped":INPUTS-emitted,"bytes":bytes,"keyframes":keyframes,"encode_seconds":encode.as_secs_f64(),"decode_seconds":decode.as_secs_f64(),"decoded_outputs_per_encode_second":emitted as f64/encode.as_secs_f64(),"samples":samples,"endpoint":"validated outputs per encode time; excludes capture/network/quality evaluation; not live fps"});
+                if tuning.frame_skip == EncoderFrameSkip::Disabled {
+                    assert_eq!(
+                        emitted, INPUTS,
+                        "disabled codec skipping must deliver every audit input"
+                    );
+                }
+                let report = json!({"fixture":if text {"text"}else{"tiles"},"round":round,"usage":tuning.usage.name(),"threads":tuning.threads.name(),"slices":tuning.slices.name(),"frame_skip":tuning.frame_skip.name(),"vcl_counts":vcl_counts,"encode_process_cpu_seconds":encode_cpu_ticks as f64/ticks_per_second,"width":W,"height":H,"inputs":INPUTS,"emitted":emitted,"decoded":emitted,"skipped":INPUTS-emitted,"bytes":bytes,"keyframes":keyframes,"encode_seconds":encode.as_secs_f64(),"decode_seconds":decode.as_secs_f64(),"decoded_outputs_per_encode_second":emitted as f64/encode.as_secs_f64(),"samples":samples,"endpoint":"validated outputs per encode time; excludes capture/network/quality evaluation; not live fps"});
                 println!("ENCODER_TUNING_ROW fixture={} round={} usage={} threads={} emitted={} skipped={} encode_us_per_input={:.1} bytes={}",if text {"text"}else{"tiles"},round,tuning.usage.name(),tuning.threads.name(),emitted,INPUTS-emitted,encode.as_secs_f64()*1e6/INPUTS as f64,bytes);
                 results.push(report);
             }

@@ -604,6 +604,29 @@ jobs:
           path: encoder-parallelism-results/
           if-no-files-found: warn
 
+      - name: Controlled codec frame-skip isolation with serial and parallel controls
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          set -o pipefail
+          mkdir -p encoder-frame-skip-results
+          cargo run --release -p foss-rdp-server --example encoder_tuning_audit -- encoder-frame-skip-results/matrix.json --frame-skip 2>&1 | tee encoder-frame-skip-results/audit.log || {
+            scripts/ci-failure-tail.sh encoder-frame-skip-results/audit.log
+            exit 1
+          }
+          python3 scripts/encoder-frame-skip-report.py encoder-frame-skip-results
+      - name: Live frame-skip serial and parallel controls at 60/90/120
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: python3 scripts/test-encoder-frame-skip-live.py
+      - name: Upload encoder frame-skip evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: encoder-frame-skip-evidence
+          path: encoder-frame-skip-results/
+          if-no-files-found: warn
+
       - name: Validate actual Flutter viewer stage timings (synthetic source)
         if: runner.os == 'Linux'
         timeout-minutes: 7
