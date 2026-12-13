@@ -78,6 +78,7 @@ extern "C" {
         ...
     ) -> *mut c_void;
     fn CGEventSetFlags(event: *mut c_void, flags: u64);
+    fn CGEventGetFlags(event: *const c_void) -> u64;
     fn CGEventPost(tap: u32, event: *const c_void);
 }
 fn denied() -> InputError {
@@ -152,12 +153,17 @@ fn flags(modifiers: u8) -> u64 {
         | ((modifiers & 8 != 0) as u64) << 20
         | ((modifiers & 16 != 0) as u64) << 16
 }
+fn event_flags(original: u64, modifiers: u8) -> u64 {
+    // Preserve key-class metadata (numeric keypad/function) and mouse flags;
+    // replace only CapsLock/Shift/Control/Option/Command with our tracked state.
+    (original & !(0x1f << 16)) | flags(modifiers)
+}
 fn post(event: *mut c_void, modifiers: u8) -> Result<(), InputError> {
     if event.is_null() {
         return Err(InputError::Failed("CGEvent allocation failed".into()));
     }
     unsafe {
-        CGEventSetFlags(event, flags(modifiers));
+        CGEventSetFlags(event, event_flags(CGEventGetFlags(event), modifiers));
         CGEventPost(0, event);
         CFRelease(event);
     }
@@ -441,6 +447,11 @@ mod tests {
     fn event_flags_match_protocol_modifiers() {
         for mask in 0..16 {
             assert_eq!(flags(mask), (mask as u64) << 17);
+            let class_flags = (1 << 21) | (1 << 23) | (1 << 8);
+            assert_eq!(
+                event_flags(class_flags | (0x1f << 16), mask),
+                class_flags | flags(mask)
+            );
             assert_eq!(flags(mask | 16), ((mask as u64) << 17) | (1 << 16));
         }
     }
