@@ -29,6 +29,8 @@ extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayBounds(display: u32) -> Rect;
+    fn CGDisplayIsActive(display: u32) -> bool;
     fn CGDisplayCreateImage(display: u32) -> *mut c_void;
     fn CGImageGetWidth(image: *mut c_void) -> usize;
     fn CGImageGetHeight(image: *mut c_void) -> usize;
@@ -127,8 +129,21 @@ impl Capture for DisplayCapture {
     fn dimensions(&self) -> (u32, u32) {
         self.dimensions
     }
+    fn wayland_monitor(&self) -> Option<crate::capture::WaylandMonitor> {
+        let bounds = unsafe { CGDisplayBounds(self.display) };
+        Some(crate::capture::WaylandMonitor {
+            position: Some((bounds.origin.x as i32, bounds.origin.y as i32)),
+            size: Some((bounds.size.width as i32, bounds.size.height as i32)),
+            mapping_id: Some(format!("coregraphics:{}", self.display)),
+        })
+    }
     fn capture(&mut self) -> Result<Frame, CaptureError> {
         permission()?;
+        if !unsafe { CGDisplayIsActive(self.display) } {
+            return Err(CaptureError::DisplayUnavailable(
+                "captured display disconnected".into(),
+            ));
+        }
         let raw = unsafe { CGDisplayCreateImage(self.display) };
         if raw.is_null() {
             return Err(CaptureError::DisplayUnavailable(

@@ -1,0 +1,394 @@
+//! Accessibility-gated CGEvent injection. Never requests trust remotely.
+use crate::{
+    input::{InputConnection, InputError, InputInjector},
+    platform::macos_keys,
+};
+use foss_rdp_protocol::InputEvent;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::c_void,
+    sync::atomic::Ordering,
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Size {
+    width: f64,
+    height: f64,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Rect {
+    origin: Point,
+    size: Size,
+}
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(value: *const c_void);
+    fn CFDataGetBytePtr(value: *const c_void) -> *const u8;
+}
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn TISCopyCurrentKeyboardLayoutInputSource() -> *const c_void;
+    fn TISGetInputSourceProperty(source: *const c_void, property: *const c_void) -> *const c_void;
+    static kTISPropertyUnicodeKeyLayoutData: *const c_void;
+    fn LMGetKbdType() -> u8;
+    fn UCKeyTranslate(
+        layout: *const c_void,
+        key: u16,
+        action: u16,
+        modifiers: u32,
+        keyboard: u32,
+        options: u32,
+        dead: *mut u32,
+        max: usize,
+        actual: *mut usize,
+        chars: *mut u16,
+    ) -> i32;
+}
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayBounds(display: u32) -> Rect;
+    fn CGDisplayIsActive(display: u32) -> bool;
+    fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut c_void;
+    fn CGEventCreateMouseEvent(
+        source: *const c_void,
+        kind: u32,
+        point: Point,
+        button: u32,
+    ) -> *mut c_void;
+    fn CGEventCreateScrollWheelEvent(
+        source: *const c_void,
+        units: u32,
+        wheels: u32,
+        ...
+    ) -> *mut c_void;
+    fn CGEventSetFlags(event: *mut c_void, flags: u64);
+    fn CGEventPost(tap: u32, event: *const c_void);
+}
+fn denied() -> InputError {
+    InputError::PermissionDenied(
+        "Enable Accessibility for the server/terminal locally in System Settings".into(),
+    )
+}
+fn trusted() -> Result<(), InputError> {
+    if unsafe { AXIsProcessTrusted() } {
+        Ok(())
+    } else {
+        Err(denied())
+    }
+}
+fn keycode(symbol: u32) -> Result<u16, InputError> {
+    if let Some(code) = macos_keys::special_key(symbol) {
+        return Ok(code);
+    }
+    let wanted = macos_keys::unicode(symbol)
+        .ok_or_else(|| InputError::Failed(format!("unsupported keysym {symbol:#x}")))?;
+    unsafe {
+        let source = TISCopyCurrentKeyboardLayoutInputSource();
+        if source.is_null() {
+            return Err(InputError::Failed("no current keyboard layout".into()));
+        }
+        let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+        let mut found = None;
+        if !data.is_null() {
+            let layout = CFDataGetBytePtr(data);
+            if !layout.is_null() {
+                'keys: for modifier in [0, 2, 8, 10] {
+                    for key in 0..128 {
+                        let mut dead = 0;
+                        let mut count = 0;
+                        let mut chars = [0u16; 4];
+                        if UCKeyTranslate(
+                            layout.cast(),
+                            key,
+                            3,
+                            modifier,
+                            LMGetKbdType() as u32,
+                            1,
+                            &mut dead,
+                            chars.len(),
+                            &mut count,
+                            chars.as_mut_ptr(),
+                        ) == 0
+                            && count <= chars.len()
+                        {
+                            let text = String::from_utf16_lossy(&chars[..count]);
+                            if text == wanted.to_string() {
+                                found = Some(key);
+                                break 'keys;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        CFRelease(source);
+        found.ok_or_else(|| {
+            InputError::Failed(format!(
+                "keysym {symbol:#x} absent from current keyboard layout"
+            ))
+        })
+    }
+}
+fn flags(modifiers: u8) -> u64 {
+    ((modifiers & 1 != 0) as u64) << 17
+        | ((modifiers & 2 != 0) as u64) << 18
+        | ((modifiers & 4 != 0) as u64) << 19
+        | ((modifiers & 8 != 0) as u64) << 20
+}
+fn post(event: *mut c_void, modifiers: u8) -> Result<(), InputError> {
+    if event.is_null() {
+        return Err(InputError::Failed("CGEvent allocation failed".into()));
+    }
+    unsafe {
+        CGEventSetFlags(event, flags(modifiers));
+        CGEventPost(0, event);
+        CFRelease(event);
+    }
+    Ok(())
+}
+pub(super) struct NativeInput {
+    display: u32,
+    bounds: Rect,
+    pointer: Point,
+    keys: BTreeMap<u32, u16>,
+    buttons: BTreeSet<u32>,
+    modifiers: u8,
+    connection: Option<InputConnection>,
+}
+impl NativeInput {
+    pub(super) fn open(connection: Option<InputConnection>) -> Result<Self, InputError> {
+        trusted()?;
+        let display = match &connection {
+            Some(connection) => connection
+                .monitor
+                .as_ref()
+                .and_then(|m| m.mapping_id.as_ref())
+                .and_then(|id| id.strip_prefix("coregraphics:"))
+                .and_then(|id| id.parse().ok())
+                .ok_or_else(|| {
+                    InputError::Failed("capture did not identify its macOS display".into())
+                })?,
+            None => unsafe { CGMainDisplayID() },
+        };
+        let bounds = unsafe { CGDisplayBounds(display) };
+        if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+            return Err(InputError::Failed(
+                "captured display has empty bounds".into(),
+            ));
+        }
+        Ok(Self {
+            display,
+            bounds,
+            pointer: bounds.origin,
+            keys: BTreeMap::new(),
+            buttons: BTreeSet::new(),
+            modifiers: 0,
+            connection,
+        })
+    }
+    fn check(&self) -> Result<(), InputError> {
+        trusted()?;
+        if self
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.cancelled.load(Ordering::Acquire))
+        {
+            return Err(InputError::Failed("input connection cancelled".into()));
+        }
+        let bounds = unsafe { CGDisplayBounds(self.display) };
+        if !unsafe { CGDisplayIsActive(self.display) }
+            || bounds.origin.x != self.bounds.origin.x
+            || bounds.origin.y != self.bounds.origin.y
+            || bounds.size.width != self.bounds.size.width
+            || bounds.size.height != self.bounds.size.height
+        {
+            return Err(InputError::Failed(
+                "capture display geometry changed; reauthorize input".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+impl InputInjector for NativeInput {
+    fn backend_name(&self) -> &'static str {
+        "cgevent"
+    }
+    fn inject(&mut self, event: &InputEvent) -> Result<(), InputError> {
+        self.check()?;
+        match *event {
+            InputEvent::Key {
+                keysym,
+                pressed,
+                modifiers,
+            } => {
+                let code = match self.keys.get(&keysym) {
+                    Some(code) => *code,
+                    None => keycode(keysym)?,
+                };
+                post(
+                    unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), code, pressed) },
+                    modifiers,
+                )?;
+                self.modifiers = modifiers;
+                if pressed {
+                    self.keys.insert(keysym, code);
+                } else {
+                    self.keys.remove(&keysym);
+                }
+            }
+            InputEvent::PointerMove { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(InputError::Failed("nonfinite pointer".into()));
+                }
+                self.pointer = Point {
+                    x: self.bounds.origin.x
+                        + x.clamp(0.0, 1.0) as f64 * (self.bounds.size.width - 1.0),
+                    y: self.bounds.origin.y
+                        + y.clamp(0.0, 1.0) as f64 * (self.bounds.size.height - 1.0),
+                };
+                let button = self.buttons.iter().next().copied().unwrap_or(0);
+                let kind = if self.buttons.is_empty() {
+                    5
+                } else {
+                    match button {
+                        0 => 6,
+                        1 => 7,
+                        _ => 27,
+                    }
+                };
+                post(
+                    unsafe {
+                        CGEventCreateMouseEvent(std::ptr::null(), kind, self.pointer, button)
+                    },
+                    self.modifiers,
+                )?;
+            }
+            InputEvent::PointerButton { button, pressed } => {
+                let button = match button {
+                    1 => 0,
+                    2 => 2,
+                    3 => 1,
+                    4 => 3,
+                    5 => 4,
+                    _ => return Err(InputError::Failed("unsupported mouse button".into())),
+                };
+                let kind = match (button, pressed) {
+                    (0, true) => 1,
+                    (0, false) => 2,
+                    (1, true) => 3,
+                    (1, false) => 4,
+                    (_, true) => 25,
+                    (_, false) => 26,
+                };
+                post(
+                    unsafe {
+                        CGEventCreateMouseEvent(std::ptr::null(), kind, self.pointer, button)
+                    },
+                    self.modifiers,
+                )?;
+                if pressed {
+                    self.buttons.insert(button);
+                } else {
+                    self.buttons.remove(&button);
+                }
+            }
+            InputEvent::Wheel { dx, dy } => {
+                if !dx.is_finite() || !dy.is_finite() {
+                    return Err(InputError::Failed("nonfinite scroll".into()));
+                }
+                post(
+                    unsafe {
+                        CGEventCreateScrollWheelEvent(
+                            std::ptr::null(),
+                            0,
+                            2,
+                            (-dy).clamp(-10000.0, 10000.0).round() as i32,
+                            (-dx).clamp(-10000.0, 10000.0).round() as i32,
+                        )
+                    },
+                    self.modifiers,
+                )?;
+            }
+        }
+        Ok(())
+    }
+    fn poll(&mut self) -> Result<(), InputError> {
+        self.check()
+    }
+    fn release_all(&mut self) -> Result<(), InputError> {
+        // Try releases even after cancellation/revocation; the OS may reject
+        // them, but we must never silently claim a retained session is safe.
+        let permitted = trusted();
+        let mut failed = false;
+        for code in self.keys.values() {
+            failed |= post(
+                unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), *code, false) },
+                0,
+            )
+            .is_err();
+        }
+        for button in &self.buttons {
+            let kind = match button {
+                0 => 2,
+                1 => 4,
+                _ => 26,
+            };
+            failed |= post(
+                unsafe { CGEventCreateMouseEvent(std::ptr::null(), kind, self.pointer, *button) },
+                0,
+            )
+            .is_err();
+        }
+        self.keys.clear();
+        self.buttons.clear();
+        self.modifiers = 0;
+        permitted?;
+        if failed {
+            Err(InputError::Failed(
+                "held-input release allocation failed".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+impl Drop for NativeInput {
+    fn drop(&mut self) {
+        let _ = self.release_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn event_flags_match_protocol_modifiers() {
+        for mask in 0..16 {
+            assert_eq!(flags(mask), (mask as u64) << 17);
+        }
+    }
+    #[test]
+    fn denied_accessibility_never_prompts() {
+        if std::env::var_os("FOSS_RDP_TEST_CAPTURE_DENIED").is_some()
+            && !unsafe { AXIsProcessTrusted() }
+        {
+            assert!(matches!(
+                NativeInput::open(None),
+                Err(InputError::PermissionDenied(_))
+            ));
+        }
+    }
+}
