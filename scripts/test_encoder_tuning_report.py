@@ -51,7 +51,7 @@ class TuningReportTests(unittest.TestCase):
             result=report.compare(rows)
             candidate=next(r for r in result['configurations'] if (r['usage'],r['threads'])==('screen','1'))
             self.assertFalse(candidate['quality_coverage_bytes_pass'])
-            self.assertNotEqual(result['selection']['threads'],'1')
+            self.assertNotEqual((result['selection']['usage'],result['selection']['threads']),('screen','1'))
 
     def test_faster_calls_with_fewer_outputs_are_rejected(self):
         rows=fixture()
