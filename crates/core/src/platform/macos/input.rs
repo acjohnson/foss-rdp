@@ -62,6 +62,8 @@ extern "C" {
     fn CGEventSourceFlagsState(source: i32) -> u64;
     fn CGDisplayBounds(display: u32) -> Rect;
     fn CGDisplayIsActive(display: u32) -> bool;
+    fn CGEventCreate(source: *const c_void) -> *mut c_void;
+    fn CGEventGetLocation(event: *const c_void) -> Point;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut c_void;
     fn CGEventCreateMouseEvent(
         source: *const c_void,
@@ -222,11 +224,41 @@ impl NativeInput {
             None => unsafe { CGMainDisplayID() },
         };
         let bounds = unsafe { CGDisplayBounds(display) };
-        if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+        if [
+            bounds.origin.x,
+            bounds.origin.y,
+            bounds.size.width,
+            bounds.size.height,
+        ]
+        .iter()
+        .any(|value| !value.is_finite())
+            || bounds.size.width < 1.0
+            || bounds.size.height < 1.0
+        {
             return Err(InputError::Failed(
                 "captured display has empty bounds".into(),
             ));
         }
+        // A button without a preceding remote move must use the current cursor,
+        // not click the display's top-left corner. Keep subsequent remote moves
+        // ordered locally instead of racing asynchronous CGEventPost queries.
+        let event = unsafe { CGEventCreate(std::ptr::null()) };
+        if event.is_null() {
+            return Err(InputError::Failed("cannot read current pointer".into()));
+        }
+        let mut pointer = unsafe { CGEventGetLocation(event) };
+        unsafe {
+            CFRelease(event);
+        }
+        if !pointer.x.is_finite() || !pointer.y.is_finite() {
+            return Err(InputError::Failed("invalid current pointer".into()));
+        }
+        pointer.x = pointer
+            .x
+            .clamp(bounds.origin.x, bounds.origin.x + bounds.size.width - 1.0);
+        pointer.y = pointer
+            .y
+            .clamp(bounds.origin.y, bounds.origin.y + bounds.size.height - 1.0);
         let caps = if unsafe { CGEventSourceFlagsState(0) } & (1 << 16) != 0 {
             16
         } else {
@@ -235,7 +267,7 @@ impl NativeInput {
         Ok(Self {
             display,
             bounds,
-            pointer: bounds.origin,
+            pointer,
             keys: BTreeMap::new(),
             buttons: BTreeSet::new(),
             modifiers: caps,
