@@ -67,4 +67,57 @@ void main() {
       expect(metrics.flutterBuild.snapshot()['samples'], 1);
     },
   );
+  test('image submission is latest-wins with one bounded callback', () {
+    final metrics = ClientTimings();
+    var now = 100;
+    final callbacks = <void Function()>[];
+    final tracker = ImageFrameSubmission(metrics,
+      nowMicroseconds: () => now, schedule: callbacks.add);
+    tracker.imageReady();
+    now = 150;
+    tracker.imageReady();
+    expect(callbacks.length, 1);
+    now = 200;
+    callbacks.removeAt(0)();
+    expect(metrics.imagesSupersededBeforeFrameEnd, 1);
+    expect(metrics.imagesSubmittedToFramework, 1);
+    expect(metrics.imageReadyToFrameEnd.snapshot()['max_us'], 50);
+    tracker.imageReady();
+    expect(callbacks.length, 1);
+    now = 300;
+    callbacks.removeAt(0)();
+    expect(metrics.imagesSubmittedToFramework, 2);
+  });
+
+  test('late image submission callback after disposal is ignored', () {
+    final metrics = ClientTimings();
+    final callbacks = <void Function()>[];
+    final tracker = ImageFrameSubmission(metrics,
+      nowMicroseconds: () => 10, schedule: callbacks.add);
+    tracker.imageReady();
+    tracker.dispose();
+    tracker.dispose();
+    callbacks.single();
+    tracker.imageReady();
+    expect(callbacks.length, 1);
+    expect(metrics.imagesSubmittedToFramework, 0);
+    expect(metrics.imageReadyToFrameEnd.snapshot()['samples'], 0);
+  });
+
+  test('submission rejects backward test clock and permits zero duration', () {
+    final metrics = ClientTimings();
+    var now = 10;
+    late void Function() callback;
+    final tracker = ImageFrameSubmission(metrics,
+      nowMicroseconds: () => now, schedule: (value) => callback = value);
+    tracker.imageReady();
+    now = 0;
+    callback();
+    expect(metrics.imagesSubmittedToFramework, 0);
+    tracker.imageReady();
+    callback();
+    expect(metrics.imagesSubmittedToFramework, 1);
+    expect(metrics.imageReadyToFrameEnd.snapshot()['max_us'], 0);
+  });
+
 }

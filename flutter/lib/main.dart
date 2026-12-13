@@ -234,6 +234,7 @@ class _ViewerPageState extends State<ViewerPage> {
   Map<String, dynamic> _audio = {};
   Map<String, dynamic> _connection = {};
   late final FrameTimingsSubscription _frameTimings;
+  late final ImageFrameSubmission _imageSubmission;
   ui.Image? _image;
   bool _creatingImage = false;
   String? _error;
@@ -245,6 +246,14 @@ class _ViewerPageState extends State<ViewerPage> {
   @override
   void initState() {
     super.initState();
+    final submissionClock = Stopwatch()..start();
+    _imageSubmission = ImageFrameSubmission(
+      _session.timings,
+      nowMicroseconds: () => submissionClock.elapsedMicroseconds,
+      schedule: (callback) => WidgetsBinding.instance.addPostFrameCallback(
+        (_) => callback(),
+      ),
+    );
     _audio = _session.audioStatus;
     _audioTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       final status = _session.audioStatus;
@@ -280,6 +289,7 @@ class _ViewerPageState extends State<ViewerPage> {
     _timer?.cancel();
     _audioTimer?.cancel();
     _frameTimings.dispose();
+    _imageSubmission.dispose();
     _image?.dispose();
     _session.disconnect();
     super.dispose();
@@ -313,6 +323,7 @@ class _ViewerPageState extends State<ViewerPage> {
             imageWatch.elapsedMicroseconds,
           );
           _session.timings.imageCallbacks++;
+          _imageSubmission.imageReady();
           setState(() {
             _image?.dispose();
             _image = image;

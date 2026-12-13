@@ -11,7 +11,7 @@ def summarize(reports):
         native = report['native']
         dart = report['dart_flutter']
         stages = {key: native[key] for key in ('decode', 'decoded_queue_residence')}
-        stages.update({key: dart[key] for key in ('rgba_copy', 'rgba_to_ui_image_callback',
+        stages.update({key: dart[key] for key in ('rgba_copy', 'rgba_to_ui_image_callback', 'image_ready_to_framework_frame_end',
                       'viewer_active_flutter_build', 'viewer_active_flutter_raster')})
         if report['elapsed_ms'] < 15000:
             raise ValueError('load scenario shorter than 15 seconds')
