@@ -25,9 +25,8 @@ class FrameSlot {
     pending_ = frame; submitted_++;
     return true;
   }
-  NativeFrame* raster(bool* changed = nullptr) {
+  NativeFrame* raster() {
     std::lock_guard<std::mutex> guard(lock_);
-    if (changed) *changed = pending_ != nullptr;
     if (pending_) {
       if (current_) release_(current_);
       current_ = pending_; pending_ = nullptr; rasterized_++;

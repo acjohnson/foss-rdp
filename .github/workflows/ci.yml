@@ -563,7 +563,6 @@ jobs:
         timeout-minutes: 3
         run: |
           python3 scripts/test-client-timing.py --target-fps 120 --skip-build --texture
-          python3 scripts/test-client-timing.py --target-fps 120 --skip-build --texture-gl
           python3 scripts/texture-report.py
 
       - name: Verify reconnect in actual Rust and Flutter viewers
@@ -587,17 +586,6 @@ jobs:
         env:
           FOSS_RDP_TEST_FRONTENDS: flutter
           FOSS_RDP_PROBE_TEXTURE: '1'
-        run: |
-          python3 scripts/test-client-reconnect.py
-          python3 scripts/test-client-reconnect.py --retain
-
-      - name: Verify GL-reuse texture reconnect and retained control
-        if: runner.os == 'Linux'
-        timeout-minutes: 3
-        env:
-          FOSS_RDP_TEST_FRONTENDS: flutter
-          FOSS_RDP_PROBE_TEXTURE: '1'
-          FOSS_RDP_PROBE_TEXTURE_GL: '1'
         run: |
           python3 scripts/test-client-reconnect.py
           python3 scripts/test-client-reconnect.py --retain

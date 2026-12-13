@@ -7,6 +7,5 @@ set_target_properties(${PLUGIN_NAME} PROPERTIES CXX_VISIBILITY_PRESET hidden
   BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
 target_compile_features(${PLUGIN_NAME} PRIVATE cxx_std_17)
 target_include_directories(${PLUGIN_NAME} INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
-target_link_libraries(${PLUGIN_NAME} PRIVATE flutter dl PkgConfig::EPOXY)
+target_link_libraries(${PLUGIN_NAME} PRIVATE flutter dl)
 set(foss_rdp_texture_bundled_libraries "" PARENT_SCOPE)

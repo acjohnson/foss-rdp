@@ -36,11 +36,3 @@ class TextureReportTests(unittest.TestCase):
             if mutation == 'progress': texture['native_texture']['raster_acquisitions'] = 0
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 report.compare(base, texture)
-
-    def test_gl_allocation_and_upload_claims_require_evidence(self):
-        base, texture = fixture()
-        texture['native_texture'].update(backend='linux_gl_reuse', storage_allocations=1, subimage_uploads=599)
-        self.assertEqual(report.compare(base, texture, 'linux_gl_reuse')['backend'], 'linux_gl_reuse')
-        texture['native_texture']['storage_allocations'] = 50
-        with self.assertRaises(ValueError):
-            report.compare(base, texture, 'linux_gl_reuse')
