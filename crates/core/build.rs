@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=src/platform/macos/screen_capture.m");
+    println!("cargo:rerun-if-changed=src/platform/macos/screen_audio.c");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
         && std::env::var_os("CARGO_FEATURE_MACOS_SERVER").is_some()
     {
@@ -11,6 +12,10 @@ fn main() {
             .flag("-Wextra")
             .flag("-Werror")
             .compile("foss_screen_capture");
+        cc::Build::new()
+            .file("src/platform/macos/screen_audio.c")
+            .warnings_into_errors(true)
+            .compile("foss_screen_audio");
         for framework in ["Foundation", "CoreMedia", "CoreVideo", "AudioToolbox"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

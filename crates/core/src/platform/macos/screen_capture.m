@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern int foss_sck_pcm_to_s16le(const float *, const float *, size_t, int, uint8_t *, size_t);
+
 @class SCStream, SCDisplay, SCContentFilter, SCStreamConfiguration;
 @interface SCDisplay : NSObject
 @property(readonly) uint32_t displayID;
@@ -129,24 +131,19 @@ static BOOL loadFramework(void) {
             CMBlockBufferRef block = NULL;
             OSStatus result = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sample, NULL,
                 &storage.list, sizeof(storage), NULL, NULL, 0, &block);
-            if (result) return;
+            if (result) { [_condition lock]; _failed = YES; [_condition unlock]; return; }
             BOOL planar = (format->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
             AudioBufferList *list = &storage.list;
             CMItemCount count = CMSampleBufferGetNumSamples(sample);
-            if (count > 0 && count <= 48000 && list->mNumberBuffers == (planar ? 2u : 1u)) {
+            if (count > 0 && count <= 48000 && format->mBytesPerFrame == (planar ? 4u : 8u) && list->mNumberBuffers == (planar ? 2u : 1u)) {
                 BOOL valid = YES;
                 for (UInt32 i = 0; i < list->mNumberBuffers; ++i)
                     valid &= list->mBuffers[i].mData && list->mBuffers[i].mDataByteSize >= (uint64_t)count * sizeof(float) * (planar ? 1 : 2);
                 if (valid) {
                     NSMutableData *pcm = [NSMutableData dataWithLength:(NSUInteger)count * 4];
-                    int16_t *out = pcm.mutableBytes;
-                    for (CMItemCount i = 0; i < count; ++i) for (int channel = 0; channel < 2; ++channel) {
-                        const float *samples = list->mBuffers[planar ? channel : 0].mData;
-                        float value = samples[planar ? i : i * 2 + channel];
-                        if (!isfinite(value)) value = 0;
-                        value = fmaxf(-1, fminf(1, value));
-                        out[i * 2 + channel] = (int16_t)lrintf(value * (value < 0 ? 32768 : 32767));
-                    }
+                    if (foss_sck_pcm_to_s16le(list->mBuffers[0].mData,
+                        planar ? list->mBuffers[1].mData : NULL, (size_t)count, planar,
+                        pcm.mutableBytes, pcm.length)) { if (block) CFRelease(block); return; }
                     [_condition lock];
                     if (!_closing) {
                         /* At most one second; discard only whole stereo frames. */
@@ -154,8 +151,8 @@ static BOOL loadFramework(void) {
                         [_audio appendData:pcm];
                     }
                     [_condition unlock];
-                }
-            }
+                } else { [_condition lock]; _failed = YES; [_condition unlock]; }
+            } else if (count != 0) { [_condition lock]; _failed = YES; [_condition unlock]; }
             if (block) CFRelease(block);
         }
     }
