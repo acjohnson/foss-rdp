@@ -3,8 +3,10 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
         && std::env::var_os("CARGO_FEATURE_NATIVE_GL").is_some()
     {
-        cc::Build::new().file("src/render/native_gl.c")
-            .warnings_into_errors(true).compile("foss_native_gl");
+        cc::Build::new()
+            .file("src/render/native_gl.c")
+            .warnings_into_errors(true)
+            .compile("foss_native_gl");
         println!("cargo:rustc-link-lib=EGL");
         println!("cargo:rustc-link-lib=GLESv2");
     }
