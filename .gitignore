@@ -50,3 +50,5 @@ Thumbs.db
 
 # Finite native GL reference evidence
 /rust-gl-reference.json
+
+/rust-viewer-results/

@@ -92,7 +92,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
           set -o pipefail
-          cargo clippy -p foss-rdp-client --features native-gl --all-targets -- -D warnings
+          python3 scripts/cargo-diagnostics.py cargo clippy -p foss-rdp-client --features native-gl --all-targets --message-format=json -- -D warnings
           cargo test -p foss-rdp-core --features native-gl
           cargo test -p foss-rdp-client --features native-gl --lib
           cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-gl-probe
@@ -547,6 +547,14 @@ jobs:
             FOSS_RDP_RUST_RENDERER=$backend python3 scripts/test-client-reconnect.py
             FOSS_RDP_RUST_RENDERER=$backend python3 scripts/test-client-reconnect.py --retain
           done
+          python3 scripts/test-rust-viewer-timing.py
+      - name: Upload Rust interactive renderer evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-viewer-evidence
+          path: rust-viewer-results/
+          if-no-files-found: warn
 
       - name: Validate actual Flutter viewer stage timings (synthetic source)
         if: runner.os == 'Linux'
