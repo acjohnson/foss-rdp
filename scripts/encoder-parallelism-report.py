@@ -34,7 +34,7 @@ def compare(rows):
     winner = max(candidates, key=lambda c:c['worst_fixture_median_rate_ratio']) if candidates else next(c for c in result['configurations'] if (c['threads'], c['slices']) == ('2', '2'))
     result['selection'] = {key:winner[key] for key in ('usage', 'threads', 'slices', 'quality_coverage_bytes_pass', 'worst_fixture_median_rate_ratio')}
     result['selection']['recommendable'] = winner['quality_coverage_bytes_pass'] and winner['worst_fixture_median_rate_ratio'] >= 1.1
-    result['selection']['rationale'] = 'best nondefault meeting common-input quality/bytes/coverage, otherwise diagnostic 2 threads/2 slices; live evidence required'
+    result['selection']['rationale'] = 'best multi-slice candidate meeting common-input quality/bytes/coverage, otherwise diagnostic 2 threads/2 slices; live evidence required'
     result['endpoint'] = 'validated decoded outputs per encode wall time, verified VCL counts and process CPU including encoder workers; not live FPS or effective worker count'
     return result
 
