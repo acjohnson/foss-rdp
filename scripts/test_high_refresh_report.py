@@ -19,7 +19,8 @@ def fixture():
         reports[target] = dict(target_fps=target, elapsed_ms=15000, native=native, dart_flutter=dart,
                                source=dict(target_fps=target, elapsed_seconds=15, updates=150),
                                synthetic_ui_image_distinct_tiles=32,
-                               viewer_process_cpu_seconds=12, server_process_cpu_seconds=18)
+                               viewer_process_cpu_seconds=12, server_process_cpu_seconds=18,
+                               headless=dict(decoded_frames=120, elapsed_seconds=4, decoded_hz=30))
     return reports
 
 
@@ -28,6 +29,7 @@ class HighRefreshTests(unittest.TestCase):
         rows = refresh.summarize(fixture())
         self.assertEqual(rows[-1]['target_fps'], 120)
         self.assertEqual(rows[-1]['decoded_hz'], 10)
+        self.assertEqual(rows[-1]['headless_decode_hz'], 30)
         self.assertEqual(rows[-1]['image_callback_hz'], 8)
         self.assertEqual(rows[-1]['source_update_hz'], 10)
         self.assertEqual(rows[-1]['server_cpu_core_equivalents'], 1.2)

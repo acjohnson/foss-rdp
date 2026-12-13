@@ -122,12 +122,11 @@ impl VideoDecoder for OpenH264Decoder {
             match self.decoder.decode(packet) {
                 Ok(Some(yuv)) => {
                     let (w, h) = yuv.dimensions();
-                    let mut rgb = vec![0u8; yuv.rgb8_len()];
-                    yuv.write_rgb8(&mut rgb);
-                    let mut rgba = Vec::with_capacity(rgb.len() / 3 * 4);
-                    for px in rgb.as_chunks::<3>().0 {
-                        rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
-                    }
+                    // Convert directly into the client/mailbox/FFI format. The
+                    // former RGB24 intermediate allocated another full image
+                    // and expanded every pixel in a second scalar pass.
+                    let mut rgba = vec![0u8; w * h * 4];
+                    yuv.write_rgba8(&mut rgba);
                     out = Some(Frame {
                         width: w as u32,
                         height: h as u32,
@@ -240,5 +239,126 @@ mod tests {
         assert!(key_seen, "expected at least one key frame");
         assert!(p_seen, "expected at least one inter frame");
         assert_eq!(frames_decoded, 16);
+    }
+    fn patterned_frame(w: u32, h: u32) -> Frame {
+        let mut data = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                data.extend_from_slice(&[
+                    ((x / 8 * 37 + y / 8 * 13) % 256) as u8,
+                    ((x / 8 * 17 + y / 8 * 53) % 256) as u8,
+                    ((x / 8 * 71 + y / 8 * 29) % 256) as u8,
+                    255,
+                ]);
+            }
+        }
+        Frame {
+            width: w,
+            height: h,
+            stride: w as usize * 4,
+            format: PixelFormat::Bgra8,
+            data,
+            timestamp_us: 987654,
+        }
+    }
+
+    // Retain the previous conversion only as a test/reference path, never as
+    // a runtime switch or a second shipping decoder implementation.
+    fn legacy_rgba(yuv: &openh264::decoder::DecodedYUV<'_>) -> Vec<u8> {
+        let mut rgb = vec![0u8; yuv.rgb8_len()];
+        yuv.write_rgb8(&mut rgb);
+        let mut rgba = Vec::with_capacity(rgb.len() / 3 * 4);
+        for px in rgb.as_chunks::<3>().0 {
+            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+        }
+        rgba
+    }
+
+    #[test]
+    fn direct_rgba_matches_legacy_colors_alpha_stride_and_resolution_changes() {
+        let mut actual = OpenH264Decoder::new().unwrap();
+        let mut reference = Decoder::new().unwrap();
+        // 66-wide exercises the non-eight-pixel SIMD fallback and padded
+        // decoder planes. New SPS/IDR units change dimensions on one decoder.
+        for (w, h) in [(64, 48), (66, 50), (128, 72), (64, 48)] {
+            let mut encoder = OpenH264Encoder::new(120, 8_000_000).unwrap();
+            for _ in 0..3 {
+                let encoded = encoder.encode(&patterned_frame(w, h)).unwrap().unwrap();
+                let frame = actual.decode(&encoded).unwrap();
+                frame.sanity_check().unwrap();
+                assert_eq!(
+                    (frame.width, frame.height, frame.stride),
+                    (w, h, w as usize * 4)
+                );
+                assert_eq!(frame.timestamp_us, 987654);
+                assert_eq!(frame.format, PixelFormat::Rgba8);
+                let mut expected = None;
+                for packet in openh264::nal_units(&encoded.data) {
+                    if let Some(yuv) = reference.decode(packet).unwrap() {
+                        expected = Some(legacy_rgba(&yuv));
+                    }
+                }
+                let expected = expected.unwrap();
+                assert_eq!(frame.data.len(), expected.len());
+                for (a, b) in frame
+                    .data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(expected.as_chunks::<4>().0)
+                {
+                    assert_eq!(a[3], 255);
+                    for channel in 0..3 {
+                        assert!(
+                            a[channel].abs_diff(b[channel]) <= 1,
+                            "RGBA channel mismatch {a:?} vs {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release-only conversion cost comparison; not a throughput gate"]
+    fn compare_direct_and_legacy_rgba_conversion_cost() {
+        if cfg!(debug_assertions) {
+            return;
+        }
+        let mut encoder = OpenH264Encoder::new(120, 8_000_000).unwrap();
+        let encoded = encoder
+            .encode(&patterned_frame(1280, 720))
+            .unwrap()
+            .unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        for packet in openh264::nal_units(&encoded.data) {
+            let Some(yuv) = decoder.decode(packet).unwrap() else {
+                continue;
+            };
+            let mut legacy = std::time::Duration::ZERO;
+            let mut direct = std::time::Duration::ZERO;
+            // Alternate order over rounds, include allocation in both paths.
+            for round in 0..6 {
+                for path in [round % 2, (round + 1) % 2] {
+                    let start = std::time::Instant::now();
+                    for _ in 0..25 {
+                        if path == 0 {
+                            std::hint::black_box(legacy_rgba(std::hint::black_box(&yuv)));
+                        } else {
+                            let mut rgba = vec![0; 1280 * 720 * 4];
+                            std::hint::black_box(&yuv).write_rgba8(&mut rgba);
+                            std::hint::black_box(rgba);
+                        }
+                    }
+                    if path == 0 {
+                        legacy += start.elapsed();
+                    } else {
+                        direct += start.elapsed();
+                    }
+                }
+            }
+            println!("RGBA_CONVERSION_COMPARISON legacy_mean_us={:.1} direct_mean_us={:.1} iterations=150 width=1280 height=720",
+                legacy.as_secs_f64() * 1e6 / 150.0, direct.as_secs_f64() * 1e6 / 150.0);
+        }
     }
 }

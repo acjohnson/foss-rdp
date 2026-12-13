@@ -147,6 +147,19 @@ def run(load=False, target_fps=None, skip_build=False):
                     report['viewer_process_cpu_seconds'] = (
                         cpu_after.ru_utime + cpu_after.ru_stime -
                         cpu_before.ru_utime - cpu_before.ru_stime)
+                if target_fps:
+                    # Sequential same-source comparison: production CLI decoder
+                    # without Flutter image creation/raster. Not an isolated codec
+                    # benchmark; capture/encode/network and source still apply.
+                    headless = subprocess.run([
+                        'target/release/foss-rdp-client', f'127.0.0.1:{port}',
+                        '--frames', '120'], capture_output=True, text=True, timeout=40)
+                    (output / 'headless.log').write_text(headless.stdout + headless.stderr)
+                    decoded = re.search(r'decoded 120/120 frames, .* in ([0-9.]+)s \(([0-9.]+) fps\)', headless.stdout)
+                    if headless.returncode or not decoded:
+                        raise RuntimeError('headless comparison failed: ' + headless.stdout[-1000:] + headless.stderr[-1000:])
+                    report['headless'] = dict(decoded_frames=120, elapsed_seconds=float(decoded[1]),
+                                              decoded_hz=float(decoded[2]))
                 (output / f'{scenario}-client-timing.json').write_text(json.dumps(report, indent=2) + '\n')
                 print('::notice::Client timing accepted ' + json.dumps({
                     'decoded': report['native']['decoded_frames'],

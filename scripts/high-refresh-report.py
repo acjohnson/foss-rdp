@@ -32,7 +32,11 @@ def summarize(reports):
         seconds = report['elapsed_ms'] / 1000
         if any(report[key] < 0 for key in ('viewer_process_cpu_seconds', 'server_process_cpu_seconds')):
             raise ValueError('invalid process CPU time')
+        headless = report['headless']
+        if headless['decoded_frames'] != 120 or headless['elapsed_seconds'] <= 0 or headless['decoded_hz'] <= 0:
+            raise ValueError('missing headless comparison')
         rows.append(dict(target_fps=target,
+                         headless_decode_hz=headless['decoded_hz'],
                          source_update_hz=source['updates'] / source['elapsed_seconds'],
                          decoded_hz=native['decoded_frames'] / seconds,
                          image_callback_hz=dart['image_callbacks'] / seconds,
