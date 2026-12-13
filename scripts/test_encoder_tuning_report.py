@@ -71,3 +71,11 @@ class TuningReportTests(unittest.TestCase):
         report.compare(rows)
         rows[0]['samples'][25]['keyframe']=False
         with self.assertRaises(ValueError):report.compare(rows)
+
+    def test_all_intra_is_measured_not_suppressed(self):
+        rows=fixture()
+        for r in rows:
+            if r['usage']=='screen':
+                for sample in r['samples']:sample['keyframe']=True
+                r['keyframes']=48
+        report.compare(rows)

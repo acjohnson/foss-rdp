@@ -158,7 +158,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     samples.push(json!({"index":index,"emitted":true,"bytes":encoded.data.len(),"keyframe":encoded.key_frame,"encode_us":elapsed.as_secs_f64()*1e6,"rgb_mae":mae,"edge_gradient_mae":edge,"ink_rgb_mae":ink}));
                 }
                 let emitted = samples.iter().filter(|s| s["emitted"] == true).count();
-                assert!(emitted >= 6 && keyframes >= 2 && keyframes < emitted && !refresh_pending);
+                // Screen usage may legitimately choose all IDRs on abrupt tile changes.
+                // Account for those bytes rather than aborting the comparison.
+                assert!(emitted >= 6 && keyframes >= 2 && !refresh_pending, "emitted={emitted} keyframes={keyframes} refresh_pending={refresh_pending}");
                 let report = json!({"fixture":if text {"text"}else{"tiles"},"round":round,"usage":tuning.usage.name(),"threads":tuning.threads.name(),"width":W,"height":H,"inputs":INPUTS,"emitted":emitted,"decoded":emitted,"skipped":INPUTS-emitted,"bytes":bytes,"keyframes":keyframes,"encode_seconds":encode.as_secs_f64(),"decode_seconds":decode.as_secs_f64(),"decoded_outputs_per_encode_second":emitted as f64/encode.as_secs_f64(),"samples":samples,"endpoint":"validated outputs per encode time; excludes capture/network/quality evaluation; not live fps"});
                 println!("ENCODER_TUNING_ROW fixture={} round={} usage={} threads={} emitted={} skipped={} encode_us_per_input={:.1} bytes={}",if text {"text"}else{"tiles"},round,tuning.usage.name(),tuning.threads.name(),emitted,INPUTS-emitted,encode.as_secs_f64()*1e6/INPUTS as f64,bytes);
                 results.push(report);
