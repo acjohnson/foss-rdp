@@ -3,29 +3,51 @@ use foss_rdp_core::capture::Frame;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-pub struct QueuedFrame {
-    pub frame: Frame,
+pub struct QueuedFrame<T = Frame> {
+    pub frame: T,
     pub queued_at: Instant,
 }
-#[derive(Default)]
-struct State {
-    slot: Option<Result<QueuedFrame, String>>,
+struct State<T> {
+    slot: Option<Result<QueuedFrame<T>, String>>,
     closed: bool,
 }
-#[derive(Default)]
-pub struct FrameMailbox {
-    state: Mutex<State>,
+pub struct FrameMailbox<T = Frame> {
+    state: Mutex<State<T>>,
     ready: Condvar,
 }
-pub enum Poll {
-    Frame(QueuedFrame),
+pub enum Poll<T = Frame> {
+    Frame(QueuedFrame<T>),
     Error(String),
     Timeout,
     Closed,
 }
-impl FrameMailbox {
+impl<T> Poll<T> {
+    pub fn map<U>(self, convert: impl FnOnce(T) -> U) -> Poll<U> {
+        match self {
+            Self::Frame(queued) => Poll::Frame(QueuedFrame {
+                frame: convert(queued.frame),
+                queued_at: queued.queued_at,
+            }),
+            Self::Error(error) => Poll::Error(error),
+            Self::Timeout => Poll::Timeout,
+            Self::Closed => Poll::Closed,
+        }
+    }
+}
+impl<T> Default for FrameMailbox<T> {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(State {
+                slot: None,
+                closed: false,
+            }),
+            ready: Condvar::new(),
+        }
+    }
+}
+impl<T> FrameMailbox<T> {
     /// Returns true only when a previously decoded image was superseded.
-    pub fn publish(&self, frame: Result<Frame, String>) -> bool {
+    pub fn publish(&self, frame: Result<T, String>) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let replaced = matches!(&state.slot, Some(Ok(_)));
         state.slot = Some(frame.map(|frame| QueuedFrame {
@@ -43,7 +65,7 @@ impl FrameMailbox {
         state.closed = true;
         self.ready.notify_all();
     }
-    pub fn poll(&self, timeout: Duration) -> Poll {
+    pub fn poll(&self, timeout: Duration) -> Poll<T> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (mut state, _) = self
             .ready
@@ -95,7 +117,7 @@ mod tests {
     }
     #[test]
     fn closing_wakes_a_waiting_poller() {
-        let mailbox = std::sync::Arc::new(FrameMailbox::default());
+        let mailbox = std::sync::Arc::new(FrameMailbox::<Frame>::default());
         let worker = mailbox.clone();
         let handle = std::thread::spawn(move || worker.poll(Duration::from_secs(10)));
         mailbox.close();

@@ -9,6 +9,7 @@ fn main() {
             .compile("foss_native_gl");
         println!("cargo:rustc-link-lib=EGL");
         println!("cargo:rustc-link-lib=GLESv2");
+        println!("cargo:rustc-link-lib=X11");
     }
     println!("cargo:rerun-if-changed=src/platform/macos/screen_capture.m");
     println!("cargo:rerun-if-changed=src/platform/macos/screen_audio.c");

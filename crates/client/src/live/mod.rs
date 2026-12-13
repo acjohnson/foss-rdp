@@ -8,6 +8,8 @@ pub mod metrics;
 mod playout;
 
 use crate::{Client, ClientError, StreamInfo};
+use foss_rdp_core::capture::Frame;
+use foss_rdp_core::codec::openh264::Yuv420Frame;
 use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
 use foss_rdp_protocol::{audio::AUDIO_FORMAT, ClientMessage, InputEvent, ServerMessage};
 use foss_rdp_transport::FramedWriter;
@@ -49,6 +51,7 @@ enum Command {
 }
 pub struct LiveSession {
     pub frames: Arc<mailbox::FrameMailbox>,
+    pub yuv_frames: Option<Arc<mailbox::FrameMailbox<Yuv420Frame>>>,
     pub metrics: Arc<Mutex<metrics::ClientMetrics>>,
     pub audio: Arc<Mutex<audio::AudioStatus>>,
     pub status: Arc<Mutex<Status>>,
@@ -66,6 +69,26 @@ impl LiveSession {
         info: StreamInfo,
         options: Options,
     ) -> std::io::Result<Self> {
+        Self::start_output(runtime, client, info, options, false)
+    }
+    /// Rust renderer opt-in; shared reconnect/audio/input scheduling is retained.
+    #[cfg(feature = "native-gl")]
+    pub fn start_yuv(
+        runtime: tokio::runtime::Runtime,
+        client: Client,
+        info: StreamInfo,
+        options: Options,
+    ) -> std::io::Result<Self> {
+        Self::start_output(runtime, client, info, options, true)
+    }
+    fn start_output(
+        runtime: tokio::runtime::Runtime,
+        client: Client,
+        info: StreamInfo,
+        options: Options,
+        yuv: bool,
+    ) -> std::io::Result<Self> {
+        let yuv_frames = yuv.then(|| Arc::new(mailbox::FrameMailbox::default()));
         let frames = Arc::new(mailbox::FrameMailbox::default());
         let metrics = Arc::new(Mutex::new(metrics::ClientMetrics::default()));
         let available = audio_available(&client);
@@ -87,6 +110,7 @@ impl LiveSession {
         let (cancel, mut cancelled) = watch::channel(false);
         let shared = Shared {
             frames: frames.clone(),
+            yuv_frames: yuv_frames.clone(),
             metrics: metrics.clone(),
             audio: audio.clone(),
             status: status.clone(),
@@ -131,9 +155,13 @@ impl LiveSession {
                     .media_timing
                     .disconnect();
                 shared.frames.close();
+                if let Some(frames) = &shared.yuv_frames {
+                    frames.close();
+                }
             })?;
         Ok(Self {
             frames,
+            yuv_frames,
             metrics,
             audio,
             status,
@@ -201,6 +229,7 @@ impl Drop for LiveSession {
 }
 struct Shared {
     frames: Arc<mailbox::FrameMailbox>,
+    yuv_frames: Option<Arc<mailbox::FrameMailbox<Yuv420Frame>>>,
     metrics: Arc<Mutex<metrics::ClientMetrics>>,
     audio: Arc<Mutex<audio::AudioStatus>>,
     status: Arc<Mutex<Status>>,
@@ -208,7 +237,28 @@ struct Shared {
     congested: Arc<AtomicBool>,
     resume_tokens: Mutex<Vec<String>>,
 }
+enum Decoded {
+    Rgba(Frame),
+    Yuv(Yuv420Frame),
+}
 impl Shared {
+    fn publish(&self, frame: Decoded) -> bool {
+        match frame {
+            Decoded::Rgba(frame) => self.frames.publish(Ok(frame)),
+            Decoded::Yuv(frame) => self
+                .yuv_frames
+                .as_ref()
+                .expect("YUV output selected")
+                .publish(Ok(frame)),
+        }
+    }
+    fn failed(&self, reason: String) {
+        if let Some(frames) = &self.yuv_frames {
+            frames.publish(Err(reason.clone()));
+        }
+        self.frames.publish(Err(reason));
+    }
+
     fn clear_audio_timing(&self) {
         self.metrics
             .lock()
@@ -308,6 +358,9 @@ async fn supervise(
             metrics.video_playout.last_release_skew_us = None;
         }
         shared.frames.clear();
+        if let Some(frames) = &shared.yuv_frames {
+            frames.clear();
+        }
         if started.elapsed() >= Duration::from_secs(30) {
             delay = Duration::from_millis(500);
         }
@@ -318,7 +371,7 @@ async fn supervise(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .phase = "stopped";
-                shared.frames.publish(Err(reason));
+                shared.failed(reason);
                 return;
             }
             End::Retry(reason) => reason,
@@ -361,7 +414,7 @@ async fn supervise(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .phase = "stopped";
-                    shared.frames.publish(Err(reason));
+                    shared.failed(reason);
                     return;
                 }
             }
@@ -465,10 +518,11 @@ async fn run_connected(
                     Ok(Some(ServerMessage::AudioError {message})) => {shared.clear_audio_timing(); playback.fail(message); applied_audio = false;}
                     Ok(Some(ServerMessage::VideoFrame {pts_us,key_frame,data})) => {
                         let at = Instant::now();
-                        let frame = decoder.decode(&EncodedFrame {codec:CodecId::H264, data,key_frame,pts_us});
+                        let encoded=EncodedFrame {codec:CodecId::H264, data,key_frame,pts_us};
+                        let frame = if shared.yuv_frames.is_some() {decoder.decode_yuv(&encoded).map(Decoded::Yuv)} else {decoder.decode(&encoded).map(Decoded::Rgba)};
                         { let mut metrics = shared.metrics.lock().unwrap_or_else(|e| e.into_inner()); metrics.decode.observe(at.elapsed()); if frame.is_ok() {metrics.decoded += 1;} else {metrics.decode_errors += 1;} }
                         let frame = frame.map_err(|e| End::Retry(e.to_string()))?;
-                        frame.sanity_check().map_err(|e| End::Stop(e.to_string()))?;
+                        if let Decoded::Rgba(frame)=&frame {frame.sanity_check().map_err(|e| End::Stop(e.to_string()))?;}
                         shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).media_timing.video(pts_us);
                         last_frame = Instant::now();
                         if scheduler.offer(frame, pts_us, playout_origin.elapsed().as_micros().min(u64::MAX as u128) as u64) {
@@ -518,7 +572,7 @@ async fn run_connected(
             .unwrap_or_else(|e| e.into_inner())
             .video_playout = scheduler.stats();
         if let Some(frame) = released {
-            if shared.frames.publish(Ok(frame)) {
+            if shared.publish(frame) {
                 shared
                     .metrics
                     .lock()
