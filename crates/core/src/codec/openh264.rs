@@ -11,12 +11,21 @@
 use std::borrow::Cow;
 
 use openh264::decoder::Decoder;
-use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType};
+use openh264::encoder::{BitRate, Complexity, Encoder, EncoderConfig, FrameRate, FrameType};
 use openh264::formats::{BgraSliceU8, YUVBuffer, YUVSource};
 use openh264::OpenH264API;
 
 use super::{CodecError, CodecId, EncodedFrame, VideoDecoder, VideoEncoder};
 use crate::capture::{Frame, PixelFormat};
+
+/// Software encode effort. Fast trades compression efficiency for CPU time;
+/// neither preset changes the requested frame rate or enables hardware codecs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EncoderPreset {
+    #[default]
+    Balanced,
+    Fast,
+}
 
 /// Software H.264 encoder (OpenH264).
 pub struct OpenH264Encoder {
@@ -34,9 +43,21 @@ impl OpenH264Encoder {
     /// * `fps` — target frame rate (signals rate control and timing)
     /// * `bitrate_bps` — requested bitrate in bits per second
     pub fn new(fps: u32, bitrate_bps: u32) -> Result<Self, CodecError> {
+        Self::with_preset(fps, bitrate_bps, EncoderPreset::Balanced)
+    }
+
+    pub fn with_preset(
+        fps: u32,
+        bitrate_bps: u32,
+        preset: EncoderPreset,
+    ) -> Result<Self, CodecError> {
         let config = EncoderConfig::new()
             .max_frame_rate(FrameRate::from_hz(fps as f32))
-            .bitrate(BitRate::from_bps(bitrate_bps));
+            .bitrate(BitRate::from_bps(bitrate_bps))
+            .complexity(match preset {
+                EncoderPreset::Balanced => Complexity::Medium,
+                EncoderPreset::Fast => Complexity::Low,
+            });
         let encoder = Encoder::with_api_config(OpenH264API::from_source(), config)
             .map_err(|e| CodecError::EncodeFailed(e.to_string()))?;
         Ok(Self { encoder })
@@ -468,5 +489,102 @@ mod tests {
         println!("ENCODER_COST_COMPARISON generic_prepare_mean_us={:.1} contiguous_prepare_mean_us={:.1} native_encode_alternating_mean_us={:.1} iterations=150 width=1280 height=720",
             generic.as_secs_f64() * 1e6 / 150.0, contiguous.as_secs_f64() * 1e6 / 150.0,
             start.elapsed().as_secs_f64() * 1e6 / 150.0);
+    }
+    #[test]
+    fn fast_preset_preserves_interframes_and_forced_refresh() {
+        let mut encoder =
+            OpenH264Encoder::with_preset(120, 8_000_000, EncoderPreset::Fast).unwrap();
+        let mut decoder = OpenH264Decoder::new().unwrap();
+        let mut p_frames = 0;
+        for index in 0..12 {
+            let frame = patterned_frame(128, 72);
+            let encoded = encoder.encode(&frame).unwrap().unwrap();
+            p_frames += usize::from(!encoded.key_frame);
+            let decoded = decoder.decode(&encoded).unwrap();
+            assert_eq!(
+                (decoded.width, decoded.height, decoded.timestamp_us),
+                (128, 72, frame.timestamp_us)
+            );
+            assert!(decoded
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[3] == 255));
+            if index == 11 {
+                encoder.force_keyframe();
+                let key = encoder.encode(&frame).unwrap().unwrap();
+                assert!(key.key_frame);
+                OpenH264Decoder::new().unwrap().decode(&key).unwrap();
+            }
+        }
+        assert!(p_frames > 0);
+    }
+
+    #[test]
+    #[ignore = "release-only encode effort/bytes/quality comparison"]
+    fn compare_software_encoder_presets() {
+        if cfg!(debug_assertions) {
+            return;
+        }
+        let mut frames = Vec::new();
+        for index in 0..12 {
+            let mut frame = patterned_frame(1280, 720);
+            frame.data.rotate_left(index * 160 * 4);
+            frame.timestamp_us = index as u64 * 8333;
+            frames.push(frame);
+        }
+        // Same synthetic frame sequence, alternating preset order. Include
+        // preparation, codec and compressed allocation, exclude validation.
+        for round in 0..4 {
+            let presets = if round % 2 == 0 {
+                [EncoderPreset::Balanced, EncoderPreset::Fast]
+            } else {
+                [EncoderPreset::Fast, EncoderPreset::Balanced]
+            };
+            for preset in presets {
+                let mut encoder = OpenH264Encoder::with_preset(120, 8_000_000, preset).unwrap();
+                let mut decoder = OpenH264Decoder::new().unwrap();
+                let mut elapsed = std::time::Duration::ZERO;
+                let mut bytes = 0;
+                let mut error = 0u64;
+                let mut count = 0u64;
+                let mut skipped = 0;
+                let mut decoded_frames = 0;
+                for frame in &frames {
+                    let start = std::time::Instant::now();
+                    let encoded = encoder.encode(frame).unwrap();
+                    elapsed += start.elapsed();
+                    let Some(encoded) = encoded else {
+                        skipped += 1;
+                        continue;
+                    };
+                    bytes += encoded.data.len();
+                    let decoded = decoder.decode(&encoded).unwrap();
+                    decoded_frames += 1;
+                    assert_eq!((decoded.width, decoded.height), (1280, 720));
+                    for (bgra, rgba) in frame
+                        .data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(decoded.data.as_chunks::<4>().0)
+                    {
+                        error += u64::from(bgra[0].abs_diff(rgba[2]))
+                            + u64::from(bgra[1].abs_diff(rgba[1]))
+                            + u64::from(bgra[2].abs_diff(rgba[0]));
+                        count += 3;
+                        assert_eq!(rgba[3], 255);
+                    }
+                }
+                assert!(
+                    decoded_frames >= 2,
+                    "preset did not produce enough decodable frames"
+                );
+                let mae = error as f64 / count as f64;
+                assert!(mae < 35.0, "synthetic color fidelity regression: {mae}");
+                println!("ENCODER_PRESET_COMPARISON preset={preset:?} round={round} mean_encode_us={:.1} bytes={bytes} rgb_mae={mae:.3} decoded_frames={decoded_frames} skipped_inputs={skipped} inputs=12 width=1280 height=720", elapsed.as_secs_f64() * 1e6 / 12.0);
+            }
+        }
     }
 }

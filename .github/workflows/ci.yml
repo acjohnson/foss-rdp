@@ -535,13 +535,26 @@ jobs:
           cargo test --release -p foss-rdp-core compare_encoder_preparation_and_native_cost -- --ignored --nocapture | tee client-timing-results/encoder-comparison.log
           grep ENCODER_COST_COMPARISON client-timing-results/encoder-comparison.log | while read -r result; do echo "::notice::$result"; done
 
+      - name: Compare software encoder presets including bytes and decoded color error
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: |
+          set -o pipefail
+          cargo test --release -p foss-rdp-core compare_software_encoder_presets -- --ignored --nocapture 2>&1 | tee client-timing-results/encoder-presets.log || {
+            scripts/ci-failure-tail.sh client-timing-results/encoder-presets.log
+            exit 1
+          }
+          grep ENCODER_PRESET_COMPARISON client-timing-results/encoder-presets.log | while read -r result; do echo "::notice::$result"; done
+
       - name: Observe high-refresh targets without throughput certification
         if: runner.os == 'Linux'
         timeout-minutes: 6
         run: |
           cargo build --release -p foss-rdp-client
-          for fps in 60 90 120; do
-            python3 scripts/test-client-timing.py --target-fps "$fps" --skip-build
+          for preset in balanced fast; do
+            for fps in 60 90 120; do
+              python3 scripts/test-client-timing.py --target-fps "$fps" --skip-build --encoder-preset "$preset"
+            done
           done
           python3 scripts/high-refresh-report.py
 

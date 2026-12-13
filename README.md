@@ -454,3 +454,8 @@ not guaranteed delivered/displayed rates. Software capture/encoding, resolution,
 network and the client renderer/display can impose much lower limits. See the
 [M4 high-refresh investigation](M4.md#high-refresh-targets-6090120-fps-investigation)
 for the controlled 60/90/120 measurement matrix and qualification boundaries.
+
+For CPU-limited software encoding, `--encoder-preset fast` opts into lower
+OpenH264 complexity; `balanced` remains the default. Fast may trade compression
+quality/efficiency for speed and does not guarantee a target frame rate. See the
+[M4 preset comparison](M4.md#opt-in-software-encoder-effort-control).

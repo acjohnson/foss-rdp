@@ -14,6 +14,7 @@ OPTIONS:
   -a, --addr HOST:PORT        Listen address
       --address HOST:PORT     Listen address
       --fps N                 Frames per second, 1–240 (default 30)
+      --encoder-preset NAME   balanced (default) or fast; fast trades compression for CPU
       --bitrate BPS           H.264 bitrate in bits/sec (default 8000000)
       --name NAME             Server name announced to clients
       --display N             Force a display index instead of the client's selection
@@ -88,6 +89,11 @@ const SPECS: &[OptionSpec] = &[
         takes_value: true,
     },
     OptionSpec {
+        name: "encoder-preset",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
         name: "bitrate",
         short: None,
         takes_value: true,
@@ -129,6 +135,7 @@ pub struct Config {
     pub address: String,
     pub fps: u32,
     pub bitrate: u32,
+    pub encoder_preset: foss_rdp_core::codec::openh264::EncoderPreset,
     pub name: String,
     pub display: Option<u32>,
     pub capture_backend: Option<String>,
@@ -181,6 +188,11 @@ where
     if !(1..=240).contains(&fps) {
         return Err("--fps must be between 1 and 240".into());
     }
+    let encoder_preset = match args.value("encoder-preset").unwrap_or("balanced") {
+        "balanced" => foss_rdp_core::codec::openh264::EncoderPreset::Balanced,
+        "fast" => foss_rdp_core::codec::openh264::EncoderPreset::Fast,
+        _ => return Err("--encoder-preset must be balanced or fast".into()),
+    };
     let bitrate = number(
         "bitrate",
         args.value("bitrate"),
@@ -262,6 +274,7 @@ where
         address: endpoint.address(),
         fps,
         bitrate,
+        encoder_preset,
         name,
         display,
         capture_backend,
@@ -418,5 +431,20 @@ mod tests {
             .is_none());
         assert!(config(&["--no-audio", "--audio-monitor", "test.monitor"], &[]).is_err());
         assert!(config(&["--audio-monitor", "@DEFAULT_SOURCE@"], &[]).is_err());
+    }
+    #[test]
+    fn encoder_preset_is_explicit_and_defaults_to_balanced() {
+        use foss_rdp_core::codec::openh264::EncoderPreset;
+        assert_eq!(
+            config(&[], &[]).unwrap().encoder_preset,
+            EncoderPreset::Balanced
+        );
+        assert_eq!(
+            config(&["--encoder-preset", "fast"], &[])
+                .unwrap()
+                .encoder_preset,
+            EncoderPreset::Fast
+        );
+        assert!(config(&["--encoder-preset", "unknown"], &[]).is_err());
     }
 }
