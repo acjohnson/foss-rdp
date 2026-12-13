@@ -444,3 +444,13 @@ Held/offline input is not replayed. Close the viewer (or press Escape in the
 Rust viewer) to cancel retries. Initial connection errors and explicit remote
 stream-stop/Bye messages remain terminal; headless `--smoke` / `--frames` stay
 finite, non-retrying diagnostics. See [recovery behavior](docs/client-recovery.md).
+
+### High-refresh targets (experimental)
+
+The server accepts `--fps 120` (range 1–240; default remains 30). The Rust viewer
+can additionally limit refresh with `--max-fps`; Flutter follows the advertised
+server target up to 240 without its former 60 fps polling cap. These are targets,
+not guaranteed delivered/displayed rates. Software capture/encoding, resolution,
+network and the client renderer/display can impose much lower limits. See the
+[M4 high-refresh investigation](M4.md#high-refresh-targets-6090120-fps-investigation)
+for the controlled 60/90/120 measurement matrix and qualification boundaries.
