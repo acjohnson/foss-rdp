@@ -540,7 +540,7 @@ jobs:
         timeout-minutes: 4
         run: |
           set -o pipefail
-          cargo test --release -p foss-rdp-core compare_software_encoder_presets -- --ignored --nocapture | tee client-timing-results/encoder-presets.log
+          python3 scripts/cargo-diagnostics.py cargo test --release -p foss-rdp-core --message-format=json compare_software_encoder_presets -- --ignored --nocapture | tee client-timing-results/encoder-presets.log
           grep ENCODER_PRESET_COMPARISON client-timing-results/encoder-presets.log | while read -r result; do echo "::notice::$result"; done
 
       - name: Observe high-refresh targets without throughput certification

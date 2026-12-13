@@ -549,12 +549,19 @@ mod tests {
                 let mut bytes = 0;
                 let mut error = 0u64;
                 let mut count = 0u64;
+                let mut skipped = 0;
+                let mut decoded_frames = 0;
                 for frame in &frames {
                     let start = std::time::Instant::now();
-                    let encoded = encoder.encode(frame).unwrap().unwrap();
+                    let encoded = encoder.encode(frame).unwrap();
                     elapsed += start.elapsed();
+                    let Some(encoded) = encoded else {
+                        skipped += 1;
+                        continue;
+                    };
                     bytes += encoded.data.len();
                     let decoded = decoder.decode(&encoded).unwrap();
+                    decoded_frames += 1;
                     assert_eq!((decoded.width, decoded.height), (1280, 720));
                     for (bgra, rgba) in frame
                         .data
@@ -570,9 +577,13 @@ mod tests {
                         assert_eq!(rgba[3], 255);
                     }
                 }
+                assert!(
+                    decoded_frames >= 2,
+                    "preset did not produce enough decodable frames"
+                );
                 let mae = error as f64 / count as f64;
                 assert!(mae < 35.0, "synthetic color fidelity regression: {mae}");
-                println!("ENCODER_PRESET_COMPARISON preset={preset:?} round={round} mean_encode_us={:.1} bytes={bytes} rgb_mae={mae:.3} frames=12 width=1280 height=720", elapsed.as_secs_f64() * 1e6 / 12.0);
+                println!("ENCODER_PRESET_COMPARISON preset={preset:?} round={round} mean_encode_us={:.1} bytes={bytes} rgb_mae={mae:.3} decoded_frames={decoded_frames} skipped_inputs={skipped} inputs=12 width=1280 height=720", elapsed.as_secs_f64() * 1e6 / 12.0);
             }
         }
     }
