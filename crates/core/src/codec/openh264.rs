@@ -124,7 +124,38 @@ pub struct OpenH264Decoder {
     decoder: Decoder,
 }
 
+/// Owned, tightly packed decoder output for shader presentation. This is
+/// separate from `Frame`: capture/FFI contracts remain RGBA/BGRA only.
+#[derive(Clone, Debug)]
+pub struct Yuv420Frame {
+    pub width: usize,
+    pub height: usize,
+    pub planes: [Vec<u8>; 3],
+    pub timestamp_us: u64,
+}
+
 impl OpenH264Decoder {
+    /// Software decode without CPU RGB conversion. Copy visible rows before
+    /// the next decoder call invalidates OpenH264's borrowed output buffers.
+    pub fn decode_yuv(&mut self, encoded: &EncodedFrame) -> Result<Yuv420Frame, CodecError> {
+        let mut out = None;
+        for packet in openh264::nal_units(&encoded.data) {
+            if let Ok(Some(yuv)) = self.decoder.decode(packet) {
+                let (width, height) = yuv.dimensions();
+                let strides = yuv.strides();
+                let planes = [(yuv.y(), strides.0, width, height),
+                    (yuv.u(), strides.1, width.div_ceil(2), height.div_ceil(2)),
+                    (yuv.v(), strides.2, width.div_ceil(2), height.div_ceil(2))]
+                    .map(|(data, stride, w, h)| {
+                        let mut plane = Vec::with_capacity(w * h);
+                        for row in 0..h { plane.extend_from_slice(&data[row * stride..row * stride + w]); }
+                        plane
+                    });
+                out = Some(Yuv420Frame { width, height, planes, timestamp_us: encoded.pts_us });
+            }
+        }
+        out.ok_or_else(|| CodecError::DecodeFailed("no picture in access unit".into()))
+    }
     pub fn new() -> Result<Self, CodecError> {
         let decoder = Decoder::new().map_err(|e| CodecError::DecodeFailed(e.to_string()))?;
         Ok(Self { decoder })
@@ -171,6 +202,29 @@ impl VideoDecoder for OpenH264Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_yuv_matches_rgba_and_survives_decoder_reuse() {
+        let mut encoder = OpenH264Encoder::new(60, 2_000_000).unwrap();
+        let encoded = encoder.encode(&solid_frame(30, 80, 170, 123)).unwrap().unwrap();
+        let mut decoder = OpenH264Decoder::new().unwrap();
+        let frame = decoder.decode_yuv(&encoded).unwrap();
+        assert_eq!((frame.width, frame.height, frame.timestamp_us), (64,48,123));
+        assert_eq!(frame.planes.iter().map(Vec::len).collect::<Vec<_>>(), [64*48,32*24,32*24]);
+        let saved = frame.planes.clone();
+        let _ = decoder.decode_yuv(&encoded).unwrap();
+        drop(decoder);
+        assert_eq!(frame.planes, saved);
+        let rgba = OpenH264Decoder::new().unwrap().decode(&encoded).unwrap();
+        // Independent limited-range BT.601 conversion checks U/V ordering.
+        let y = (f32::from(frame.planes[0][0])-16.0)*255.0/219.0;
+        let u = (f32::from(frame.planes[1][0])-128.0)*255.0/224.0;
+        let v = (f32::from(frame.planes[2][0])-128.0)*255.0/224.0;
+        for (expected,actual) in [y+1.402*v,y-0.344136*u-0.714136*v,y+1.772*u].into_iter().zip(&rgba.data[..3]) {
+            assert!((expected.clamp(0.0,255.0)-f32::from(*actual)).abs()<3.0);
+        }
+        assert!(OpenH264Decoder::new().unwrap().decode_yuv(&EncodedFrame {data:vec![],..encoded}).is_err());
+    }
 
     fn solid_frame(b: u8, g: u8, r: u8, ts: u64) -> Frame {
         let (w, h) = (64u32, 48u32);

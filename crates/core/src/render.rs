@@ -24,3 +24,7 @@ pub enum RenderError {
     #[error("render failed: {0}")]
     Failed(String),
 }
+
+/// Experimental renderer-owned EGL reference path; no UI framework context.
+#[cfg(all(target_os = "linux", feature = "native-gl"))]
+pub mod native_gl;

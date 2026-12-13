@@ -16,8 +16,14 @@ name = "foss-rdp-client"
 path = "src/main.rs"
 required-features = ["viewer"]
 
+[[bin]]
+name = "foss-rdp-gl-probe"
+path = "src/bin/gl_probe.rs"
+required-features = ["native-gl"]
+
 [features]
 default = ["viewer"]
+native-gl = ["foss-rdp-core/native-gl"]
 # FFI consumers need sessions, not minifb's platform-native windowing sources.
 viewer = ["dep:minifb", "dep:raw-window-handle"]
 
