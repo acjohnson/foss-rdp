@@ -197,6 +197,22 @@ final class NativeVideoFrame {
   final Uint8List rgba;
 }
 
+/// An independent native frame allocation. No session access is needed to free
+/// it, so a texture may retain it after the session disconnects.
+class OwnedNativeFrame {
+  OwnedNativeFrame._(this._api, this._frame);
+  final _NativeApi _api;
+  final ffi.Pointer<_NativeFrame> _frame;
+  bool _owned = true;
+  int get address => _frame.address;
+  int get width => _frame.ref.width;
+  int get height => _frame.ref.height;
+  void transferred() { _owned = false; }
+  void dispose() {
+    if (_owned) { _owned = false; _api._frameFree(_frame); }
+  }
+}
+
 /// One active server connection and its negotiated stream dimensions.
 final class NativeSession {
   NativeSession._(this._api, this._handle, this.width, this.height, this.fps);
@@ -208,6 +224,7 @@ final class NativeSession {
   int fps;
   bool _closed = false;
   final timings = ClientTimings();
+  Map<String, dynamic> textureDiagnostics = {};
 
   Map<String, Object?> diagnostics() {
     Map<String, dynamic>? native;
@@ -228,6 +245,7 @@ final class NativeSession {
       'closed': _closed,
       'native': native,
       'dart_flutter': timings.snapshot(),
+      'native_texture': textureDiagnostics,
     };
   }
 
@@ -247,6 +265,28 @@ final class NativeSession {
       result['height']!,
       result['fps']!,
     );
+  }
+
+  /// Zero-Dart-copy poll for the opt-in texture consumer only. The caller must
+  /// either transfer the allocation after a successful native call or free it.
+  OwnedNativeFrame? pollOwnedFrame() {
+    if (_closed) return null;
+    final out = calloc<ffi.Pointer<_NativeFrame>>();
+    final error = calloc<ffi.Pointer<ffi.Int8>>();
+    try {
+      final status = _api._poll(_handle, 0, out, error);
+      if (status == 1) return null;
+      if (status < 0) {
+        throw StateError(error.value.address == 0 ? 'Stream ended' : error.value.cast<Utf8>().toDartString());
+      }
+      width = out.value.ref.width;
+      height = out.value.ref.height;
+      return OwnedNativeFrame._(_api, out.value);
+    } finally {
+      if (error.value.address != 0) _api._stringFree(error.value);
+      calloc.free(error);
+      calloc.free(out);
+    }
   }
 
   /// Returns a copied RGBA frame, or null when no frame is queued.

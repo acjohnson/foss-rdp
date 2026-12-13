@@ -1,0 +1,14 @@
+name: foss_rdp_texture
+description: Experimental Linux native RGBA texture transport.
+version: 0.0.1
+publish_to: none
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:
+  plugin:
+    platforms:
+      linux:
+        pluginClass: FossRdpTexturePlugin

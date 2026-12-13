@@ -558,6 +558,13 @@ jobs:
           done
           python3 scripts/high-refresh-report.py
 
+      - name: Validate opt-in Linux texture pixels, ownership and throughput
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: |
+          python3 scripts/test-client-timing.py --target-fps 120 --skip-build --texture
+          python3 scripts/texture-report.py
+
       - name: Verify reconnect in actual Rust and Flutter viewers
         if: runner.os == 'Linux'
         timeout-minutes: 5
@@ -572,6 +579,14 @@ jobs:
             scripts/ci-failure-tail.sh /tmp/viewer-reconnect.log
             exit "$code"
           fi
+
+      - name: Verify opt-in texture reconnect pixels and teardown
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        env:
+          FOSS_RDP_TEST_FRONTENDS: flutter
+          FOSS_RDP_PROBE_TEXTURE: '1'
+        run: python3 scripts/test-client-reconnect.py
 
       - name: Verify retained consent in actual Rust and Flutter viewers
         if: runner.os == 'Linux'
