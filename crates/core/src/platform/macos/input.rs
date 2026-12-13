@@ -59,6 +59,7 @@ extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGMainDisplayID() -> u32;
+    fn CGEventSourceFlagsState(source: i32) -> u64;
     fn CGDisplayBounds(display: u32) -> Rect;
     fn CGDisplayIsActive(display: u32) -> bool;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut c_void;
@@ -147,6 +148,7 @@ fn flags(modifiers: u8) -> u64 {
         | ((modifiers & 2 != 0) as u64) << 18
         | ((modifiers & 4 != 0) as u64) << 19
         | ((modifiers & 8 != 0) as u64) << 20
+        | ((modifiers & 16 != 0) as u64) << 16
 }
 fn post(event: *mut c_void, modifiers: u8) -> Result<(), InputError> {
     if event.is_null() {
@@ -163,13 +165,14 @@ fn release_held(
     keys: &BTreeMap<u32, u16>,
     buttons: &BTreeSet<u32>,
     pointer: Point,
+    caps: u8,
     mut emit: impl FnMut(*mut c_void, u8) -> Result<(), InputError>,
 ) -> Result<(), InputError> {
     let mut failed = false;
     for code in keys.values() {
         failed |= emit(
             unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), *code, false) },
-            0,
+            caps,
         )
         .is_err();
     }
@@ -181,7 +184,7 @@ fn release_held(
         };
         failed |= emit(
             unsafe { CGEventCreateMouseEvent(std::ptr::null(), kind, pointer, *button) },
-            0,
+            caps,
         )
         .is_err();
     }
@@ -200,6 +203,7 @@ pub(super) struct NativeInput {
     keys: BTreeMap<u32, u16>,
     buttons: BTreeSet<u32>,
     modifiers: u8,
+    caps: u8,
     connection: Option<InputConnection>,
 }
 impl NativeInput {
@@ -223,13 +227,19 @@ impl NativeInput {
                 "captured display has empty bounds".into(),
             ));
         }
+        let caps = if unsafe { CGEventSourceFlagsState(0) } & (1 << 16) != 0 {
+            16
+        } else {
+            0
+        };
         Ok(Self {
             display,
             bounds,
             pointer: bounds.origin,
             keys: BTreeMap::new(),
             buttons: BTreeSet::new(),
-            modifiers: 0,
+            modifiers: caps,
+            caps,
             connection,
         })
     }
@@ -272,10 +282,20 @@ impl InputInjector for NativeInput {
                     Some(code) => *code,
                     None => keycode(keysym)?,
                 };
+                // CapsLock is a toggle, absent from the four wire modifier bits.
+                // Preserve its state on both down and up, rather than clearing it
+                // on every subsequent event or toggling again on auto-repeat.
+                let caps = if keysym == 0xffe5 && pressed && !self.keys.contains_key(&keysym) {
+                    self.caps ^ 16
+                } else {
+                    self.caps
+                };
+                let modifiers = (modifiers & 15) | caps;
                 post(
                     unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), code, pressed) },
                     modifiers,
                 )?;
+                self.caps = caps;
                 self.modifiers = modifiers;
                 if pressed {
                     self.keys.insert(keysym, code);
@@ -366,13 +386,13 @@ impl InputInjector for NativeInput {
         // Try releases even after cancellation/revocation; the OS may reject
         // them, but we must never silently claim a retained session is safe.
         let permitted = trusted();
-        let released = release_held(&self.keys, &self.buttons, self.pointer, post);
+        let released = release_held(&self.keys, &self.buttons, self.pointer, self.caps, post);
         permitted?;
         trusted()?;
         released?;
         self.keys.clear();
         self.buttons.clear();
-        self.modifiers = 0;
+        self.modifiers = self.caps;
         Ok(())
     }
 }
@@ -389,6 +409,7 @@ mod tests {
     fn event_flags_match_protocol_modifiers() {
         for mask in 0..16 {
             assert_eq!(flags(mask), (mask as u64) << 17);
+            assert_eq!(flags(mask | 16), ((mask as u64) << 17) | (1 << 16));
         }
     }
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -445,6 +466,7 @@ mod tests {
             &keys,
             &buttons,
             Point { x: 20.0, y: 30.0 },
+            0,
             |event, modifiers| {
                 assert_eq!(modifiers, 0);
                 assert!(!event.is_null());
@@ -466,6 +488,24 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(count, keys.len() + 5);
+        release_held(
+            &keys,
+            &buttons,
+            Point { x: 20.0, y: 30.0 },
+            16,
+            |event, modifiers| {
+                assert_eq!(
+                    modifiers, 16,
+                    "release must preserve CapsLock but no held modifiers"
+                );
+                assert!(!event.is_null());
+                unsafe {
+                    CFRelease(event);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
     }
     #[test]
     fn denied_accessibility_never_prompts() {
