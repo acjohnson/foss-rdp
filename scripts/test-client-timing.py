@@ -135,7 +135,7 @@ def run(load=False, target_fps=None, skip_build=False, encoder_preset="balanced"
                                         capture_output=True, text=True, timeout=60)
                 (output / f'{scenario}-viewer.log').write_text(result.stdout + result.stderr)
                 if result.returncode:
-                    raise RuntimeError('native Flutter probe failed: ' + result.stdout[:1800] + '\n' + result.stderr[-500:])
+                    raise RuntimeError('native Flutter probe failed: ' + result.stdout[-1800:] + '\n' + result.stderr[-1000:])
                 match = re.search(r'FRDP_CLIENT_TIMING_JSON (\{[^\n]+\})', result.stdout)
                 if not match:
                     raise RuntimeError('native Flutter probe returned no stage report')
