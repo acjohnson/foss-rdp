@@ -61,6 +61,9 @@ class ClientTimings {
   final pollAndCopy = TimingDistribution();
   final rgbaCopy = TimingDistribution();
   final rgbaToImageCallback = TimingDistribution();
+  final imageReadyToFrameEnd = TimingDistribution();
+  int imagesSubmittedToFramework = 0;
+  int imagesSupersededBeforeFrameEnd = 0;
   final flutterBuild = TimingDistribution();
   final flutterRaster = TimingDistribution();
   final flutterTotalSpan = TimingDistribution();
@@ -82,6 +85,9 @@ class ClientTimings {
     'poll_and_copy': pollAndCopy.snapshot(),
     'rgba_copy': rgbaCopy.snapshot(),
     'rgba_to_ui_image_callback': rgbaToImageCallback.snapshot(),
+    'image_ready_to_framework_frame_end': imageReadyToFrameEnd.snapshot(),
+    'images_submitted_to_framework': imagesSubmittedToFramework,
+    'images_superseded_before_frame_end': imagesSupersededBeforeFrameEnd,
     'viewer_active_flutter_build': flutterBuild.snapshot(),
     'viewer_active_flutter_raster': flutterRaster.snapshot(),
     'viewer_active_flutter_total_span': flutterTotalSpan.snapshot(),
@@ -110,5 +116,42 @@ class FrameTimingsSubscription {
     if (_closed) return;
     _closed = true;
     _remove(_callback);
+  }
+}
+
+/// Latest image ready -> framework post-frame callback, not raster/scanout.
+/// One callback and timestamp per viewer, even if several images replace each
+/// other before a frame ends. A closed viewer never attributes late callbacks.
+class ImageFrameSubmission {
+  ImageFrameSubmission(this.metrics, {required this.nowMicroseconds,
+    required this.schedule});
+
+  final ClientTimings metrics;
+  final int Function() nowMicroseconds;
+  final void Function(void Function()) schedule;
+  int? _readyAt;
+  bool _closed = false;
+
+  void imageReady() {
+    if (_closed) return;
+    final pending = _readyAt != null;
+    if (pending) metrics.imagesSupersededBeforeFrameEnd++;
+    _readyAt = nowMicroseconds();
+    if (pending) return;
+    schedule(() {
+      if (_closed) return;
+      final ready = _readyAt;
+      _readyAt = null;
+      if (ready == null) return;
+      final elapsed = nowMicroseconds() - ready;
+      if (elapsed < 0) return;
+      metrics.imageReadyToFrameEnd.observeMicroseconds(elapsed);
+      metrics.imagesSubmittedToFramework++;
+    });
+  }
+
+  void dispose() {
+    _closed = true;
+    _readyAt = null;
   }
 }

@@ -131,6 +131,7 @@ Future<void> main() async {
         if ((native['decode']['samples'] as int) < 3 ||
             (native['decoded_queue_residence']['samples'] as int) < 3 ||
             ((dart['rgba_copy'] as Map)['samples'] as int) < 3 ||
+            ((dart['image_ready_to_framework_frame_end'] as Map)['samples'] as int) < 3 ||
             ((dart['rgba_to_ui_image_callback'] as Map)['samples'] as int) <
                 3) {
           throw StateError('missing client stage samples');
