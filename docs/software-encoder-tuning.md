@@ -62,3 +62,52 @@ Rust-path benefit.
 CI uploads `encoder-tuning-evidence` (matrix, selection, full comparison, live
 reports and logs), including on failure. Applicable final validation/results
 are recorded below and in the PR rather than inferred from configuration names.
+
+## Measured decision
+
+CI [49165048268](https://github.com/acjohnson/foss-rdp/actions/runs/49165048268)
+passed all applicable Linux/Windows, Flutter, Android, Linux-hosted Apple and
+release-inventory gates. Local Python report/accounting tests: 132 passed.
+Controlled 720p fixture medians on that Linux runner:
+
+| Usage / requested threads | Tiles decoded outputs / encode second | Text decoded outputs / encode second | Quality/coverage/bytes eligible |
+|---|---:|---:|---|
+| camera / auto | 37.90 | 81.40 | yes (baseline) |
+| camera / 1 | 38.03 | 81.42 | yes |
+| camera / 2 | 37.94 | 80.87 | yes |
+| screen / auto | 42.96 | 47.79 | **no**: text edge/ink error |
+| screen / 1 | 43.00 | 47.80 | **no**: text edge/ink error |
+| screen / 2 | 43.14 | 47.65 | **no**: text edge/ink error |
+
+All three rounds agreed on emission/bytes: camera tiles 48/48, four IDRs,
+797,798 bytes; camera text 43/48, two IDRs, 637,170 bytes. Screen tiles
+48/48, **48 IDRs**, 562,554 bytes; screen text 47/48, two IDRs, 407,862 bytes.
+All-intra output is a legitimate measured codec decision on the abrupt tile
+fixture, not an audit failure or something to discard. Text overall RGB MAE
+was camera 1.253 vs screen 1.691; common-output edge and foreground errors
+failed the declared relative gates in every screen-content round. Screen
+emitted more text outputs but took substantially longer, so reduced skipping
+is not misreported as a speedup. Requested camera thread settings produced
+identical byte counts/quality and essentially unchanged speed; effective
+parallelism is not established.
+
+Camera/1 was selected for diagnostic live verification with worse-fixture
+paired median ratio **0.99992×**, not the required 1.10×. An earlier passing
+run [49163403687](https://github.com/acjohnson/foss-rdp/actions/runs/49163403687)
+selected camera/2 at only 1.00452×, illustrating noise rather than a stable
+thread-count win. Its live baseline/camera-2 results were:
+
+| Target | Baseline decoded / window consumed Hz | Camera/2 decoded / window consumed Hz |
+|---|---:|---:|
+| 60 | 59.75 / 56.26 | 54.51 / 51.08 |
+| 90 | 78.82 / 75.15 | 77.03 / 73.73 |
+| 120 | 76.94 / 72.79 | 76.66 / 73.31 |
+
+At target 120 the server used about 0.996 CPU cores in both sessions; viewer
+CPU was 0.400 vs 0.411 cores. These are sequential live windows, not identical
+frames or a physical display measurement. **Neither usage nor the bounded
+thread setting demonstrates a useful software throughput improvement.** Keep
+camera/auto/balanced defaults. The opt-ins remain for reproducible diagnosis;
+no 120 fps or newly effective encoder parallelism is claimed. The next server
+experiment must examine a different bottleneck/parallelism mechanism rather
+than assuming screen-content mode or this thread knob solves it.

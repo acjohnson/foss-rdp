@@ -558,7 +558,7 @@ jobs:
           path: rust-viewer-results/
           if-no-files-found: warn
 
-      - name: Controlled software encoder usage and thread audit; live best-candidate verification
+      - name: Controlled software encoder usage and thread audit
         if: runner.os == 'Linux'
         timeout-minutes: 8
         run: |
@@ -569,7 +569,10 @@ jobs:
             exit 1
           }
           python3 scripts/encoder-tuning-report.py encoder-tuning-results
-          python3 scripts/test-encoder-tuning-live.py
+      - name: Live software encoder baseline and selected candidate at 60/90/120
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: python3 scripts/test-encoder-tuning-live.py
       - name: Upload software encoder tuning evidence
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
