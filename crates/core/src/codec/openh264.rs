@@ -300,7 +300,13 @@ mod tests {
                 }
                 let expected = expected.unwrap();
                 assert_eq!(frame.data.len(), expected.len());
-                for (a, b) in frame.data.chunks_exact(4).zip(expected.chunks_exact(4)) {
+                for (a, b) in frame
+                    .data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(expected.as_chunks::<4>().0)
+                {
                     assert_eq!(a[3], 255);
                     for channel in 0..3 {
                         assert!(
