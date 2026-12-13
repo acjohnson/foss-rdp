@@ -214,7 +214,14 @@ void *foss_sck_open(uint32_t displayID, int audio) {
         capture.stream = [[NSClassFromString(@"SCStream") alloc] initWithFilter:filter configuration:config delegate:capture];
         NSError *error = nil;
         dispatch_queue_t queue = dispatch_queue_create("io.github.foss-rdp.sck", DISPATCH_QUEUE_SERIAL);
-        if (!capture.stream || ![capture.stream addStreamOutput:capture type:audio ? 1 : 0 sampleHandlerQueue:queue error:&error]) return NULL;
+        if (!capture.stream) return NULL;
+        if (![capture.stream addStreamOutput:capture type:audio ? 1 : 0 sampleHandlerQueue:queue error:&error]) {
+            /* No capture was started; break ownership even if the runtime
+             * retains its delegate. A rejected audio output must not leak a
+             * capture/stream cycle on each negotiation attempt. */
+            capture.stream = nil;
+            return NULL;
+        }
         dispatch_semaphore_t started = dispatch_semaphore_create(0);
         __block BOOL success = NO;
         [capture.stream startCaptureWithCompletionHandler:^(NSError *failure) { success = !failure; dispatch_semaphore_signal(started); }];
