@@ -1,18 +1,20 @@
 //! Native macOS server backends. CoreGraphics capture is synchronous and
 //! requires pre-granted Screen Recording permission. ScreenCaptureKit and
-//! Accessibility-authorized input remain separate parity work.
+//! Accessibility-authorized input are opt-in native backends.
 
 #[cfg(feature = "macos-server")]
 mod capture;
 #[cfg(feature = "macos-server")]
 mod input;
+#[cfg(feature = "macos-server")]
+pub mod screenkit;
 
 use crate::capture::{Capture, CaptureError};
 use crate::input::{InputError, InputInjector};
 
 /// Available macOS capture backends, best first.
 #[cfg(feature = "macos-server")]
-pub const BACKENDS: &[&str] = &["coregraphics"];
+pub const BACKENDS: &[&str] = &["coregraphics", "screenkit"];
 #[cfg(not(feature = "macos-server"))]
 pub const BACKENDS: &[&str] = &[];
 
@@ -22,6 +24,9 @@ pub fn create_capture(
     backend: Option<&str>,
     display: u32,
 ) -> Result<Box<dyn Capture>, CaptureError> {
+    if backend == Some("screenkit") {
+        return Ok(Box::new(screenkit::ScreenCapture::open(display)?));
+    }
     if backend.is_some_and(|name| name != "coregraphics") {
         return Err(CaptureError::Failed(format!(
             "unknown macOS capture backend: {}",

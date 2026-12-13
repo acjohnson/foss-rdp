@@ -1,22 +1,41 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use foss_rdp_protocol::audio::AudioPacket;
 use foss_rdp_protocol::{audio::AUDIO_FORMAT, ServerMessage};
 use tokio::sync::mpsc;
+#[cfg(target_os = "linux")]
+type NativeCapture = foss_rdp_core::audio::PulseCapture;
+#[cfg(target_os = "macos")]
+type NativeCapture = foss_rdp_core::platform::macos::screenkit::SystemAudioCapture;
+
+pub fn available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        true
+    }
+    #[cfg(target_os = "macos")]
+    {
+        foss_rdp_core::platform::macos::screenkit::audio_available()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        false
+    }
+}
 
 #[derive(Default)]
 pub struct AudioSession {
-    #[cfg(target_os = "linux")]
-    capture: Option<foss_rdp_core::audio::PulseCapture>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    capture: Option<NativeCapture>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     sequence: u64,
 }
 impl AudioSession {
     pub fn active(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.capture.is_some()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             false
         }
@@ -27,27 +46,34 @@ impl AudioSession {
             return Err("unsupported audio format".into());
         }
         let monitor = monitor.ok_or("system audio is disabled on the server")?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            self.capture =
-                Some(foss_rdp_core::audio::PulseCapture::open(monitor).map_err(|e| e.to_string())?);
+            #[cfg(target_os = "linux")]
+            {
+                self.capture = Some(NativeCapture::open(monitor).map_err(|e| e.to_string())?);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = monitor;
+                self.capture = Some(NativeCapture::open().map_err(|e| e.to_string())?);
+            }
             self.sequence = 0;
             Ok(())
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = monitor;
-            Err("audio capture is Linux-only".into())
+            Err("system-output audio unavailable on this platform".into())
         }
     }
     pub fn stop(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.capture = None;
         }
     }
     pub fn tick(&mut self, tx: &mpsc::Sender<ServerMessage>) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(capture) = &mut self.capture {
             // Native Pulse capture can arrive in multi-packet bursts. Preserve
             // all complete packets in order while the bounded writer has room;
@@ -69,7 +95,7 @@ impl AudioSession {
                 }
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let _ = tx;
         Ok(())
     }

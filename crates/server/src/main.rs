@@ -180,6 +180,7 @@ async fn handle_client_with_leases(
                     audio: config
                         .audio_monitor
                         .as_ref()
+                        .filter(|_| audio::available())
                         .map(|_| foss_rdp_protocol::audio::AUDIO_FORMAT.to_owned()),
                 })
                 .await

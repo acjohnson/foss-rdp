@@ -1,0 +1,168 @@
+//! Public-API ScreenCaptureKit bridge. Runtime-loaded so absence on older or
+//! compatibility runtimes is a hard, explicit error rather than a fake stream.
+use super::capture;
+use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat, WaylandMonitor};
+use std::{ffi::c_void, ptr::NonNull};
+extern "C" {
+    fn foss_sck_available(audio: i32) -> i32;
+    fn foss_sck_open(display: u32, audio: i32) -> *mut c_void;
+    fn foss_sck_video(
+        handle: *mut c_void,
+        pixels: *mut *mut u8,
+        width: *mut u32,
+        height: *mut u32,
+        length: *mut usize,
+    ) -> i32;
+    fn foss_sck_audio(handle: *mut c_void, packet: *mut u8) -> i32;
+    fn foss_sck_free(pixels: *mut c_void);
+    fn foss_sck_close(handle: *mut c_void);
+}
+struct Handle(NonNull<c_void>);
+// The bridge serializes native callbacks and reads with NSCondition. Ownership
+// moves to one server worker; no Rust reference is retained by Objective-C.
+unsafe impl Send for Handle {}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            foss_sck_close(self.0.as_ptr());
+        }
+    }
+}
+impl Handle {
+    fn open(display: u32, audio: bool) -> Result<Self, CaptureError> {
+        capture::permission()?;
+        if unsafe { foss_sck_available(i32::from(audio)) } == 0 {
+            return Err(CaptureError::Failed(
+                "ScreenCaptureKit runtime unavailable (audio requires macOS 13+)".into(),
+            ));
+        }
+        NonNull::new(unsafe { foss_sck_open(display, i32::from(audio)) }).map(Self)
+            .ok_or_else(|| CaptureError::Failed("ScreenCaptureKit startup failed or timed out; authorize Screen Recording locally".into()))
+    }
+}
+pub(super) struct ScreenCapture {
+    handle: Handle,
+    display: u32,
+    dimensions: (u32, u32),
+    pending: Option<Frame>,
+}
+impl ScreenCapture {
+    pub(super) fn open(index: u32) -> Result<Self, CaptureError> {
+        let display = capture::display_id(index)?;
+        let mut capture = Self {
+            handle: Handle::open(display, false)?,
+            display,
+            dimensions: (0, 0),
+            pending: None,
+        };
+        let first = capture.capture()?;
+        capture.pending = Some(first);
+        Ok(capture)
+    }
+}
+impl Capture for ScreenCapture {
+    fn backend_name(&self) -> &'static str {
+        "screenkit"
+    }
+    fn dimensions(&self) -> (u32, u32) {
+        self.dimensions
+    }
+    fn wayland_monitor(&self) -> Option<WaylandMonitor> {
+        capture::monitor(self.display)
+    }
+    fn capture(&mut self) -> Result<Frame, CaptureError> {
+        capture::permission()?;
+        if let Some(frame) = self.pending.take() {
+            return Ok(frame);
+        }
+        let mut pixels = std::ptr::null_mut();
+        let (mut width, mut height, mut length) = (0, 0, 0);
+        let result = unsafe {
+            foss_sck_video(
+                self.handle.0.as_ptr(),
+                &mut pixels,
+                &mut width,
+                &mut height,
+                &mut length,
+            )
+        };
+        struct Buffer(*mut u8);
+        impl Drop for Buffer {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe {
+                        foss_sck_free(self.0.cast());
+                    }
+                }
+            }
+        }
+        let pixels = Buffer(pixels);
+        let layout = crate::platform::macos_frame::packed_layout(width as usize, height as usize);
+        if result != 1
+            || pixels.0.is_null()
+            || !matches!(layout, Ok((_, _, _, bytes)) if bytes == length)
+        {
+            return Err(CaptureError::DisplayUnavailable(
+                "ScreenCaptureKit stopped, timed out, or returned invalid frame geometry".into(),
+            ));
+        }
+        let stride = width as usize * 4;
+        let data = unsafe { std::slice::from_raw_parts(pixels.0, length) }.to_vec();
+        self.dimensions = (width, height);
+        Ok(Frame {
+            width,
+            height,
+            stride,
+            data,
+            format: PixelFormat::Bgra8,
+            timestamp_us: now_us(),
+        })
+    }
+}
+pub struct CapturedAudio {
+    pub data: Vec<u8>,
+    pub sample_time_us: Option<u64>,
+}
+pub struct SystemAudioCapture {
+    handle: Handle,
+}
+/// Availability does not request permission or open any capture stream.
+pub fn audio_available() -> bool {
+    unsafe { foss_sck_available(1) != 0 }
+}
+impl SystemAudioCapture {
+    pub fn open() -> Result<Self, CaptureError> {
+        let display = capture::display_id(0)?;
+        Ok(Self {
+            handle: Handle::open(display, true)?,
+        })
+    }
+    pub fn read_packet(&mut self) -> Result<Option<CapturedAudio>, CaptureError> {
+        capture::permission()?;
+        let mut data = vec![0u8; foss_rdp_protocol::audio::AUDIO_PACKET_BYTES];
+        match unsafe { foss_sck_audio(self.handle.0.as_ptr(), data.as_mut_ptr()) } {
+            1 => Ok(Some(CapturedAudio {
+                data,
+                sample_time_us: None,
+            })),
+            0 => Ok(None),
+            _ => Err(CaptureError::Failed(
+                "ScreenCaptureKit system-output audio stopped".into(),
+            )),
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn absent_runtime_does_not_become_a_fake_capture() {
+        if unsafe { foss_sck_available(0) } == 0 {
+            assert!(!audio_available());
+            assert!(matches!(
+                Handle::open(0, false),
+                Err(CaptureError::Failed(_)) | Err(CaptureError::PermissionDenied(_))
+            ));
+        }
+    }
+}
