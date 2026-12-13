@@ -59,6 +59,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(filter)
         .init();
 
+    if config.request_capture_permission {
+        #[cfg(target_os = "macos")]
+        platform::macos::request_capture_permission()?;
+        #[cfg(not(target_os = "macos"))]
+        return Err("capture permission requests are macOS-only".into());
+    }
     let listener = TcpListener::bind(&config.address).await?;
     info!("foss-rdp server listening on {}", listener.local_addr()?);
     warn!("server connections are unauthenticated and unencrypted; use only on a trusted network");

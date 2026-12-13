@@ -27,6 +27,7 @@ struct Rect {
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
     fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
     fn CGDisplayCreateImage(display: u32) -> *mut c_void;
     fn CGImageGetWidth(image: *mut c_void) -> usize;
@@ -80,6 +81,17 @@ fn permission() -> Result<(), CaptureError> {
         Err(CaptureError::PermissionDenied(
             "Enable Screen Recording for the server/terminal in System Settings, then restart it"
                 .into(),
+        ))
+    }
+}
+
+/// Only a local, explicit server startup option may invoke a consent dialog.
+pub(super) fn request_permission() -> Result<(), CaptureError> {
+    if unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() } {
+        permission()
+    } else {
+        Err(CaptureError::PermissionDenied(
+            "Screen Recording request declined; grant access locally and restart the server".into(),
         ))
     }
 }

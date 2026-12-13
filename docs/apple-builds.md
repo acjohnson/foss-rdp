@@ -768,11 +768,73 @@ screen points. Empty, overflowing and excessive (>512 MiB) frames fail closed;
 native image/context/color-space ownership is scoped to each attempt.
 
 This synchronous legacy API is a baseline, not the planned asynchronous
-ScreenCaptureKit/damage/system-audio implementation. Display capture with granted
-permission and full native server-to-client streaming have not yet been qualified.
+ScreenCaptureKit/damage/system-audio implementation. Real desktop capture with granted permission and server-to-client streaming
+now have Linux-hosted compatibility-runtime acceptance (see the next section);
+this is not Apple-runtime or full host-parity qualification.
 Native input remains unimplemented. The supplemental Darwin core suite exercises
 real bitmap conversion with asymmetric padded BGRA and RGBA images; these are
 explicit conversion fixtures, not substitute desktop capture evidence. The
 isolated runtime also requires actual denied-permission handling without a grant.
 The Linux/Windows client and server behavior is unchanged. Physical Apple testing
 remains deferred; no macOS-hosted runner is introduced.
+
+
+## Real macOS server streaming acceptance (Linux x86 host)
+
+The next acceptance gate runs the actual `x86_64-apple-darwin` server under
+Darling and connects the production Linux FFI client/decoder. A genuine isolated
+Sway desktop presents animated asymmetric Wayland SHM quadrants. Real
+`xdg-desktop-portal-wlr` consent and PipeWire buffers feed CoreGraphics snapshots,
+the server's normal BGRA conversion and OpenH264 encoder, and the client's normal
+H.264 decoder. This is not a bitmap fixture substituted for desktop capture.
+
+The gate requires denial without a local grant; three decoded frames on each of
+three connections with changed source palettes; correct dimensions, colors and
+row orientation; invalid-display rejection; and released server stream workers.
+The source is replaced and presented between connections to reject stale replay.
+An independent native Linux control exercises three real capture snapshots before
+the Darwin server. JSON reports and logs are retained as workflow artifacts.
+
+`--request-capture-permission` is an explicit macOS-only local startup action,
+executed before binding the listening socket. It is neither an environment toggle
+nor a remotely callable permission request. Default capture only preflights access.
+
+### Disposable compatibility-runtime extension
+
+The pinned Darling distribution disables its optional PipeWire backend. CI builds
+that genuine pinned backend into an isolated host library and adds a typed
+Mach-O-to-ELF CoreGraphics bridge; it does **not** patch shipped executables or
+release frameworks. Consent, portal sessions and source pixels remain real.
+Runtime-only repairs are kept explicit in `extend-screen-capture.sh`:
+
+- typed calls invoke the actual permission APIs, rather than treating a symbol
+  resolver's returned function address as an API result;
+- missing xdpw SHM readable flags otherwise result in `PROT_NONE` mappings;
+  read-only repair requires a readable regular-file FD and a validated range;
+- new sources open a fresh PipeWire remote on the **same authorized portal
+  session**, rather than reusing a duplicated, already-disconnected socket;
+- streams use the authorized portal core, not an unrelated default connection.
+
+The compatibility adapter intentionally retains one authorized source for the
+server process: the pinned xdpw backend does not reliably restart a stopped source
+on its cached portal session. Each snapshot waits for a **new** source callback
+and clears the destination pointer before returning; it never replays a cached
+frame. Process-scoped source/consent retention is not evidence of per-session
+portal teardown or permission-revocation handling. The tested cleanup boundary
+is the production stream worker and per-attempt CoreGraphics image resources.
+
+A separate compiled regression control checks SHM mapping bounds/protection;
+those synthetic guard tests are not counted as desktop-streaming evidence.
+
+This gate does **not** qualify Apple's permission UI/revocation semantics, ARM64
+execution, physical hardware, multi-display hotplug, resizing during a stream,
+Accessibility-authorized input or native system audio. Native input, asynchronous
+ScreenCaptureKit and Flutter feature parity remain tracked work. Hardware testing
+is deferred; all Apple pipeline work remains on Linux runners.
+
+The first passing native gate is
+[run 49040726478](https://github.com/acjohnson/foss-rdp/actions/runs/49040726478)
+(revision `e0c98f3`): 68 actual Darwin tests, the real capture/encode/decode gate,
+viewer/retained-session controls and the ARM64 executable/static-signature audit
+passed. The ARM64 audit is not ARM64 execution. Integrated CI for the final PR
+revision remains required in addition to this focused run.

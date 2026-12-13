@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 output="$(cd "${1:?output directory}" && pwd)"
+# Keep the host bridge's runtime socket directory stable from Darling startup.
+export XDG_RUNTIME_DIR="$(mktemp -d /tmp/foss-darwin-runtime.XXXXXX)"
+chmod 700 "$XDG_RUNTIME_DIR"
 # Genuine upstream compositor fallback: Vulkan/Metal render -> OpenGL layer
 # composition, rather than a direct native-window swapchain under Xvfb.
 # This preference only exists inside the disposable compatibility runtime.
@@ -34,6 +37,8 @@ for index,exe in enumerate(sorted(set(executables))):
     (out/f'darwin-suite-{index}.log').write_text(text)
     print(text,flush=True)
     counts=re.search(r'test result: ok\. ([1-9][0-9]*) passed; (0) failed; ([0-9]+) ignored;',text)
+    if result.returncode!=0 or not counts:
+        print('::error::Actual Darwin suite '+str(exe)+': '+text[-2500:].replace('%','%25').replace('\n','%0A').replace('\r','%0D'),flush=True)
     assert result.returncode==0 and counts, 'actual Darwin test suite did not pass'
     if exe.name.startswith('foss_rdp_core-'):
         assert 'CG_CAPTURE_NATIVE_DENIAL_CHECKED' in text, 'native permission-denial branch was not exercised'
@@ -58,3 +63,5 @@ export FOSS_RDP_TEST_FRONTENDS=rust
 export FOSS_RDP_TEST_RUST_COMMAND="[\"darling\",\"shell\",\"/Volumes/SystemRoot$PWD/target/x86_64-apple-darwin/release/foss-rdp-client\"]"
 python3 -u scripts/test-client-reconnect.py
 python3 -u scripts/test-client-reconnect.py --retain
+
+python3 -u scripts/apple/test-darwin-server.py "$output"

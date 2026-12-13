@@ -40,6 +40,12 @@ pub fn create_capture(
     ))
 }
 
+/// Explicit local startup consent; never called by a network request.
+#[cfg(feature = "macos-server")]
+pub fn request_capture_permission() -> Result<(), CaptureError> {
+    capture::request_permission()
+}
+
 /// Create the macOS input injector backend.
 pub fn create_input_injector(backend: Option<&str>) -> Result<Box<dyn InputInjector>, InputError> {
     let _requested = backend;
