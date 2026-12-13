@@ -72,3 +72,37 @@ FOSS_RDP_TEST_FRONTENDS=flutter FOSS_RDP_PROBE_TEXTURE=1 python3 scripts/test-cl
 
 All evidence stays under `client-timing-results` in the existing CI artifact.
 The opt-in probe uses the production ViewerPage/plugin, not substituted pixels.
+
+## Reusable-storage investigation (PR 46 follow-up)
+
+A second Linux backend was implemented and exercised in CI using `FlTextureGL`:
+one `glTexImage2D` allocation per size, `glTexSubImage2D` for new frames, and
+cached texture reuse on repeat raster requests. It kept CPU RGBA ownership in
+the native frame slot, bypassing Dart image construction just like the existing
+pixel-buffer path. It was not zero-copy or hardware decoding.
+
+**The backend was removed, not shipped.** The experiment used a separate
+realized GDK context for deletion, rather than stealing Flutter's raster context
+on the GTK thread. Actual engine execution failed the GL resource cleanup gate:
+`live_gl_names: 1, cleanup_failures: 1`. A shared window context alone was not
+sufficient to demonstrate safe cleanup on this engine/backend. The public
+`FlTextureGL` API has no renderer-context destruction callback. Removing the
+implementation avoids accepting a known resource leak or deleting names from
+an unverified GL namespace. Do not resurrect this design without a proven
+context-sharing/destruction mechanism and lifecycle gates.
+
+CI run **49074146902** did verify correct composited changing pixels, zero Dart
+copies/UI-image callbacks, **one storage allocation and 236 subimage uploads**.
+At 16.179 seconds it reported 237 native frame acquisitions (~14.65 Hz), 461
+decoded frames (~28.49 Hz), and 61 cached raster calls. These are software-runner
+client-stage endpoints, not physical presentation. The session failed teardown;
+it is **negative experimental evidence**, not an accepted performance result or
+an apples-to-apples speed comparison. Run **49073153423** independently failed
+the same cleanup gate. Neither run establishes a throughput or CPU improvement.
+
+The existing default-off pixel-buffer backend remains unchanged. Further work
+should establish a renderer-owned GL cleanup hook (or supported engine texture
+lifecycle API) before another GL-storage experiment; allocation avoidance alone
+has not demonstrated progress toward 120 fps. Encoding also remains over the
+8.33 ms budget in the measured 720p software fixture. Changing the default or
+claiming 120 fps from these results would be unjustified.
