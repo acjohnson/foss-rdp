@@ -77,11 +77,14 @@ jobs:
           python3 - <<'PYREPORT'
           import json
           from pathlib import Path
+          summaries = []
           for path in Path('keyboard-results').glob('*/results.json'):
               report = json.loads(path.read_text())
               summary = {'source': report['source'], 'renderer': report.get('renderer', 'software'), 'passed': len(report['passed']), 'failures': report['failures']}
-              level = 'error' if summary['failures'] else 'notice'
-              print(f'::{level}::Keyboard matrix ' + json.dumps(summary)[:5500])
+              summaries.append(summary)
+          assert {(r['source'], r['renderer']) for r in summaries} == {(s, r) for s in ('x11', 'wayland') for r in ('software', 'gl-rgba', 'gl-yuv')}, summaries
+          assert all(r['passed'] == 119 and not r['failures'] for r in summaries), summaries
+          print('::notice::Keyboard matrix ' + json.dumps(summaries))
           PYREPORT
           exit "$status"
       - uses: actions/upload-artifact@v4

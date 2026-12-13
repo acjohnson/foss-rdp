@@ -101,10 +101,11 @@ FOSS_RDP_RUST_RENDERER=gl-rgba target/release/foss-rdp-client --host SERVER
 FOSS_RDP_RUST_RENDERER=software target/release/foss-rdp-client --host SERVER
 ```
 
-Both GL modes currently require a Linux **X11** minifb window. An unsupported
+At the PR 47 milestone both GL modes required a Linux **X11** minifb window.
+PR 48 adds native Wayland as described below. An unsupported
 backend or unavailable/mismatched EGL visual fails explicitly, not silently
 into a different benchmark path. On a Wayland desktop XWayland can be selected
-with `WAYLAND_DISPLAY=`; native Wayland EGL integration is not implemented.
+with `WAYLAND_DISPLAY=`; native Wayland EGL was not implemented in PR 47 (now added in PR 48).
 No GPU codec is used. Normal builds do not require the feature or EGL headers.
 
 The GL window uses the minifb Xlib display/window, chooses an EGL config matching
@@ -203,4 +204,13 @@ on an isolated Xvfb to avoid desktop recursion; the keyboard phase separately
 uses the production Wayland capture/input server. Artifacts stay in
 `forky-keyboard-evidence` under each native renderer's `budgie-native-gl` folder.
 This is automated headless software-Mesa coverage, not hardware/scanout or an
-FPS improvement claim. Final validation/results pending.
+FPS improvement claim.
+
+At 85b3235, Forky **49136843615** passed all six 119-case renderer/input
+combinations and both actual Budgie native-GL presentation suites: asymmetric
+pixels, configure/resize, production restart, fresh colors after generation two,
+retained capture/control resources and explicit close. Main CI validation and
+final revision checks are recorded in the PR. Native Wayland builds additionally
+require `libwayland-dev` / the Wayland EGL development library; no new dependency
+is imposed on default builds. The finite reference Xvfb now uses `-noreset` so
+last-client disconnects between EGL lifecycle rounds cannot reset its server.

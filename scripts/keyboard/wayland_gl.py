@@ -91,13 +91,14 @@ def run(h):
             time.sleep(.5)
             first=h.wait(lambda:screenshot(prefix+'-initial',[34,102,170]),'Budgie native EGL composition')
             # Unfullscreen/fullscreen delivers actual xdg-shell configure sizes.
+            before_resize=len(re.findall(r'RUST_SURFACE_SIZE (\d+ \d+)',log(prefix+'-viewer')))
             control('focus',app)
             # wlrctl has set-fullscreen but no unset-fullscreen action. A
             # fixture-only labwc W-F11 binding requests the real configure.
             edge(133,1); edge(95,1); edge(95,0); edge(133,0)
             time.sleep(.5)
             control('fullscreen',app)
-            h.wait(lambda:len(set(re.findall(r'RUST_SURFACE_SIZE (\d+ \d+)',log(prefix+'-viewer'))))>=2,'Wayland configure resize')
+            h.wait(lambda:len(re.findall(r'RUST_SURFACE_SIZE (\d+ \d+)',log(prefix+'-viewer')))>=before_resize+2,'Wayland configure resize transitions')
             h.wait(lambda:screenshot(prefix+'-resized',[34,102,170]),'post-configure composition')
             control('focus',app)
             edge(38,1); edge(38,0)
@@ -121,6 +122,7 @@ def run(h):
             timing=json.loads(match[1])
             assert timing['window_backend']=='wayland' and timing['backend']==h.RENDERER
             assert timing['gl_cleanup']=='closed_on_owner_before_window'
+            assert timing['unique_frames'] >= 3 and timing['native']['decode_errors'] == 0
             if retain:
                 h.wait(lambda:'stream worker released' in log(prefix+'-server-1'),'retained resources explicit close')
                 transcript=log(prefix+'-server-1')
