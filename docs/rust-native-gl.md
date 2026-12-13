@@ -101,10 +101,11 @@ FOSS_RDP_RUST_RENDERER=gl-rgba target/release/foss-rdp-client --host SERVER
 FOSS_RDP_RUST_RENDERER=software target/release/foss-rdp-client --host SERVER
 ```
 
-Both GL modes currently require a Linux **X11** minifb window. An unsupported
+At the PR 47 milestone both GL modes required a Linux **X11** minifb window.
+PR 48 adds native Wayland as described below. An unsupported
 backend or unavailable/mismatched EGL visual fails explicitly, not silently
 into a different benchmark path. On a Wayland desktop XWayland can be selected
-with `WAYLAND_DISPLAY=`; native Wayland EGL integration is not implemented.
+with `WAYLAND_DISPLAY=`; native Wayland EGL was not implemented in PR 47 (now added in PR 48).
 No GPU codec is used. Normal builds do not require the feature or EGL headers.
 
 The GL window uses the minifb Xlib display/window, chooses an EGL config matching
@@ -172,3 +173,44 @@ capture/encode pipeline remains the next independent profiling target. Do not
 switch defaults or resume Flutter GL integration on a claimed performance win.
 The tested EGL ownership and interactive integration are retained as opt-in
 infrastructure, unlike the rejected leaking Flutter implementation.
+
+## Native Wayland EGL follow-up (PR 48)
+
+The Linux `native-gl` experiment now accepts **native Wayland** window/display
+handles as well as X11. `FOSS_RDP_RUST_RENDERER=gl-yuv` (or `gl-rgba`) selects
+the same software decoder/output mode as before. Keep `WAYLAND_DISPLAY` set for
+native Wayland; no XWayland fallback is needed. The process reports
+`RUST_WINDOW_BACKEND wayland` so tests cannot confuse native Wayland with X11.
+The portable renderer remains default; Flutter and server encoding are unchanged.
+
+Wayland uses an explicitly selected `EGL_PLATFORM_WAYLAND_EXT` display and an
+owned `wl_egl_window` wrapping minifb's real system-backed `wl_surface`. Surface
+geometry and decoded texture geometry remain separate: compositor configures
+resize `wl_egl_window`, while stream size changes reallocate textures. A narrow
+vendored minifb hook acknowledges the newest xdg-shell configure **before**
+`eglSwapBuffers` commits it, without pumping input or attaching SHM content.
+The GL window is resizable, minifb automatic presentation is disabled, and only
+`update()` is used for input dispatch. GL objects/EGL surface/context and native
+EGL window are destroyed on the owner thread before minifb's borrowed surface
+and display. There is no borrowed Flutter context or new hardware codec.
+
+Forky CI retains software X11/Wayland and X11 GL tests, and adds native Wayland
+GL-RGBA and GL-YUV full keyboard cases. Both native GL modes additionally run
+on the **actual Budgie 10.10-or-newer session**, with DISPLAY absent, compositor
+screenshots, asymmetric orientation markers, fullscreen/unfullscreen configure
+and resize, production-server restart and retained TCP/input resumption, fresh
+post-reconnect colors and explicit owner-thread cleanup. Pixel-test capture is
+on an isolated Xvfb to avoid desktop recursion; the keyboard phase separately
+uses the production Wayland capture/input server. Artifacts stay in
+`forky-keyboard-evidence` under each native renderer's `budgie-native-gl` folder.
+This is automated headless software-Mesa coverage, not hardware/scanout or an
+FPS improvement claim.
+
+At 85b3235, Forky **49136843615** passed all six 119-case renderer/input
+combinations and both actual Budgie native-GL presentation suites: asymmetric
+pixels, configure/resize, production restart, fresh colors after generation two,
+retained capture/control resources and explicit close. Main CI validation and
+final revision checks are recorded in the PR. Native Wayland builds additionally
+require `libwayland-dev` / the Wayland EGL development library; no new dependency
+is imposed on default builds. The finite reference Xvfb now uses `-noreset` so
+last-client disconnects between EGL lifecycle rounds cannot reset its server.

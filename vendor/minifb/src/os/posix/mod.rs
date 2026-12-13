@@ -45,6 +45,16 @@ pub enum Window {
 }
 
 impl Window {
+    #[cfg(target_os = "linux")]
+    pub fn prepare_external_gl(&mut self) {
+        match self {
+            #[cfg(feature = "wayland")]
+            Self::Wayland(window) => window.prepare_external_gl(),
+            #[cfg(feature = "x11")]
+            Self::X11(_) => {},
+        }
+    }
+
     #[cfg(all(feature = "x11", feature = "wayland"))]
     pub fn new(name: &str, width: usize, height: usize, opts: WindowOptions) -> Result<Window> {
         // Try to create Wayland display first

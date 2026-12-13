@@ -6,8 +6,11 @@
 #include <stdatomic.h>
 #include <time.h>
 #include <X11/Xlib.h>
+#include <EGL/eglext.h>
+#include <wayland-egl.h>
 
 typedef struct {
+  struct wl_egl_window* wayland;
   EGLDisplay display;
   EGLContext context;
   EGLSurface surface;
@@ -46,23 +49,28 @@ int rdp_gl_destroy(RdpGl* self) {
     if (!eglMakeCurrent(self->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) ok = 0;
     if (self->surface != EGL_NO_SURFACE && !eglDestroySurface(self->display, self->surface)) ok = 0;
     if (self->context != EGL_NO_CONTEXT && !eglDestroyContext(self->display, self->context)) ok = 0;
+    if (self->wayland) wl_egl_window_destroy(self->wayland);
     if (!eglTerminate(self->display)) ok = 0;
   }
   free(self); live_contexts--;
   return ok;
 }
-static RdpGl* create(int width, int height, void* native_display, unsigned long window) {
+static RdpGl* create(int width, int height, void* native_display, unsigned long window, void* wayland_surface) {
   RdpGl* self = calloc(1, sizeof(*self));
   if (!self) return NULL;
   live_contexts++;
-  self->display = eglGetDisplay(native_display ? (EGLNativeDisplayType)native_display : EGL_DEFAULT_DISPLAY);
-  self->window = window != 0;
+  self->window = window != 0 || wayland_surface != NULL;
+  if (wayland_surface) {
+    PFNEGLGETPLATFORMDISPLAYEXTPROC get_platform = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+    if (!get_platform) goto fail;
+    self->display=get_platform(EGL_PLATFORM_WAYLAND_EXT,native_display,NULL);
+  } else self->display = eglGetDisplay(native_display ? (EGLNativeDisplayType)native_display : EGL_DEFAULT_DISPLAY);
   self->context = EGL_NO_CONTEXT; self->surface = EGL_NO_SURFACE;
   if (self->display == EGL_NO_DISPLAY || !eglInitialize(self->display, NULL, NULL)) goto fail;
   if (!eglBindAPI(EGL_OPENGL_ES_API)) goto fail;
-  const EGLint attrs[] = {EGL_SURFACE_TYPE, window ? EGL_WINDOW_BIT : EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
+  const EGLint attrs[] = {EGL_SURFACE_TYPE, self->window ? EGL_WINDOW_BIT : EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
     EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-    EGL_ALPHA_SIZE, window ? 0 : 8, EGL_NONE};
+    EGL_ALPHA_SIZE, self->window ? 0 : 8, EGL_NONE};
   EGLConfig configs[256], config = NULL; EGLint count;
   if (!eglChooseConfig(self->display, attrs, configs, 256, &count)) goto fail;
   XWindowAttributes wa;
@@ -74,7 +82,11 @@ static RdpGl* create(int width, int height, void* native_display, unsigned long 
   }
   if (!config) goto fail;
   const EGLint surface_attrs[] = {EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE};
-  self->surface = window ? eglCreateWindowSurface(self->display,config,(EGLNativeWindowType)window,NULL)
+  if (wayland_surface) {
+    self->wayland=wl_egl_window_create(wayland_surface,width,height);
+    if (!self->wayland) goto fail;
+    self->surface=eglCreateWindowSurface(self->display,config,(EGLNativeWindowType)self->wayland,NULL);
+  } else self->surface = window ? eglCreateWindowSurface(self->display,config,(EGLNativeWindowType)window,NULL)
                          : eglCreatePbufferSurface(self->display,config,surface_attrs);
   const EGLint context_attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
   self->context = eglCreateContext(self->display, config, EGL_NO_CONTEXT, context_attrs);
@@ -92,7 +104,7 @@ static RdpGl* create(int width, int height, void* native_display, unsigned long 
   GLint linked = 0; glGetProgramiv(self->program, GL_LINK_STATUS, &linked);
   if (!linked) goto fail;
   glUseProgram(self->program);
-  glUniform1f(glGetUniformLocation(self->program,"flip"),window ? 1.0f : 0.0f);
+  glUniform1f(glGetUniformLocation(self->program,"flip"),self->window ? 1.0f : 0.0f);
   glUniform2f(glGetUniformLocation(self->program,"image_size"),(float)width,(float)height);
   glUniform1i(glGetUniformLocation(self->program,"yp"),0);
   glUniform1i(glGetUniformLocation(self->program,"up"),1);
@@ -106,17 +118,26 @@ static RdpGl* create(int width, int height, void* native_display, unsigned long 
   glViewport(0,0,width,height);
   glDisable(GL_DITHER);
   self->width=width; self->height=height;
-  if (window && !eglSwapInterval(self->display,0)) goto fail;
+  if (self->window && !eglSwapInterval(self->display,0)) goto fail;
   if (glGetError() != GL_NO_ERROR) goto fail;
   return self;
 fail:
   fprintf(stderr,"EGL/GL initialization failed: EGL 0x%x\n", eglGetError());
   rdp_gl_destroy(self); return NULL;
 }
-RdpGl* rdp_gl_create(int width, int height) { return create(width,height,NULL,0); }
+RdpGl* rdp_gl_create(int width, int height) { return create(width,height,NULL,0,NULL); }
 RdpGl* rdp_gl_window(int width, int height, void* display, unsigned long window) {
   if (!display || !window) return NULL;
-  return create(width,height,display,window);
+  return create(width,height,display,window,NULL);
+}
+RdpGl* rdp_gl_wayland(int width, int height, void* display, void* surface) {
+  if (!display || !surface) return NULL;
+  return create(width,height,display,0,surface);
+}
+int rdp_gl_surface_size(RdpGl* self, int width, int height) {
+  if (!self->window || width<=0 || height<=0) return 0;
+  if (self->wayland) wl_egl_window_resize(self->wayland,width,height,0,0);
+  return 1;
 }
 int rdp_gl_resize(RdpGl* self, int width, int height) {
   if (!self->window || !eglMakeCurrent(self->display,self->surface,self->surface,self->context)) return 0;

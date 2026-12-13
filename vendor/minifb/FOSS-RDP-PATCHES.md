@@ -40,3 +40,15 @@ are the platform-native changes. The workspace excludes the third-party
 crate from workspace formatting/lints; cross-platform builds still compile it.
 Remove the patch once a released dependency includes these mappings and the
 real-window full-keyboard acceptance passes against that release.
+
+### External EGL configure hook (native Rust YUV renderer)
+
+Linux exposes `Window::prepare_external_gl()` to acknowledge the latest pending
+Wayland `xdg_surface.configure` before the application's own EGL swap commits
+that surface. It delegates to the existing configure acknowledgement logic,
+without dispatching input, attaching a buffer or making an EGL context current;
+X11 is a no-op. The external GL caller disables minifb's automatic GPU path,
+uses `update()` only, and owns/destroys its EGL surface before dropping minifb.
+This is separate from minifb's existing packed-RGB `WaylandGl` renderer and does
+not change default software/automatic presentation. Remove the hook when an
+upstream external-renderer/configure API supplies the same ordering contract.

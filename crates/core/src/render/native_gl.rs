@@ -20,6 +20,13 @@ unsafe extern "C" {
         display: *mut c_void,
         window: std::ffi::c_ulong,
     ) -> *mut c_void;
+    fn rdp_gl_wayland(
+        width: i32,
+        height: i32,
+        display: *mut c_void,
+        surface: *mut c_void,
+    ) -> *mut c_void;
+    fn rdp_gl_surface_size(ctx: *mut c_void, width: i32, height: i32) -> i32;
     fn rdp_gl_resize(ctx: *mut c_void, width: i32, height: i32) -> i32;
     fn rdp_gl_present(ctx: *mut c_void) -> i32;
     fn rdp_gl_draw(
@@ -99,6 +106,54 @@ impl Renderer {
             _thread: PhantomData,
             _owner: owner,
         })
+    }
+    /// Own an EGL context on a borrowed Wayland display/surface.
+    ///
+    /// # Safety
+    /// The handles must be real libwayland objects on the UI thread and outlive
+    /// this renderer. The caller must acknowledge xdg-shell configures before
+    /// `present`, resize the native surface after configure, and must not attach
+    /// software buffers or another EGL owner while this renderer is alive.
+    pub unsafe fn wayland(
+        width: usize,
+        height: usize,
+        rgba_mode: bool,
+        display: *mut c_void,
+        surface: *mut c_void,
+    ) -> Result<Self, String> {
+        if width == 0 || height == 0 || width > 8192 || height > 8192 {
+            return Err("invalid GL dimensions".into());
+        }
+        let owner = EGL_OWNER
+            .try_lock()
+            .map_err(|_| "another EGL renderer is active")?;
+        // SAFETY: native-handle validity/lifetime is required of the caller.
+        let ctx =
+            NonNull::new(unsafe { rdp_gl_wayland(width as i32, height as i32, display, surface) })
+                .ok_or("Wayland EGL initialization failed")?;
+        Ok(Self {
+            ctx: Some(ctx),
+            width,
+            height,
+            rgba_mode,
+            window: true,
+            _thread: PhantomData,
+            _owner: owner,
+        })
+    }
+    /// Compositor surface geometry, distinct from decoded texture geometry.
+    pub fn surface_size(&self, width: usize, height: usize) -> Result<(), String> {
+        if !self.window || width == 0 || height == 0 || width > 8192 || height > 8192 {
+            return Err("invalid EGL surface dimensions".into());
+        }
+        // SAFETY: bounded size and thread-owned native window.
+        if unsafe { rdp_gl_surface_size(self.ctx.unwrap().as_ptr(), width as i32, height as i32) }
+            == 0
+        {
+            Err("native surface resize failed".into())
+        } else {
+            Ok(())
+        }
     }
     pub fn resize(&mut self, width: usize, height: usize) -> Result<(), String> {
         if !self.window || width == 0 || height == 0 || width > 8192 || height > 8192 {
