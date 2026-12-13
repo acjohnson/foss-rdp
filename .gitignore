@@ -52,3 +52,6 @@ Thumbs.db
 /rust-gl-reference.json
 
 /rust-viewer-results/
+
+/encoder-tuning-results/
+/encoder-tuning-matrix.json
