@@ -91,3 +91,52 @@ comparisons, fixed candidate selection, live reports/logs and compact notices.
 Linux measurements are not Apple hardware or physical scanout results. Flutter
 rendering remains deferred; sustained120 decoded, window consumption and
 physical120Hz are distinct acceptance targets.
+
+## Initial measured decision
+
+CI [49175560914](https://github.com/acjohnson/foss-rdp/actions/runs/49175560914)
+passed all applicable jobs on revision e4a7d73. The Linux desktop job needed
+one unchanged retry after private PipeWire's test setup failed to select its
+default sink, before codec acceptance ran. The successful retry passed audio
+and every codec/live gate; no audio test was weakened. Local Python suite:
+**142 passed**.
+
+Controlled medians of three rounds:
+
+| Configuration | Tiles decoded outputs / encode second | Text decoded outputs / encode second | Text outputs | Text bytes |
+|---|---:|---:|---:|---:|
+| Serial, no codec skipping | 44.25 | 114.65 | **48/48** | 642,572 |
+| 2threads/2slices, skipping enabled | 79.74 | 161.38 | 39/48 | 700,681 |
+| 2threads/2slices, no codec skipping | 78.62 | **185.58** | **48/48** | 718,755 |
+
+Every disabled-mode row emitted/decoded all 48 inputs in all three rounds.
+The no-skip parallel/serial worse-fixture paired median gain was **1.617×**;
+compared with current skipping-enabled serial defaults it was **1.758×**.
+These ratios are outputs per accumulated encode time, not live FPS. Tile bytes
+were 797,798 serial-no-skip vs800,271 parallel-no-skip, a small increase.
+Encode process CPU was serial1.00/0.93cores (tiles/text) vsparallel1.83/1.63.
+
+Common-input RGB/edge/foreground quality gates passed against **both**
+references. Text overall RGB MAE was1.168 serial-no-skip vs1.077 parallel-no-skip;
+this does not certify subjective text legibility. However, no-skip parallel
+text bytes increased **11.86% over no-skip serial**, and **12.81% over current
+defaults** (637,170bytes). It therefore fails the unchanged10% byte gate in
+every round and is **diagnostic, not recommendable as a default replacement**.
+The equivalent-output speedup is now demonstrated without codec skips; the
+remaining controlled acceptance issue is bandwidth, not missing encoded inputs.
+
+The parallel-no-skip text payload equates to14.375Mbit/s over the nominal0.4s
+input sequence, despite an8Mbit/s request. Even serial-no-skip is12.851Mbit/s
+on this short fixture. These Quality-mode burst observations are not sustained
+network bitrate or evidence that the requested bitrate is a hard cap.
+
+**Decision:** retain current defaults and the explicit no-skip opt-in. Before
+default switching, the next bounded investigation should test whether the
+parallel no-skip path can recover the byte budget without losing its quality
+and equivalent-output speed advantage. Live throughput/consumption and physical
+scanout remain distinct; final-revision live measurements are recorded in the PR.
+
+The older usage/parallelism live probes retain their validation, full logs and
+compact summaries but no longer emit six duplicate full-report notices each.
+This preserves room under GitHub's job annotation limit for the new matrix and
+12-session live summaries; raw evidence artifacts remain unchanged in scope.
