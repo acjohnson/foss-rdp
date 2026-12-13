@@ -48,7 +48,7 @@ jobs:
           (
             set -e
             sudo apt-get update
-            sudo apt-get install -y xvfb x11-xserver-utils xwayland libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev \
+            sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev xvfb x11-xserver-utils xwayland libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev \
               libwayland-dev libwayland-bin sway labwc xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
               pipewire wireplumber dbus-x11 wayland-utils wev
           ) 2>&1 | tee /tmp/linux-apt.log || {
@@ -85,6 +85,27 @@ jobs:
       - name: Test (Linux — X11/XTEST/SHM tests under Xvfb)
         if: runner.os == 'Linux'
         run: xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json -- --include-ignored
+
+      - name: Rust software decode and native YUV GL reference
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -o pipefail
+          cargo clippy -p foss-rdp-client --features native-gl --all-targets -- -D warnings
+          cargo test -p foss-rdp-core --features native-gl
+          cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-gl-probe
+          xvfb-run -a target/release/foss-rdp-gl-probe 2>&1 | tee /tmp/rust-gl-reference.log || {
+            scripts/ci-failure-tail.sh /tmp/rust-gl-reference.log
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Linux'
+        with:
+          name: rust-gl-reference
+          path: |
+            rust-gl-reference.json
+            /tmp/rust-gl-reference.log
 
       - name: XDamage and full-capture fallback (isolated Xvfb)
         if: runner.os == 'Linux'
@@ -558,6 +579,13 @@ jobs:
           done
           python3 scripts/high-refresh-report.py
 
+      - name: Validate opt-in Linux texture pixels, ownership and throughput
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: |
+          python3 scripts/test-client-timing.py --target-fps 120 --skip-build --texture
+          python3 scripts/texture-report.py
+
       - name: Verify reconnect in actual Rust and Flutter viewers
         if: runner.os == 'Linux'
         timeout-minutes: 5
@@ -572,6 +600,16 @@ jobs:
             scripts/ci-failure-tail.sh /tmp/viewer-reconnect.log
             exit "$code"
           fi
+
+      - name: Verify opt-in texture reconnect pixels and teardown
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        env:
+          FOSS_RDP_TEST_FRONTENDS: flutter
+          FOSS_RDP_PROBE_TEXTURE: '1'
+        run: |
+          python3 scripts/test-client-reconnect.py
+          python3 scripts/test-client-reconnect.py --retain
 
       - name: Verify retained consent in actual Rust and Flutter viewers
         if: runner.os == 'Linux'

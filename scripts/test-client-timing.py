@@ -25,8 +25,10 @@ def process_cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
 
 
-def run(load=False, target_fps=None, skip_build=False, encoder_preset="balanced"):
+def run(load=False, target_fps=None, skip_build=False, encoder_preset="balanced", texture=False):
     output = Path('client-timing-results')
+    if texture:
+        output /= 'texture'
     if target_fps:
         output /= f'refresh-{target_fps}' + ('-fast' if encoder_preset == 'fast' else '')
     output.mkdir(parents=True, exist_ok=True)
@@ -125,13 +127,14 @@ def run(load=False, target_fps=None, skip_build=False, encoder_preset="balanced"
                 cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
                 result = subprocess.run([str((bundle / 'foss_rdp_client').resolve())],
                                         env=dict(os.environ, DISPLAY=displays[1], GDK_BACKEND='x11', LIBGL_ALWAYS_SOFTWARE='1',
+                                                 FOSS_RDP_PROBE_TEXTURE='1' if texture else '0',
                                                  FOSS_RDP_PROBE_PORT=port, FOSS_RDP_PROBE_SECONDS='15' if load or target_fps else '0',
                                                  FOSS_RDP_PROBE_CHANGING='1' if scenario in ('changing', 'cpu-contention') else '0',
                                                  FOSS_RDP_PROBE_TILED='1' if tiled else '0'),
                                         capture_output=True, text=True, timeout=60)
                 (output / f'{scenario}-viewer.log').write_text(result.stdout + result.stderr)
                 if result.returncode:
-                    raise RuntimeError('native Flutter probe failed: ' + result.stdout[:1800] + '\n' + result.stderr[-500:])
+                    raise RuntimeError('native Flutter probe failed: ' + result.stdout[-1800:] + '\n' + result.stderr[-1000:])
                 match = re.search(r'FRDP_CLIENT_TIMING_JSON (\{[^\n]+\})', result.stdout)
                 if not match:
                     raise RuntimeError('native Flutter probe returned no stage report')
@@ -217,13 +220,14 @@ def run(load=False, target_fps=None, skip_build=False, encoder_preset="balanced"
 if __name__ == '__main__':
     try:
         parser = argparse.ArgumentParser()
+        parser.add_argument('--texture', action='store_true')
         parser.add_argument('--load', action='store_true')
         parser.add_argument('--target-fps', type=int, choices=(60, 90, 120))
         parser.add_argument('--skip-build', action='store_true',
                             help='reuse the already built diagnostic viewer only')
         parser.add_argument('--encoder-preset', choices=('balanced', 'fast'), default='balanced')
         args = parser.parse_args()
-        run(args.load, args.target_fps, args.skip_build, args.encoder_preset)
+        run(args.load, args.target_fps, args.skip_build, args.encoder_preset, args.texture)
     except Exception as error:
         detail = str(error)[-3000:].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
         print('::error::Client timing gate: ' + detail, flush=True)

@@ -6,8 +6,10 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
+import 'package:flutter/rendering.dart';
 import 'package:foss_rdp_client/main.dart';
 import 'package:foss_rdp_client/native_client.dart';
+import 'package:foss_rdp_texture/foss_rdp_texture.dart';
 import 'scroll_probe.dart';
 
 ui.Image? currentImage() {
@@ -31,7 +33,10 @@ Future<void> main() async {
     host: '127.0.0.1',
     port: int.parse(Platform.environment['FOSS_RDP_PROBE_PORT'] ?? '4892'),
   );
-  runApp(FossRdpApp(home: ViewerPage(session: session)));
+  final nativeTexture = Platform.environment['FOSS_RDP_PROBE_TEXTURE'] == '1';
+  final captureKey = GlobalKey();
+  runApp(FossRdpApp(home: ViewerPage(session: session,
+    useNativeTexture: nativeTexture, captureKey: captureKey)));
   if (Platform.environment['FOSS_RDP_PROBE_SCROLL'] == '1') {
     await runScrollProbe(session);
     return;
@@ -46,7 +51,7 @@ Future<void> main() async {
   try {
     while (deadline.elapsed < Duration(seconds: duration + 25)) {
       await Future<void>.delayed(const Duration(milliseconds: 200));
-      if (reconnect && !announcedImage && session.timings.imageCallbacks > 0) {
+      if (reconnect && !announcedImage && (nativeTexture ? (session.textureDiagnostics['submitted'] as int? ?? 0) > 0 : session.timings.imageCallbacks > 0)) {
         announcedImage = true;
         print('FRDP_PROBE_FIRST_IMAGE');
       }
@@ -54,7 +59,8 @@ Future<void> main() async {
       final dart = report['dart_flutter']! as Map<String, Object?>;
       final raster =
           dart['viewer_active_flutter_raster']! as Map<String, Object?>;
-      if (session.timings.imageCallbacks < 3 ||
+      final submitted = nativeTexture ? (session.textureDiagnostics['submitted'] as int? ?? 0) : session.timings.imageCallbacks;
+      if (submitted < 3 ||
           (raster['samples']! as int) < 1) {
         continue;
       }
@@ -62,14 +68,16 @@ Future<void> main() async {
       if (reconnect) {
         final connection = (report['native'] as Map)['connection'] as Map;
         if ((connection['generation'] as int) < 2 ||
-            session.timings.imageCallbacks < 6) {
+            submitted < 6) {
           continue;
         }
       }
       // Inspect after the pending viewer rebuild, not between setState's old
       // image disposal and RawImage receiving its replacement.
       await WidgetsBinding.instance.endOfFrame;
-      final image = currentImage();
+      final boundary = captureKey.currentContext?.findRenderObject();
+      final image = nativeTexture && boundary is RenderRepaintBoundary
+          ? await boundary.toImage() : currentImage();
       if (image == null) continue;
       try {
         final pixels = await image.toByteData(
@@ -128,6 +136,15 @@ Future<void> main() async {
         }
         report['elapsed_ms'] = deadline.elapsedMilliseconds;
         final native = report['native']! as Map<String, dynamic>;
+        if (nativeTexture) {
+          final texture = session.textureDiagnostics;
+          if (texture['backend'] != 'linux_pixel_buffer' ||
+              (texture['raster_acquisitions'] as int? ?? 0) < (duration > 0 ? 30 : 3) ||
+              session.timings.rgbaCopy.snapshot()['samples'] != 0 ||
+              session.timings.imageCallbacks != 0) {
+            throw StateError('native texture bypass/progress gate failed: $texture');
+          }
+        } else {
         if ((native['decode']['samples'] as int) < 3 ||
             (native['decoded_queue_residence']['samples'] as int) < 3 ||
             ((dart['rgba_copy'] as Map)['samples'] as int) < 3 ||
@@ -136,10 +153,23 @@ Future<void> main() async {
                 3) {
           throw StateError('missing client stage samples');
         }
+        }
         report['synthetic_ui_image_rgb'] = rgb;
         print('FRDP_CLIENT_TIMING_JSON ${jsonEncode(report)}');
         runApp(const SizedBox.shrink());
         await WidgetsBinding.instance.endOfFrame;
+        if (nativeTexture) {
+          if (await NativeTexture.activeCount() != 0) {
+            throw StateError('texture registration leaked after viewer disposal');
+          }
+          for (var cycle = 0; cycle < 3; cycle++) {
+            final extra = await NativeTexture.create();
+            await extra.dispose();
+          }
+          if (await NativeTexture.activeCount() != 0) {
+            throw StateError('texture registration leaked after repeated close');
+          }
+        }
         exit(0);
       } finally {
         image.dispose();

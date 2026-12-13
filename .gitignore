@@ -47,3 +47,6 @@ Thumbs.db
 
 # Linux-hosted macOS native executables, SDK and acceptance evidence
 /macos-native-results/
+
+# Finite native GL reference evidence
+/rust-gl-reference.json

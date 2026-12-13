@@ -459,3 +459,10 @@ For CPU-limited software encoding, `--encoder-preset fast` opts into lower
 OpenH264 complexity; `balanced` remains the default. Fast may trade compression
 quality/efficiency for speed and does not guarantee a target frame rate. See the
 [M4 preset comparison](M4.md#opt-in-software-encoder-effort-control).
+
+An **opt-in Linux native texture prototype** can be built with
+`--dart-define=FOSS_RDP_NATIVE_TEXTURE=true`. It bypasses Dart pixel copies and
+per-frame UI-image creation but still uploads CPU pixels through Flutter. It is
+not the default and does not yet demonstrate a significant FPS improvement on
+software-rendered CI. Other platforms retain the portable renderer. See
+[texture implementation and tests](docs/flutter-native-texture.md).

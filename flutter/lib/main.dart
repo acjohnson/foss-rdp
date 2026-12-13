@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:foss_rdp_texture/foss_rdp_texture.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -220,7 +222,11 @@ class _ConnectPageState extends State<ConnectPage> {
 }
 
 class ViewerPage extends StatefulWidget {
-  const ViewerPage({required this.session, super.key});
+  const ViewerPage({required this.session, this.captureKey,
+    this.useNativeTexture = const bool.fromEnvironment('FOSS_RDP_NATIVE_TEXTURE'), super.key});
+
+  final bool useNativeTexture;
+  final GlobalKey? captureKey;
 
   final NativeSession session;
 
@@ -237,6 +243,7 @@ class _ViewerPageState extends State<ViewerPage> {
   late final FrameTimingsSubscription _frameTimings;
   late final ImageFrameSubmission _imageSubmission;
   ui.Image? _image;
+  NativeTexture? _texture;
   bool _creatingImage = false;
   String? _error;
   int _frames = 0;
@@ -259,6 +266,12 @@ class _ViewerPageState extends State<ViewerPage> {
     _audioTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       final status = _session.audioStatus;
       final connection = _session.connectionStatus;
+      final texture = _texture;
+      if (texture != null) {
+        unawaited(texture.stats().then((stats) {
+          if (mounted) _session.textureDiagnostics = {'backend': 'linux_pixel_buffer', ...stats};
+        }).catchError((Object _) {}));
+      }
       if (connection['generation'] != _connection['generation']) {
         _startPolling();
       }
@@ -274,7 +287,22 @@ class _ViewerPageState extends State<ViewerPage> {
       add: WidgetsBinding.instance.addTimingsCallback,
       remove: WidgetsBinding.instance.removeTimingsCallback,
     );
-    _startPolling();
+    _initializeRenderer();
+  }
+
+  Future<void> _initializeRenderer() async {
+    if (widget.useNativeTexture && Platform.isLinux) {
+      try {
+        final texture = await NativeTexture.create();
+        if (!mounted) { await texture.dispose(); return; }
+        _texture = texture;
+        _frames = 0;
+        _session.textureDiagnostics = {'backend': 'linux_pixel_buffer', 'submitted': 0};
+      } catch (error) {
+        _session.textureDiagnostics = {'backend': 'rgba_fallback', 'reason': '$error'};
+      }
+    }
+    if (mounted) _startPolling();
   }
 
   void _startPolling() {
@@ -289,6 +317,9 @@ class _ViewerPageState extends State<ViewerPage> {
     _frameTimings.dispose();
     _imageSubmission.dispose();
     _image?.dispose();
+    final texture = _texture;
+    _texture = null;
+    if (texture != null) unawaited(texture.dispose());
     _session.disconnect();
     super.dispose();
   }
@@ -299,6 +330,7 @@ class _ViewerPageState extends State<ViewerPage> {
       _session.timings.pollTicksWhileImagePending++;
       return;
     }
+    if (_texture != null) { unawaited(_pollTexture()); return; }
     try {
       // Native retains only the latest DECODED image. Poll once rather than
       // repeatedly copying queued full-resolution RGBA buffers on the UI thread.
@@ -333,6 +365,32 @@ class _ViewerPageState extends State<ViewerPage> {
     } catch (error) {
       _creatingImage = false;
       setState(() => _error = error.toString().replaceFirst('Bad state: ', ''));
+    }
+  }
+
+  Future<void> _pollTexture() async {
+    _creatingImage = true;
+    OwnedNativeFrame? frame;
+    try {
+      final previousWidth = _session.width;
+      final previousHeight = _session.height;
+      frame = _session.pollOwnedFrame();
+      if (frame == null) return;
+      final texture = _texture!;
+      await texture.present(frame.address);
+      frame.transferred();
+      if (!mounted) return;
+      _frames++;
+      // Texture invalidation schedules raster work without rebuilding Dart UI.
+      if (_frames == 1 || previousWidth != _session.width ||
+          previousHeight != _session.height) {
+        setState(() {});
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      frame?.dispose();
+      _creatingImage = false;
     }
   }
 
@@ -387,13 +445,13 @@ class _ViewerPageState extends State<ViewerPage> {
   bool _sendPointer(PointerEvent event) {
     final renderObject = _surfaceKey.currentContext?.findRenderObject();
     final image = _image;
-    if (renderObject is! RenderBox || !renderObject.hasSize || image == null) {
+    if (renderObject is! RenderBox || !renderObject.hasSize || (image == null && _texture == null)) {
       return false;
     }
     final position = normalizedImagePosition(
       localPosition: renderObject.globalToLocal(event.position),
       boxSize: renderObject.size,
-      imageSize: Size(image.width.toDouble(), image.height.toDouble()),
+      imageSize: Size((image?.width ?? _session.width).toDouble(), (image?.height ?? _session.height).toDouble()),
       clampOutside: _heldButtons != 0,
     );
     if (position == null) return false;
@@ -526,6 +584,15 @@ class _ViewerPageState extends State<ViewerPage> {
                           textAlign: TextAlign.center,
                           style: TextStyle(color: colors.error),
                         ),
+                      )
+                    : _texture != null && _frames > 0
+                    ? RepaintBoundary(
+                        key: widget.captureKey,
+                        child: FittedBox(fit: BoxFit.contain, child: SizedBox(
+                          key: _surfaceKey,
+                          width: _session.width.toDouble(), height: _session.height.toDouble(),
+                          child: Texture(textureId: _texture!.id),
+                        )),
                       )
                     : _image == null
                     ? const Column(
