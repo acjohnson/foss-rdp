@@ -91,7 +91,10 @@ def run(h):
             time.sleep(.5)
             first=h.wait(lambda:screenshot(prefix+'-initial',[34,102,170]),'Budgie native EGL composition')
             # Unfullscreen/fullscreen delivers actual xdg-shell configure sizes.
-            control('unfullscreen',app)
+            control('focus',app)
+            # wlrctl has set-fullscreen but no unset-fullscreen action. A
+            # fixture-only labwc W-F23 binding requests the real configure.
+            edge(133,1); edge(201,1); edge(201,0); edge(133,0)
             time.sleep(.5)
             control('fullscreen',app)
             h.wait(lambda:len(set(re.findall(r'RUST_SURFACE_SIZE (\d+ \d+)',log(prefix+'-viewer'))))>=2,'Wayland configure resize')
