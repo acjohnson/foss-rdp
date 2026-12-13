@@ -66,3 +66,24 @@ improvement from this finite reference experiment.
 Flutter integration only resumes after the Rust interactive pipeline has
 correct lifetime/resize/reconnect behavior and measured benefit. This reference
 milestone alone does not complete that acceptance criterion.
+
+## First software-runner observations
+
+CI 49120150392, revision 7667f50: all reference correctness/lifecycle checks
+passed, including odd geometry. Four alternating rounds of 40 identical access
+units per path gave the following medians (ratios are not physical FPS):
+
+| Timed endpoint | RGBA + GL | YUV + shader GL |
+| --- | ---: | ---: |
+| Software decode/output (ms/frame) | 8.316 | 6.854 |
+| Completed upload/draw (ms/frame) | 2.360 | 4.241 |
+| Combined offscreen throughput (frames/s) | 93.55 | 89.13 |
+| Process CPU (ms/frame, including driver workers) | 15.79 | 21.80 |
+
+Maximum YUV-rendered channel error was 1; RGBA readback was exact. Each round
+ended with zero live reference contexts. This establishes a working ownership
+and shader reference, **not a performance win**. On forced software GL, lower
+CPU decode/output time was outweighed by more expensive shader rendering. It
+does not establish how a real GPU renderer performs with software decoding.
+The earlier basic shader run (49119641266) likewise did not establish a gain.
+Do not promote the YUV path to the default on this evidence.
