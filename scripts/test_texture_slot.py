@@ -15,7 +15,9 @@ class TextureSlotTests(unittest.TestCase):
         source = r'''
 #include "frame_slot.h"
 #include <cassert>
-static int freed = 0;
+#include <atomic>
+#include <thread>
+static std::atomic<int> freed{0};
 static void release(NativeFrame* f) { ++freed; delete[] f->data; delete f; }
 static NativeFrame* frame(int value) { return new NativeFrame{2,2,8,16,new uint8_t[16]{static_cast<uint8_t>(value)}}; }
 int main() {
@@ -39,6 +41,21 @@ int main() {
     assert(slot.submit(frame(5)));
   }
   assert(freed == 5); // current and pending both released at final texture drop
+  {
+    FrameSlot slot(release);
+    std::atomic<bool> done{false};
+    std::thread producer([&] {
+      for (int index = 0; index < 1000; ++index) assert(slot.submit(frame(7)));
+      done.store(true);
+    });
+    while (!done.load()) {
+      auto* visible = slot.raster();
+      if (visible) assert(visible->data[0] == 7);
+    }
+    producer.join();
+    assert(slot.raster()->data[0] == 7);
+  }
+  assert(freed == 1005);
 }
 '''
         with tempfile.TemporaryDirectory() as temp:

@@ -11,7 +11,7 @@ spec.loader.exec_module(report)
 def fixture():
     base = dict(elapsed_ms=15000, target_fps=120, synthetic_ui_image_distinct_tiles=32,
                 native=dict(decode_errors=0, decoded_frames=900),
-                dart_flutter=dict(image_callbacks=300, rgba_copy=dict(samples=300)),
+                dart_flutter=dict(image_callbacks=300, images_submitted_to_framework=270, rgba_copy=dict(samples=300)),
                 viewer_process_cpu_seconds=30)
     texture = copy.deepcopy(base)
     texture['dart_flutter'] = dict(image_callbacks=0, rgba_copy=dict(samples=0))

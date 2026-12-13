@@ -383,7 +383,9 @@ class _ViewerPageState extends State<ViewerPage> {
       _frames++;
       // Texture invalidation schedules raster work without rebuilding Dart UI.
       if (_frames == 1 || previousWidth != _session.width ||
-          previousHeight != _session.height) setState(() {});
+          previousHeight != _session.height) {
+        setState(() {});
+      }
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {

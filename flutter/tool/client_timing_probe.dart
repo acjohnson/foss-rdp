@@ -158,8 +158,17 @@ Future<void> main() async {
         print('FRDP_CLIENT_TIMING_JSON ${jsonEncode(report)}');
         runApp(const SizedBox.shrink());
         await WidgetsBinding.instance.endOfFrame;
-        if (nativeTexture && await NativeTexture.activeCount() != 0) {
-          throw StateError('texture registration leaked after viewer disposal');
+        if (nativeTexture) {
+          if (await NativeTexture.activeCount() != 0) {
+            throw StateError('texture registration leaked after viewer disposal');
+          }
+          for (var cycle = 0; cycle < 3; cycle++) {
+            final extra = await NativeTexture.create();
+            await extra.dispose();
+          }
+          if (await NativeTexture.activeCount() != 0) {
+            throw StateError('texture registration leaked after repeated close');
+          }
         }
         exit(0);
       } finally {

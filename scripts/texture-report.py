@@ -20,6 +20,7 @@ def compare(baseline, texture):
         raise ValueError('missing portable baseline')
     return dict(
         portable_image_callbacks_hz=baseline['dart_flutter']['image_callbacks'] * 1000 / baseline['elapsed_ms'],
+        portable_framework_submission_hz=baseline['dart_flutter']['images_submitted_to_framework'] * 1000 / baseline['elapsed_ms'],
         texture_raster_acquisitions_hz=native['raster_acquisitions'] * 1000 / texture['elapsed_ms'],
         portable_decoded_hz=baseline['native']['decoded_frames'] * 1000 / baseline['elapsed_ms'],
         texture_decoded_hz=texture['native']['decoded_frames'] * 1000 / texture['elapsed_ms'],
