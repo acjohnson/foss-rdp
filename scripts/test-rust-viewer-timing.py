@@ -86,6 +86,16 @@ def run():
                 assert all(abs(a-b) <= 12 for a, b in zip(rgb, color)), (mode, x, y, rgb, color)
                 observed.append(rgb)
             S.run(['import', '-window', 'root', str((out / 'composited.png').resolve())], env=viewer_env, timeout=5, check=True)
+            # External window resize exercises EGL's live viewport and minifb's
+            # event pump without changing remote pointer normalization.
+            tool(viewer_env, 'windowsize', '--sync', window, '960', '540')
+            time.sleep(1)
+            resized = S.run(['import', '-window', 'root', '-depth', '8', 'rgba:-'], env=viewer_env, capture_output=True, timeout=5, check=True).stdout
+            for x, y, color in expected:
+                offset = ((y*3//4)*1280+x*3//4)*4
+                rgb = list(resized[offset:offset+3])
+                assert all(abs(a-b) <= 12 for a, b in zip(rgb, color)), ('resize', mode, rgb, color)
+            tool(viewer_env, 'windowsize', '--sync', window, '1280', '720')
             tool(viewer_env, 'keydown', '--window', window, 'Escape')
             try:
                 viewer.wait(timeout=8)
