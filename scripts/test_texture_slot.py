@@ -1,13 +1,15 @@
 """Compile the plugin's exact frame-slot ownership implementation without GTK."""
 from pathlib import Path
 import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
 
 
 class TextureSlotTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which('c++'), 'C++ compiler unavailable')
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('c++'),
+                         'Linux C++ sanitizer fixture')
     def test_latest_wins_retained_current_layout_and_cleanup(self):
         header = Path('flutter/packages/foss_rdp_texture/linux').resolve()
         source = r'''

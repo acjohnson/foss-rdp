@@ -65,13 +65,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.2.0"
-  foss_rdp_texture:
-    dependency: "direct main"
-    description:
-      path: "packages/foss_rdp_texture"
-      relative: true
-    source: path
-    version: "0.0.1"
   flutter:
     dependency: "direct main"
     description: flutter
@@ -103,6 +96,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.20.3"
+  foss_rdp_texture:
+    dependency: "direct main"
+    description:
+      path: "packages/foss_rdp_texture"
+      relative: true
+    source: path
+    version: "0.0.1"
   leak_tracker:
     dependency: transitive
     description:

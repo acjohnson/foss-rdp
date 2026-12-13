@@ -372,6 +372,8 @@ class _ViewerPageState extends State<ViewerPage> {
     _creatingImage = true;
     OwnedNativeFrame? frame;
     try {
+      final previousWidth = _session.width;
+      final previousHeight = _session.height;
       frame = _session.pollOwnedFrame();
       if (frame == null) return;
       final texture = _texture!;
@@ -380,7 +382,8 @@ class _ViewerPageState extends State<ViewerPage> {
       if (!mounted) return;
       _frames++;
       // Texture invalidation schedules raster work without rebuilding Dart UI.
-      if (_frames == 1) setState(() {});
+      if (_frames == 1 || previousWidth != _session.width ||
+          previousHeight != _session.height) setState(() {});
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {
