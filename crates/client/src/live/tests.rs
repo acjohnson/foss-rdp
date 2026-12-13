@@ -75,6 +75,23 @@ async fn picture(connection: &mut FramedConnection, width: u32, color: [u8; 4]) 
         .await
         .unwrap();
 }
+// Keep the terminal socket alive until the client consumes Bye and closes.
+// Dropping a socket with its immediate heartbeat still unread can send RST on
+// Windows, discarding Bye and turning terminal shutdown into another resume.
+async fn bye_and_drain(connection: &mut FramedConnection) {
+    connection.send(&ServerMessage::Bye).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match connection.recv_message::<ClientMessage>().await.unwrap() {
+                Some(ClientMessage::Ping { .. }) => {}
+                None => break,
+                other => panic!("unexpected message while draining terminal stream: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("client did not close after terminal Bye");
+}
 fn live(port: u16) -> LiveSession {
     let runtime = runtime();
     let address = format!("127.0.0.1:{port}");
@@ -254,7 +271,7 @@ fn explicit_remote_bye_stops_instead_of_retrying() {
             let (socket, _) = listener.accept().await.unwrap();
             let mut conn = FramedConnection::from_stream(socket);
             start(&mut conn, 32, [0, 0, 255, 255], false).await;
-            conn.send(&ServerMessage::Bye).await.unwrap();
+            bye_and_drain(&mut conn).await;
             assert!(
                 tokio::time::timeout(Duration::from_secs(1), listener.accept())
                     .await
@@ -301,7 +318,7 @@ fn shared_engine_negotiates_rotates_and_falls_back_only_after_rejection() {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     continue; // real EOF triggers the shared recovery engine
                 }
-                connection.send(&ServerMessage::Bye).await.unwrap();
+                bye_and_drain(&mut connection).await;
             }
             // Intentional/terminal shutdown revokes the latest capability over
             // a fresh transport, even though the streaming socket has closed.

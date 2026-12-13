@@ -154,6 +154,15 @@ jobs:
         if: runner.os != 'Linux'
         run: python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json
 
+      - name: Repeat shared-engine resumption and terminal cleanup regression
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          for attempt in $(seq 1 10); do
+            echo "Shared-engine resumption regression $attempt/10"
+            python3 scripts/cargo-diagnostics.py cargo test -p foss-rdp-client --lib --message-format=json live::tests::shared_engine_negotiates_rotates_and_falls_back_only_after_rejection -- --exact || exit "$?"
+          done
+
       # Build/archive on PRs too, so the complete publication inventory is
       # validated before merge. Only the main publisher changes release assets.
       - name: Package release binaries
@@ -350,7 +359,7 @@ jobs:
 
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev python3-tk
 
       - name: Build desktop native library
         shell: bash

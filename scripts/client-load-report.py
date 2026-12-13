@@ -21,14 +21,18 @@ def summarize(reports):
         for key, stage in stages.items():
             if stage['samples'] < minimum or stage['p95_upper_us'] is None:
                 raise ValueError('missing stage observations: ' + key)
+        if scenario == 'tiled-changing':
+            if report.get('synthetic_ui_image_distinct_tiles', 0) < 16:
+                raise ValueError('tiled workload did not reach decoded UI image')
         rows.append({'scenario': scenario, 'elapsed_ms': report['elapsed_ms'],
                      'decoded': native['decoded_frames'], 'polled': native['polled_frames'],
                      'superseded': native['decoded_frames_superseded'],
                      'image_callbacks': dart['image_callbacks'],
+                     'distinct_ui_tiles': report.get('synthetic_ui_image_distinct_tiles'),
                      'largest_observed_p95_stage': max(stages, key=lambda key: stages[key]['p95_upper_us']),
                      'stages': stages})
-    if set(reports) != {'idle', 'changing', 'cpu-contention'}:
-        raise ValueError('expected all three controlled scenarios')
+    if set(reports) != {'idle', 'changing', 'cpu-contention', 'tiled-changing'}:
+        raise ValueError('expected all four controlled scenarios')
     return rows
 
 

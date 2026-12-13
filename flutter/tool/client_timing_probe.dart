@@ -105,6 +105,27 @@ Future<void> main() async {
         )) {
           throw StateError('UI image does not match synthetic source: $rgb');
         }
+        if (Platform.environment['FOSS_RDP_PROBE_TILED'] == '1') {
+          // Inspect an 8x6 grid away from the fixed center marker. Quantize
+          // colors to tolerate H264 conversion while rejecting uniform roots.
+          final tiles = <int>{};
+          for (var y = 0; y < 6; y++) {
+            for (var x = 0; x < 8; x++) {
+              final px = (image.width * (2 * x + 1)) ~/ 16;
+              final py = (image.height * (2 * y + 1)) ~/ 12;
+              final offset = (py * image.width + px) * 4;
+              tiles.add(
+                ((pixels.getUint8(offset) >> 4) << 8) |
+                    ((pixels.getUint8(offset + 1) >> 4) << 4) |
+                    (pixels.getUint8(offset + 2) >> 4),
+              );
+            }
+          }
+          if (tiles.length < 16) {
+            throw StateError('tiled source not visible in decoded UI image');
+          }
+          report['synthetic_ui_image_distinct_tiles'] = tiles.length;
+        }
         report['elapsed_ms'] = deadline.elapsedMilliseconds;
         final native = report['native']! as Map<String, dynamic>;
         if ((native['decode']['samples'] as int) < 3 ||
