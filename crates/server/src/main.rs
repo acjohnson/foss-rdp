@@ -603,6 +603,7 @@ async fn start_stream(
     let fps = config.fps;
     let bitrate = config.bitrate;
     let encoder_preset = config.encoder_preset;
+    let encoder_tuning = config.encoder_tuning;
     let capture_backend = config.capture_backend.clone();
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -629,8 +630,9 @@ async fn start_stream(
             if width == 0 || height == 0 {
                 return Err(format!("display {display_index} reports {width}x{height}"));
             }
-            let encoder = OpenH264Encoder::with_preset(fps, bitrate, encoder_preset)
-                .map_err(|e| e.to_string())?;
+            let encoder =
+                OpenH264Encoder::with_tuning(fps, bitrate, encoder_preset, encoder_tuning)
+                    .map_err(|e| e.to_string())?;
             let session_id = format!(
                 "m1-{}",
                 std::time::SystemTime::now()
@@ -647,7 +649,7 @@ async fn start_stream(
             };
             enqueue_stream(&tx, stream_info.clone(), &stop_task)
                 .map_err(|_| "connection closed".to_string())?;
-            info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset");
+            info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={}",encoder_tuning.usage.name(),encoder_tuning.threads.name());
             Ok((capture, encoder, stream_info))
         };
         match setup() {

@@ -558,6 +558,26 @@ jobs:
           path: rust-viewer-results/
           if-no-files-found: warn
 
+      - name: Controlled software encoder usage and thread audit; live best-candidate verification
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          set -o pipefail
+          mkdir -p encoder-tuning-results
+          cargo run --release -p foss-rdp-server --example encoder_tuning_audit -- encoder-tuning-results/matrix.json 2>&1 | tee encoder-tuning-results/audit.log || {
+            scripts/ci-failure-tail.sh encoder-tuning-results/audit.log
+            exit 1
+          }
+          python3 scripts/encoder-tuning-report.py encoder-tuning-results
+          python3 scripts/test-encoder-tuning-live.py
+      - name: Upload software encoder tuning evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: encoder-tuning-evidence
+          path: encoder-tuning-results/
+          if-no-files-found: warn
+
       - name: Validate actual Flutter viewer stage timings (synthetic source)
         if: runner.os == 'Linux'
         timeout-minutes: 7

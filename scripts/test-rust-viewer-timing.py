@@ -23,9 +23,9 @@ def cpu(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
 
 
-def run():
-    root = Path('rust-viewer-results')
-    root.mkdir(exist_ok=True)
+def run(target_fps=120, usage='camera', threads='auto', output=None, modes=None):
+    root = Path(output) if output is not None else Path('rust-viewer-results')
+    root.mkdir(exist_ok=True, parents=True)
     children, files, results = [], [], []
     def launch(args, path, env=None, **kwargs):
         log = path.open('w')
@@ -61,12 +61,12 @@ def run():
             displays.append(':' + display)
         source_env = dict(os.environ, DISPLAY=displays[0])
         viewer_env = dict(os.environ, DISPLAY=displays[1], WAYLAND_DISPLAY='', LIBGL_ALWAYS_SOFTWARE='1')
-        for mode in ('software', 'gl-rgba', 'gl-yuv'):
+        for mode in (modes or ('software', 'gl-rgba', 'gl-yuv')):
             out = root / mode
             out.mkdir(exist_ok=True)
-            workload = launch([sys.executable, 'scripts/high-refresh-workload.py', '--fps', '120', '--orientation-markers', '--report', str(out / 'source.json')], out / 'workload.log', source_env)
+            workload = launch([sys.executable, 'scripts/high-refresh-workload.py', '--fps', str(target_fps), '--orientation-markers', '--report', str(out / 'source.json')], out / 'workload.log', source_env)
             helpers.wait(lambda: 'workload ready' in (out / 'workload.log').read_text())
-            server = launch(['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', '0', '--capture-backend', 'x11', '--no-input', '--no-audio', '--fps', '120'], out / 'server.log', source_env)
+            server = launch(['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', '0', '--capture-backend', 'x11', '--no-input', '--no-audio', '--fps', str(target_fps), '--encoder-usage', usage, '--encoder-threads', threads], out / 'server.log', source_env)
             match = helpers.wait(lambda: re.search(r'listening on 127\.0\.0\.1:(\d+)', (out / 'server.log').read_text()))
             viewer = launch(['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', match[1], '--view-only'], out / 'viewer.log', dict(viewer_env, FOSS_RDP_RUST_RENDERER=mode))
             window = helpers.wait(lambda: S.run(['xdotool', 'search', '--name', 'foss-rdp.*127.0.0.1:' + match[1]], env=viewer_env, capture_output=True, text=True, timeout=5).stdout.strip().splitlines())[-1]
@@ -109,12 +109,18 @@ def run():
             assert report['native']['decode_errors'] == 0
             report.update(viewer_cpu_core_equivalents=viewer_cpu/elapsed, server_cpu_core_equivalents=server_cpu/elapsed, cpu_sample_seconds=elapsed, composited_marker_rgb=observed, source=json.loads((out / 'source.json').read_text()))
             report['unique_frame_consumption_hz'] = report['unique_frames']/report['elapsed_seconds']
+            pipeline_spec=importlib.util.spec_from_file_location('pipeline',Path(__file__).with_name('pipeline-report.py'))
+            pipeline=importlib.util.module_from_spec(pipeline_spec)
+            pipeline_spec.loader.exec_module(pipeline)
+            report.update(target_fps=target_fps, encoder_usage=usage, encoder_threads=threads, server_pipeline=pipeline.wait_for_summaries(out/'server.log',1)[0])
+            report['decoded_during_loop_hz']=report['decoded_during_loop']/report['elapsed_seconds']
             results.append(report)
             (out / 'report.json').write_text(json.dumps(report, indent=2)+'\n')
             print('::notice::Rust live viewer ' + json.dumps(report, separators=(',', ':')), flush=True)
             stop(server)
             stop(workload)
         (root / 'comparison.json').write_text(json.dumps(results, indent=2)+'\n')
+        return results
     finally:
         for child in reversed(children):
             stop(child)

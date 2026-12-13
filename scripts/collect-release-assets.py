@@ -6,7 +6,7 @@ import re
 
 EVIDENCE = {'resolved-cargo-lock', 'm4-stream-baseline', 'macos-linux-release-evidence',
             'ios-linux-release-evidence', 'macos-native-linux-evidence', 'client-screenshots', 'client-timing-evidence',
-            'linux-audio-evidence', 'client-reconnect-evidence', 'android-build-diagnostics', 'rust-gl-reference', 'rust-viewer-evidence'}
+            'linux-audio-evidence', 'client-reconnect-evidence', 'android-build-diagnostics', 'rust-gl-reference', 'rust-viewer-evidence', 'encoder-tuning-evidence'}
 FIXED = {'foss-rdp-flutter-android.apk', 'foss-rdp-flutter-linux-x86_64.tar.gz',
          'foss-rdp-flutter-windows-x86_64.zip', 'foss-rdp-flutter-macos-arm64.zip',
          'foss-rdp-flutter-ios-unsigned.ipa'}

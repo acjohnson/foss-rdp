@@ -11,7 +11,9 @@
 use std::borrow::Cow;
 
 use openh264::decoder::Decoder;
-use openh264::encoder::{BitRate, Complexity, Encoder, EncoderConfig, FrameRate, FrameType};
+use openh264::encoder::{
+    BitRate, Complexity, Encoder, EncoderConfig, FrameRate, FrameType, UsageType,
+};
 use openh264::formats::{BgraSliceU8, YUVBuffer, YUVSource};
 use openh264::OpenH264API;
 
@@ -25,6 +27,73 @@ pub enum EncoderPreset {
     #[default]
     Balanced,
     Fast,
+}
+
+/// Explicit software-codec usage; no hardware encoder or scheduling change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EncoderUsage {
+    #[default]
+    Camera,
+    Screen,
+}
+impl std::str::FromStr for EncoderUsage {
+    type Err = &'static str;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "camera" => Ok(Self::Camera),
+            "screen" => Ok(Self::Screen),
+            _ => Err("encoder usage must be camera or screen"),
+        }
+    }
+}
+impl EncoderUsage {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Camera => "camera",
+            Self::Screen => "screen",
+        }
+    }
+}
+/// Requested OpenH264 internal thread setting. This does not prove effective
+/// parallelism: the wrapper still configures one slice, unchanged from default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EncoderThreads {
+    #[default]
+    Auto,
+    One,
+    Two,
+}
+impl std::str::FromStr for EncoderThreads {
+    type Err = &'static str;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "1" => Ok(Self::One),
+            "2" => Ok(Self::Two),
+            _ => Err("encoder threads must be auto, 1 or 2"),
+        }
+    }
+}
+impl EncoderThreads {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::One => "1",
+            Self::Two => "2",
+        }
+    }
+    fn count(self) -> u16 {
+        match self {
+            Self::Auto => 0,
+            Self::One => 1,
+            Self::Two => 2,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EncoderTuning {
+    pub usage: EncoderUsage,
+    pub threads: EncoderThreads,
 }
 
 /// Software H.264 encoder (OpenH264).
@@ -51,9 +120,22 @@ impl OpenH264Encoder {
         bitrate_bps: u32,
         preset: EncoderPreset,
     ) -> Result<Self, CodecError> {
+        Self::with_tuning(fps, bitrate_bps, preset, EncoderTuning::default())
+    }
+    pub fn with_tuning(
+        fps: u32,
+        bitrate_bps: u32,
+        preset: EncoderPreset,
+        tuning: EncoderTuning,
+    ) -> Result<Self, CodecError> {
         let config = EncoderConfig::new()
             .max_frame_rate(FrameRate::from_hz(fps as f32))
             .bitrate(BitRate::from_bps(bitrate_bps))
+            .usage_type(match tuning.usage {
+                EncoderUsage::Camera => UsageType::CameraVideoRealTime,
+                EncoderUsage::Screen => UsageType::ScreenContentRealTime,
+            })
+            .num_threads(tuning.threads.count())
             .complexity(match preset {
                 EncoderPreset::Balanced => Complexity::Medium,
                 EncoderPreset::Fast => Complexity::Low,
@@ -255,6 +337,72 @@ mod tests {
                 ..encoded
             })
             .is_err());
+    }
+
+    #[test]
+    fn tuning_defaults_parsing_and_codec_refresh() {
+        assert_eq!(
+            EncoderTuning::default(),
+            EncoderTuning {
+                usage: EncoderUsage::Camera,
+                threads: EncoderThreads::Auto
+            }
+        );
+        assert!("other".parse::<EncoderUsage>().is_err());
+        for s in ["0", "3", "-1", "65536", ""] {
+            assert!(s.parse::<EncoderThreads>().is_err());
+        }
+        for usage in [EncoderUsage::Camera, EncoderUsage::Screen] {
+            for threads in [
+                EncoderThreads::Auto,
+                EncoderThreads::One,
+                EncoderThreads::Two,
+            ] {
+                assert_eq!(usage.name().parse::<EncoderUsage>().unwrap(), usage);
+                assert_eq!(threads.name().parse::<EncoderThreads>().unwrap(), threads);
+                let mut encoder = OpenH264Encoder::with_tuning(
+                    120,
+                    8_000_000,
+                    EncoderPreset::Balanced,
+                    EncoderTuning { usage, threads },
+                )
+                .unwrap();
+                let frame = solid_frame(30, 80, 170, 456);
+                let mut decoder = OpenH264Decoder::new().unwrap();
+                for index in 0..4 {
+                    if index == 3 {
+                        encoder.force_keyframe();
+                    }
+                    let encoded = encoder.encode(&frame).unwrap().unwrap();
+                    let decoded = decoder.decode(&encoded).unwrap();
+                    assert_eq!(
+                        (decoded.width, decoded.height, decoded.timestamp_us),
+                        (64, 48, 456)
+                    );
+                    if index == 3 {
+                        assert!(encoded.key_frame);
+                        OpenH264Decoder::new().unwrap().decode(&encoded).unwrap();
+                    }
+                }
+            }
+        }
+        let frame = solid_frame(30, 80, 170, 123);
+        let old = OpenH264Encoder::new(120, 8_000_000)
+            .unwrap()
+            .encode(&frame)
+            .unwrap()
+            .unwrap();
+        let explicit = OpenH264Encoder::with_tuning(
+            120,
+            8_000_000,
+            EncoderPreset::Balanced,
+            EncoderTuning::default(),
+        )
+        .unwrap()
+        .encode(&frame)
+        .unwrap()
+        .unwrap();
+        assert_eq!(old.data, explicit.data);
     }
 
     fn solid_frame(b: u8, g: u8, r: u8, ts: u64) -> Frame {
