@@ -40,9 +40,9 @@ jobs:
       - name: Build production Rust viewer and server
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev
+          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev
           set -o pipefail
-          cargo build --release -p foss-rdp-client -p foss-rdp-server 2>&1 | tee /tmp/keyboard-build.log || {
+          cargo build --release -p foss-rdp-client -p foss-rdp-server --features foss-rdp-client/native-gl 2>&1 | tee /tmp/keyboard-build.log || {
             scripts/ci-failure-tail.sh /tmp/keyboard-build.log
             exit 1
           }
@@ -64,12 +64,20 @@ jobs:
             status=1
           }
           done
+          for renderer in gl-rgba gl-yuv; do
+          timeout -k 10s 180s docker run --rm --init --shm-size=256m \
+            -e KEYBOARD_SOURCE=x11 -e FOSS_RDP_RUST_RENDERER="$renderer" -e LIBGL_ALWAYS_SOFTWARE=1 \
+            -v "$PWD:/work" foss-rdp-keyboard 2>&1 | tee /tmp/keyboard-gl.log || {
+            scripts/ci-failure-tail.sh /tmp/keyboard-gl.log
+            status=1
+          }
+          done
           python3 - <<'PYREPORT'
           import json
           from pathlib import Path
           for path in Path('keyboard-results').glob('*/results.json'):
               report = json.loads(path.read_text())
-              summary = {'source': report['source'], 'passed': len(report['passed']), 'failures': report['failures']}
+              summary = {'source': report['source'], 'renderer': report.get('renderer', 'software'), 'passed': len(report['passed']), 'failures': report['failures']}
               level = 'error' if summary['failures'] else 'notice'
               print(f'::{level}::Keyboard matrix ' + json.dumps(summary)[:5500])
           PYREPORT

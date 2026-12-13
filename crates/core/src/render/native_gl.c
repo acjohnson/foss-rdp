@@ -5,13 +5,14 @@
 #include <stdio.h>
 #include <stdatomic.h>
 #include <time.h>
+#include <X11/Xlib.h>
 
 typedef struct {
   EGLDisplay display;
   EGLContext context;
   EGLSurface surface;
   GLuint program, textures[3], vertices;
-  int width, height, allocated;
+  int width, height, allocated, window;
 } RdpGl;
 static _Atomic unsigned live_contexts;
 double rdp_gl_cpu_seconds(void) { struct timespec t; if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t)) return -1.0; return (double)t.tv_sec+(double)t.tv_nsec/1e9; }
@@ -50,26 +51,36 @@ int rdp_gl_destroy(RdpGl* self) {
   free(self); live_contexts--;
   return ok;
 }
-RdpGl* rdp_gl_create(int width, int height) {
+static RdpGl* create(int width, int height, void* native_display, unsigned long window) {
   RdpGl* self = calloc(1, sizeof(*self));
   if (!self) return NULL;
   live_contexts++;
-  self->display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  self->display = eglGetDisplay(native_display ? (EGLNativeDisplayType)native_display : EGL_DEFAULT_DISPLAY);
+  self->window = window != 0;
   self->context = EGL_NO_CONTEXT; self->surface = EGL_NO_SURFACE;
   if (self->display == EGL_NO_DISPLAY || !eglInitialize(self->display, NULL, NULL)) goto fail;
   if (!eglBindAPI(EGL_OPENGL_ES_API)) goto fail;
-  const EGLint attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
+  const EGLint attrs[] = {EGL_SURFACE_TYPE, window ? EGL_WINDOW_BIT : EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
     EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-    EGL_ALPHA_SIZE, 8, EGL_NONE};
-  EGLConfig config; EGLint count;
-  if (!eglChooseConfig(self->display, attrs, &config, 1, &count) || count != 1) goto fail;
+    EGL_ALPHA_SIZE, window ? 0 : 8, EGL_NONE};
+  EGLConfig configs[256], config = NULL; EGLint count;
+  if (!eglChooseConfig(self->display, attrs, configs, 256, &count)) goto fail;
+  XWindowAttributes wa;
+  if (window && !XGetWindowAttributes((Display*)native_display, window, &wa)) goto fail;
+  for (int i=0; i<count; i++) {
+    EGLint visual;
+    if (!window || (eglGetConfigAttrib(self->display,configs[i],EGL_NATIVE_VISUAL_ID,&visual) &&
+        (VisualID)visual == XVisualIDFromVisual(wa.visual))) { config=configs[i]; break; }
+  }
+  if (!config) goto fail;
   const EGLint surface_attrs[] = {EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE};
-  self->surface = eglCreatePbufferSurface(self->display, config, surface_attrs);
+  self->surface = window ? eglCreateWindowSurface(self->display,config,(EGLNativeWindowType)window,NULL)
+                         : eglCreatePbufferSurface(self->display,config,surface_attrs);
   const EGLint context_attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
   self->context = eglCreateContext(self->display, config, EGL_NO_CONTEXT, context_attrs);
   if (self->surface == EGL_NO_SURFACE || self->context == EGL_NO_CONTEXT ||
       !eglMakeCurrent(self->display, self->surface, self->surface, self->context)) goto fail;
-  const char* vertex = "attribute vec2 position; varying vec2 uv; void main(){uv=(position+1.0)*0.5;gl_Position=vec4(position,0.,1.);}";
+  const char* vertex = "attribute vec2 position; varying vec2 uv; uniform float flip; void main(){uv=(position+1.0)*0.5;uv.y=mix(uv.y,1.0-uv.y,flip);gl_Position=vec4(position,0.,1.);}";
   // Same BT.601 limited-range conversion contract as OpenH264 write_rgba8.
   const char* fragment = "precision highp float; varying vec2 uv; uniform sampler2D yp; uniform sampler2D up; uniform sampler2D vp; uniform int rgb; uniform vec2 image_size; void main(){if(rgb==1){gl_FragColor=texture2D(yp,uv);return;}float y=(texture2D(yp,uv).r-16.0/255.0)*255.0/219.0; vec2 cuv=(floor(uv*image_size/2.0)+0.5)/ceil(image_size/2.0); float u=(texture2D(up,cuv).r-128.0/255.0)*255.0/224.0; float v=(texture2D(vp,cuv).r-128.0/255.0)*255.0/224.0;gl_FragColor=vec4(y+1.402*v,y-0.344136*u-0.714136*v,y+1.772*u,1.0);}";
   GLuint vs = shader(GL_VERTEX_SHADER, vertex), fs = shader(GL_FRAGMENT_SHADER, fragment);
@@ -81,6 +92,7 @@ RdpGl* rdp_gl_create(int width, int height) {
   GLint linked = 0; glGetProgramiv(self->program, GL_LINK_STATUS, &linked);
   if (!linked) goto fail;
   glUseProgram(self->program);
+  glUniform1f(glGetUniformLocation(self->program,"flip"),window ? 1.0f : 0.0f);
   glUniform2f(glGetUniformLocation(self->program,"image_size"),(float)width,(float)height);
   glUniform1i(glGetUniformLocation(self->program,"yp"),0);
   glUniform1i(glGetUniformLocation(self->program,"up"),1);
@@ -94,11 +106,33 @@ RdpGl* rdp_gl_create(int width, int height) {
   glViewport(0,0,width,height);
   glDisable(GL_DITHER);
   self->width=width; self->height=height;
+  if (window && !eglSwapInterval(self->display,0)) goto fail;
   if (glGetError() != GL_NO_ERROR) goto fail;
   return self;
 fail:
   fprintf(stderr,"EGL/GL initialization failed: EGL 0x%x\n", eglGetError());
   rdp_gl_destroy(self); return NULL;
+}
+RdpGl* rdp_gl_create(int width, int height) { return create(width,height,NULL,0); }
+RdpGl* rdp_gl_window(int width, int height, void* display, unsigned long window) {
+  if (!display || !window) return NULL;
+  return create(width,height,display,window);
+}
+int rdp_gl_resize(RdpGl* self, int width, int height) {
+  if (!self->window || !eglMakeCurrent(self->display,self->surface,self->surface,self->context)) return 0;
+  self->width=width; self->height=height; self->allocated=0;
+  glUniform2f(glGetUniformLocation(self->program,"image_size"),(float)width,(float)height);
+  return glGetError()==GL_NO_ERROR;
+}
+int rdp_gl_present(RdpGl* self) {
+  if (!self->window || !eglMakeCurrent(self->display,self->surface,self->surface,self->context)) return 0;
+  EGLint w,h;
+  if (!eglQuerySurface(self->display,self->surface,EGL_WIDTH,&w) ||
+      !eglQuerySurface(self->display,self->surface,EGL_HEIGHT,&h)) return 0;
+  glViewport(0,0,w,h);
+  if (self->allocated) glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+  else { glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT); }
+  return glGetError()==GL_NO_ERROR && eglSwapBuffers(self->display,self->surface);
 }
 int rdp_gl_draw(RdpGl* self, const unsigned char* y, const unsigned char* u, const unsigned char* v, const unsigned char* rgba) {
   if (!eglMakeCurrent(self->display,self->surface,self->surface,self->context)) return 0;
@@ -119,7 +153,7 @@ int rdp_gl_draw(RdpGl* self, const unsigned char* y, const unsigned char* u, con
     } else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,w,h,format,GL_UNSIGNED_BYTE,data);
   }
   self->allocated=1;
-  glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+  if (!self->window) glDrawArrays(GL_TRIANGLE_STRIP,0,4);
   return glGetError()==GL_NO_ERROR;
 }
 int rdp_gl_finish(RdpGl* self) {

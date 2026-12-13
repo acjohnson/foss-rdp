@@ -92,8 +92,9 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
           set -o pipefail
-          cargo clippy -p foss-rdp-client --features native-gl --all-targets -- -D warnings
+          python3 scripts/cargo-diagnostics.py cargo clippy -p foss-rdp-client --features native-gl --all-targets --message-format=json -- -D warnings
           cargo test -p foss-rdp-core --features native-gl
+          cargo test -p foss-rdp-client --features native-gl --lib
           cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-gl-probe
           xvfb-run -a target/release/foss-rdp-gl-probe 2>&1 | tee /tmp/rust-gl-reference.log || {
             scripts/ci-failure-tail.sh /tmp/rust-gl-reference.log
@@ -530,6 +531,31 @@ jobs:
         with:
           name: linux-audio-evidence
           path: linux-audio-results/
+          if-no-files-found: warn
+
+      - name: Rust native GL interactive reconnect, pixels and retained input
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        env:
+          FOSS_RDP_TEST_FRONTENDS: rust
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev
+          cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-client
+          cargo build --release -p foss-rdp-server
+          for backend in gl-rgba gl-yuv; do
+            FOSS_RDP_RUST_RENDERER=$backend python3 scripts/test-client-reconnect.py
+            FOSS_RDP_RUST_RENDERER=$backend python3 scripts/test-client-reconnect.py --retain
+            mkdir -p rust-viewer-results/$backend/reconnect
+            cp -r client-reconnect-results/restart client-reconnect-results/retained rust-viewer-results/$backend/reconnect/
+          done
+          python3 scripts/test-rust-viewer-timing.py
+      - name: Upload Rust interactive renderer evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-viewer-evidence
+          path: rust-viewer-results/
           if-no-files-found: warn
 
       - name: Validate actual Flutter viewer stage timings (synthetic source)

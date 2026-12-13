@@ -14,6 +14,14 @@ use std::{
 static EGL_OWNER: Mutex<()> = Mutex::new(());
 unsafe extern "C" {
     fn rdp_gl_create(width: i32, height: i32) -> *mut c_void;
+    fn rdp_gl_window(
+        width: i32,
+        height: i32,
+        display: *mut c_void,
+        window: std::ffi::c_ulong,
+    ) -> *mut c_void;
+    fn rdp_gl_resize(ctx: *mut c_void, width: i32, height: i32) -> i32;
+    fn rdp_gl_present(ctx: *mut c_void) -> i32;
     fn rdp_gl_draw(
         ctx: *mut c_void,
         y: *const u8,
@@ -34,6 +42,7 @@ pub struct Renderer {
     width: usize,
     height: usize,
     rgba_mode: bool,
+    window: bool,
     _thread: PhantomData<Rc<()>>,
     _owner: MutexGuard<'static, ()>,
 }
@@ -53,9 +62,70 @@ impl Renderer {
             width,
             height,
             rgba_mode,
+            window: false,
             _thread: PhantomData,
             _owner: owner,
         })
+    }
+    /// Creates an X11 EGL surface on a live native window.
+    ///
+    /// # Safety
+    /// `display` and `window` must identify a valid Xlib window, and must
+    /// outlive this renderer. Call only on its UI/owning thread; close the
+    /// renderer before destroying the minifb window or its X connection.
+    pub unsafe fn window(
+        width: usize,
+        height: usize,
+        rgba_mode: bool,
+        display: *mut c_void,
+        window: std::ffi::c_ulong,
+    ) -> Result<Self, String> {
+        if width == 0 || height == 0 || width > 8192 || height > 8192 {
+            return Err("invalid GL dimensions".into());
+        }
+        let owner = EGL_OWNER
+            .try_lock()
+            .map_err(|_| "another EGL renderer is active")?;
+        // SAFETY: caller guarantees native handles remain live on owner thread.
+        let ctx =
+            NonNull::new(unsafe { rdp_gl_window(width as i32, height as i32, display, window) })
+                .ok_or("X11 EGL window initialization failed")?;
+        Ok(Self {
+            ctx: Some(ctx),
+            width,
+            height,
+            rgba_mode,
+            window: true,
+            _thread: PhantomData,
+            _owner: owner,
+        })
+    }
+    pub fn resize(&mut self, width: usize, height: usize) -> Result<(), String> {
+        if !self.window || width == 0 || height == 0 || width > 8192 || height > 8192 {
+            return Err("invalid GL window resize".into());
+        }
+        if (width, height) == (self.width, self.height) {
+            return Ok(());
+        }
+        // SAFETY: bounded geometry; private current context on owning thread.
+        if unsafe { rdp_gl_resize(self.ctx.unwrap().as_ptr(), width as i32, height as i32) } == 0 {
+            return Err("GL geometry update failed".into());
+        }
+        self.width = width;
+        self.height = height;
+        Ok(())
+    }
+    /// Swap submission, not physical presentation. Reuses existing textures.
+    pub fn present(&self) -> Result<(), String> {
+        if !self.window {
+            return Err("not a window surface".into());
+        }
+        // SAFETY: context and native window remain live on owning thread.
+        if unsafe { rdp_gl_present(self.ctx.unwrap().as_ptr()) } == 0 {
+            Err("EGL window swap failed".into())
+        } else {
+            Ok(())
+        }
     }
     pub fn yuv(&mut self, frame: &Yuv420Frame) -> Result<(), String> {
         if self.rgba_mode || frame.width != self.width || frame.height != self.height {
@@ -119,6 +189,9 @@ impl Renderer {
         }
     }
     pub fn read(&self) -> Result<Vec<u8>, String> {
+        if self.window {
+            return Err("use external composition capture for window validation".into());
+        }
         let mut out = vec![0; self.width * self.height * 4];
         // SAFETY: output allocation matches the pbuffer's fixed dimensions.
         if unsafe { rdp_gl_read(self.ctx.unwrap().as_ptr(), out.as_mut_ptr()) } == 0 {

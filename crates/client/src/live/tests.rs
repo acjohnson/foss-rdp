@@ -103,7 +103,43 @@ async fn bye_and_drain(
     .expect("client did not observe terminal Bye");
 }
 
+// Test-only reference conversion keeps the same reconnect/color assertions
+// for both outputs; production YUV rendering never traverses this function.
+fn poll_output(live: &LiveSession) -> mailbox::Poll<Frame> {
+    if let Some(frames) = &live.yuv_frames {
+        frames.poll(Duration::ZERO).map(|f| {
+            let mut data = Vec::with_capacity(f.width * f.height * 4);
+            for y in 0..f.height {
+                for x in 0..f.width {
+                    let l = (f32::from(f.planes[0][y * f.width + x]) - 16.0) * 255.0 / 219.0;
+                    let ci = (y / 2) * f.width.div_ceil(2) + x / 2;
+                    let u = (f32::from(f.planes[1][ci]) - 128.0) * 255.0 / 224.0;
+                    let v = (f32::from(f.planes[2][ci]) - 128.0) * 255.0 / 224.0;
+                    data.extend_from_slice(&[
+                        (l + 1.402 * v).clamp(0.0, 255.0) as u8,
+                        (l - 0.344136 * u - 0.714136 * v).clamp(0.0, 255.0) as u8,
+                        (l + 1.772 * u).clamp(0.0, 255.0) as u8,
+                        255,
+                    ]);
+                }
+            }
+            Frame {
+                width: f.width as u32,
+                height: f.height as u32,
+                stride: f.width * 4,
+                format: PixelFormat::Rgba8,
+                data,
+                timestamp_us: f.timestamp_us,
+            }
+        })
+    } else {
+        live.frames.poll(Duration::ZERO)
+    }
+}
 fn live(port: u16) -> LiveSession {
+    live_mode(port, false)
+}
+fn live_mode(port: u16, yuv: bool) -> LiveSession {
     let runtime = runtime();
     let address = format!("127.0.0.1:{port}");
     let (client, info) = runtime.block_on(async {
@@ -111,7 +147,7 @@ fn live(port: u16) -> LiveSession {
         let info = client.request_stream(2).await.unwrap();
         (client, info)
     });
-    LiveSession::start(
+    LiveSession::start_output(
         runtime,
         client,
         info,
@@ -121,11 +157,19 @@ fn live(port: u16) -> LiveSession {
             display: 2,
             timeout: Duration::from_secs(30),
         },
+        yuv,
     )
     .unwrap()
 }
 #[test]
 fn eof_reconnects_with_fresh_decoder_dimensions_safe_input_and_mute() {
+    reconnect_output(false);
+}
+#[test]
+fn yuv_reconnects_with_fresh_decoder_dimensions_safe_input_and_mute() {
+    reconnect_output(true);
+}
+fn reconnect_output(yuv: bool) {
     let (ready, port) = sync::channel();
     let (seen, events) = sync::channel();
     let server = std::thread::spawn(move || {
@@ -179,8 +223,8 @@ fn eof_reconnects_with_fresh_decoder_dimensions_safe_input_and_mute() {
             }
         })
     });
-    let live = live(port.recv().unwrap());
-    wait(|| matches!(live.frames.poll(Duration::ZERO), mailbox::Poll::Frame(_)));
+    let live = live_mode(port.recv().unwrap(), yuv);
+    wait(|| matches!(poll_output(&live), mailbox::Poll::Frame(_)));
     if cfg!(target_os = "linux") {
         assert!(live.set_audio(false));
     }
@@ -198,7 +242,7 @@ fn eof_reconnects_with_fresh_decoder_dimensions_safe_input_and_mute() {
     wait(|| live.status.lock().unwrap().generation == 2);
     let mut fresh = false;
     wait(|| {
-        if let mailbox::Poll::Frame(queued) = live.frames.poll(Duration::ZERO) {
+        if let mailbox::Poll::Frame(queued) = poll_output(&live) {
             assert_eq!(queued.frame.width, 64);
             assert!(queued.frame.data[2] > 180 && queued.frame.data[0] < 80);
             fresh = true;

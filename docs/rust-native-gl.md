@@ -87,3 +87,88 @@ CPU decode/output time was outweighed by more expensive shader rendering. It
 does not establish how a real GPU renderer performs with software decoding.
 The earlier basic shader run (49119641266) likewise did not establish a gain.
 Do not promote the YUV path to the default on this evidence.
+
+## Interactive X11 follow-up (PR 47)
+
+Build `cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-client`
+and opt in at launch:
+
+```sh
+FOSS_RDP_RUST_RENDERER=gl-yuv target/release/foss-rdp-client --host SERVER
+# Comparator: native RGBA decode/conversion followed by GL upload/presentation
+FOSS_RDP_RUST_RENDERER=gl-rgba target/release/foss-rdp-client --host SERVER
+# Unchanged portable default
+FOSS_RDP_RUST_RENDERER=software target/release/foss-rdp-client --host SERVER
+```
+
+Both GL modes currently require a Linux **X11** minifb window. An unsupported
+backend or unavailable/mismatched EGL visual fails explicitly, not silently
+into a different benchmark path. On a Wayland desktop XWayland can be selected
+with `WAYLAND_DISPLAY=`; native Wayland EGL integration is not implemented.
+No GPU codec is used. Normal builds do not require the feature or EGL headers.
+
+The GL window uses the minifb Xlib display/window, chooses an EGL config matching
+its actual visual, and owns its own context/surface. It never borrows Flutter
+state. All GL access, resize and deletion occur on the UI thread; explicit close
+precedes window destruction, including RAII error paths. The framebuffer is
+vertically oriented for the window (unlike bottom-up offscreen readback).
+Source geometry changes reallocate bounded texture storage; repeat UI ticks
+reuse uploaded textures. Surface resizes query current EGL dimensions and
+stretch to the full window, matching the existing normalized pointer geometry.
+Swap interval zero requests uncapped submissions, **not** physical scanout.
+
+The shared session selects either existing RGBA output or owned YUV output
+before decoding. Both traverse the same bounded audio-master scheduler and
+latest-wins mailbox logic. Reconnect clearing, terminal errors, close wakeups,
+audio, consent and input gating remain common. Flutter continues to select
+RGBA and does not enable native GL. The capture, wire and FFI frame layout have
+not changed. A reconnect unit fixture runs both output modes through changed
+stream dimensions, fresh-decoder colors, safe held-key handling and mute.
+
+CI checks actual GL window pixels across production-server restart and retained
+TCP resumption/input, runs the full deterministic keyboard set for both GL
+modes through the Forky/Budgie Wayland server, and compares three sequential
+live 120-target sessions (`scripts/test-rust-viewer-timing.py`). The comparison
+requires asymmetric composited color markers (including window resize), decode
+progress, graceful explicit cleanup and zero decode errors. `rust-viewer-evidence`
+contains per-mode logs, source reports, actual composition screenshots,
+reconnect evidence and timing JSON. These are synthetic software-runner sessions,
+not identical-frame A/B, perceptual quality certification or physical 120Hz.
+
+`RUST_VIEWER_TIMING` counts **unique frames consumed by the window loop**, not
+repeat swaps. Upload submission timing does not include GPU completion; the
+finite fixture remains the completion/reference comparator. Live CPU is sampled
+from process counters over a separately identified 15-second interval; whole
+loop consumption rates include startup/resize/exit time and are not that exact
+CPU interval. The production software renderer remains unchanged, including
+its RGBA-to-minifb conversion. No default is switched and no gain is assumed.
+Server capture/conversion/encoding optimization remains a separate next step;
+this PR does not claim to remove its measured 8.33ms-budget bottleneck.
+
+### First accepted interactive evidence
+
+At e7651dc, CI **49127544546** and Forky **49127544565** passed. Sequential
+120-target sessions on software Mesa produced:
+
+| Backend | Unique window-consumed frames/s | Viewer CPU cores | Server CPU cores |
+| --- | ---: | ---: | ---: |
+| Existing software | 76.14 | 0.410 | 0.995 |
+| RGBA + EGL | 73.73 | 0.747 | 0.995 |
+| YUV + shader EGL | 71.64 | 1.124 | 0.991 |
+
+Both GL modes rendered all asymmetric markers in the correct orientation,
+passed live surface resize, restart and retained-input resumption, and exited
+cleanly with renderer destruction before the window. Both passed **119**
+deterministic native-keyboard cases through the Wayland server; original
+software X11 and Wayland input each retained their 119-case pass.
+
+These observations **do not show a GL throughput/CPU improvement**. They are
+sequential animated windows, not identical frames or physical scanout. In this
+configuration the existing Rust software path already consumes substantially
+more frames than the earlier Flutter texture client-stage endpoint, but those
+are different runs/endpoints and not a controlled Rust-vs-Flutter benchmark.
+The server used roughly one CPU core across all three windows; its software
+capture/encode pipeline remains the next independent profiling target. Do not
+switch defaults or resume Flutter GL integration on a claimed performance win.
+The tested EGL ownership and interactive integration are retained as opt-in
+infrastructure, unlike the rejected leaking Flutter implementation.

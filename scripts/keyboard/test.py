@@ -18,7 +18,9 @@ import time
 
 SOURCE = os.environ.get('KEYBOARD_SOURCE', 'x11')
 assert SOURCE in ('x11', 'wayland')
-OUT = Path('keyboard-results') / ('rust-' + SOURCE)
+RENDERER = os.environ.get('FOSS_RDP_RUST_RENDERER', 'software')
+assert RENDERER in ('software', 'gl-rgba', 'gl-yuv')
+OUT = Path('keyboard-results') / ('rust-' + SOURCE + (('-' + RENDERER) if RENDERER != 'software' else ''))
 children = []
 files = []
 
@@ -216,7 +218,7 @@ def exercise(env, source_driver):
     results = []
     failures = []
     def save():
-        (OUT / 'results.json').write_text(json.dumps({'source': SOURCE, 'passed': results, 'failures': failures}, indent=2))
+        (OUT / 'results.json').write_text(json.dumps({'source': SOURCE, 'renderer': RENDERER, 'passed': results, 'failures': failures}, indent=2))
     def case(name, sequence, modifier_mask=None, expected_sym=None, expected_events=None):
         start = len(observed())
         log_start = len(receiver_log())
