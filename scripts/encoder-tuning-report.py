@@ -24,7 +24,7 @@ def compare(rows):
             raise ValueError('skipped/decoded accounting mismatch')
         if sum(s['bytes'] for s in emitted) != r['bytes']:
             raise ValueError('byte accounting mismatch')
-        if not r['samples'][24]['emitted'] or not r['samples'][24]['keyframe'] or r['keyframes'] < 2 or r['keyframes'] >= r['decoded']:
+        if not any(s['index'] >= 24 and s.get('keyframe') for s in emitted) or sum(s['keyframe'] for s in emitted) != r['keyframes'] or r['keyframes'] < 2 or r['keyframes'] >= r['decoded']:
             raise ValueError('refresh/interframe coverage lost')
         for value in (r['encode_seconds'], r['decode_seconds']):
             if not math.isfinite(value) or value <= 0:

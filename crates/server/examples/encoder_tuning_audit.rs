@@ -123,8 +123,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut samples = Vec::new();
                 let mut bytes = 0usize;
                 let mut keyframes = 0usize;
+                let mut refresh_pending = false;
                 for (index, frame) in frames.iter().enumerate() {
                     if index == INPUTS / 2 {
+                        refresh_pending = true;
+                    }
+                    if refresh_pending {
                         encoder.force_keyframe();
                     }
                     let at = Instant::now();
@@ -137,9 +141,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     bytes += encoded.data.len();
                     keyframes += usize::from(encoded.key_frame);
-                    if index == INPUTS / 2 {
+                    if refresh_pending {
                         assert!(encoded.key_frame, "forced refresh did not emit IDR");
                         OpenH264Decoder::new()?.decode(&encoded)?;
+                        refresh_pending = false;
                     }
                     let at = Instant::now();
                     let decoded = decoder.decode(&encoded)?;
@@ -153,7 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     samples.push(json!({"index":index,"emitted":true,"bytes":encoded.data.len(),"keyframe":encoded.key_frame,"encode_us":elapsed.as_secs_f64()*1e6,"rgb_mae":mae,"edge_gradient_mae":edge,"ink_rgb_mae":ink}));
                 }
                 let emitted = samples.iter().filter(|s| s["emitted"] == true).count();
-                assert!(emitted >= 6 && keyframes >= 2 && keyframes < emitted);
+                assert!(emitted >= 6 && keyframes >= 2 && keyframes < emitted && !refresh_pending);
                 let report = json!({"fixture":if text {"text"}else{"tiles"},"round":round,"usage":tuning.usage.name(),"threads":tuning.threads.name(),"width":W,"height":H,"inputs":INPUTS,"emitted":emitted,"decoded":emitted,"skipped":INPUTS-emitted,"bytes":bytes,"keyframes":keyframes,"encode_seconds":encode.as_secs_f64(),"decode_seconds":decode.as_secs_f64(),"decoded_outputs_per_encode_second":emitted as f64/encode.as_secs_f64(),"samples":samples,"endpoint":"validated outputs per encode time; excludes capture/network/quality evaluation; not live fps"});
                 println!("ENCODER_TUNING_ROW fixture={} round={} usage={} threads={} emitted={} skipped={} encode_us_per_input={:.1} bytes={}",if text {"text"}else{"tiles"},round,tuning.usage.name(),tuning.threads.name(),emitted,INPUTS-emitted,encode.as_secs_f64()*1e6/INPUTS as f64,bytes);
                 results.push(report);

@@ -392,17 +392,19 @@ mod tests {
             .encode(&frame)
             .unwrap()
             .unwrap();
-        let explicit = OpenH264Encoder::with_tuning(
-            120,
-            8_000_000,
-            EncoderPreset::Balanced,
-            EncoderTuning::default(),
+        // Independent pre-tuning configuration protects the actual legacy
+        // defaults, not just two constructors that delegate to the same code.
+        let mut legacy = Encoder::with_api_config(
+            OpenH264API::from_source(),
+            EncoderConfig::new()
+                .max_frame_rate(FrameRate::from_hz(120.0))
+                .bitrate(BitRate::from_bps(8_000_000))
+                .complexity(Complexity::Medium),
         )
-        .unwrap()
-        .encode(&frame)
-        .unwrap()
         .unwrap();
-        assert_eq!(old.data, explicit.data);
+        let yuv = YUVBuffer::from_bgra8_source(BgraSliceU8::new(&frame.data, (64, 48)));
+        let explicit = legacy.encode(&yuv).unwrap().to_vec();
+        assert_eq!(old.data, explicit);
     }
 
     fn solid_frame(b: u8, g: u8, r: u8, ts: u64) -> Frame {
