@@ -23,7 +23,7 @@ def cpu(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
 
 
-def run(target_fps=120, usage='camera', threads='auto', output=None, modes=None):
+def run(target_fps=120, usage='camera', threads='auto', output=None, modes=None, slices="single"):
     root = Path(output) if output is not None else Path('rust-viewer-results')
     root.mkdir(exist_ok=True, parents=True)
     children, files, results = [], [], []
@@ -66,7 +66,7 @@ def run(target_fps=120, usage='camera', threads='auto', output=None, modes=None)
             out.mkdir(exist_ok=True)
             workload = launch([sys.executable, 'scripts/high-refresh-workload.py', '--fps', str(target_fps), '--orientation-markers', '--report', str(out / 'source.json')], out / 'workload.log', source_env)
             helpers.wait(lambda: 'workload ready' in (out / 'workload.log').read_text())
-            server = launch(['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', '0', '--capture-backend', 'x11', '--no-input', '--no-audio', '--fps', str(target_fps), '--encoder-usage', usage, '--encoder-threads', threads], out / 'server.log', source_env)
+            server = launch(['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', '0', '--capture-backend', 'x11', '--no-input', '--no-audio', '--fps', str(target_fps), '--encoder-usage', usage, '--encoder-threads', threads, '--encoder-slices', slices], out / 'server.log', source_env)
             match = helpers.wait(lambda: re.search(r'listening on 127\.0\.0\.1:(\d+)', (out / 'server.log').read_text()))
             viewer = launch(['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', match[1], '--view-only'], out / 'viewer.log', dict(viewer_env, FOSS_RDP_RUST_RENDERER=mode))
             window = helpers.wait(lambda: S.run(['xdotool', 'search', '--name', 'foss-rdp.*127.0.0.1:' + match[1]], env=viewer_env, capture_output=True, text=True, timeout=5).stdout.strip().splitlines())[-1]
@@ -112,7 +112,7 @@ def run(target_fps=120, usage='camera', threads='auto', output=None, modes=None)
             pipeline_spec=importlib.util.spec_from_file_location('pipeline',Path(__file__).with_name('pipeline-report.py'))
             pipeline=importlib.util.module_from_spec(pipeline_spec)
             pipeline_spec.loader.exec_module(pipeline)
-            report.update(target_fps=target_fps, encoder_usage=usage, encoder_threads=threads, server_pipeline=pipeline.wait_for_summaries(out/'server.log',1)[0])
+            report.update(target_fps=target_fps, encoder_usage=usage, encoder_threads=threads, encoder_slices=slices, server_pipeline=pipeline.wait_for_summaries(out/'server.log',1)[0])
             report['decoded_during_loop_hz']=report['decoded_during_loop']/report['elapsed_seconds']
             results.append(report)
             (out / 'report.json').write_text(json.dumps(report, indent=2)+'\n')

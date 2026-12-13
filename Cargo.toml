@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/minifb"]
+exclude = ["vendor/minifb", "vendor/openh264"]
 members = [
     "crates/protocol",
     "crates/core",
@@ -42,3 +42,4 @@ minifb = "0.29"       # minimal cross-platform window for the CLI viewer
 # in vendor/minifb/FOSS-RDP-PATCHES.md.
 [patch.crates-io]
 minifb = { path = "vendor/minifb" }
+openh264 = { path = "vendor/openh264" }

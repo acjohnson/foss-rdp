@@ -9,11 +9,11 @@ import sys
 CONFIGS = {(u, t) for u in ('camera', 'screen') for t in ('auto', '1', '2')}
 
 
-def compare(rows):
+def compare(rows, configs=CONFIGS, baseline=('camera', 'auto'), fallback=('screen', 'auto')):
     table = {}
     for r in rows:
         key = (r['fixture'], r['round'], r['usage'], r['threads'])
-        if key in table or r['fixture'] not in ('text', 'tiles') or r['round'] not in range(3) or (r['usage'], r['threads']) not in CONFIGS:
+        if key in table or r['fixture'] not in ('text', 'tiles') or r['round'] not in range(3) or (r['usage'], r['threads']) not in configs:
             raise ValueError('unexpected/duplicate matrix row')
         if r['width'] != 1280 or r['height'] != 720 or r['inputs'] != 48 or len(r['samples']) != 48:
             raise ValueError('fixture geometry/coverage changed')
@@ -36,16 +36,16 @@ def compare(rows):
                 if not math.isfinite(sample[metric]) or sample[metric] < 0:
                     raise ValueError('invalid quality evidence')
         table[key] = r
-    if len(table) != 36:
+    if len(table) != len(configs)*6:
         raise ValueError('incomplete usage/thread/fixture/round matrix')
     summaries = []
-    for usage, threads in sorted(CONFIGS):
+    for usage, threads in sorted(configs):
         ratios, reasons, fixtures = [], [], {}
         for fixture in ('tiles', 'text'):
             speeds = []
             details = []
             for round_ in range(3):
-                base = table[fixture, round_, 'camera', 'auto']
+                base = table[(fixture, round_, *baseline)]
                 trial = table[fixture, round_, usage, threads]
                 a = {s['index']: s for s in base['samples'] if s['emitted']}
                 b = {s['index']: s for s in trial['samples'] if s['emitted']}
@@ -71,10 +71,10 @@ def compare(rows):
             ratios.append(ratio)
             fixtures[fixture] = dict(median_validated_output_rate_ratio=ratio, rounds=details)
         summaries.append(dict(usage=usage, threads=threads, quality_coverage_bytes_pass=not reasons, reasons=reasons, worst_fixture_median_rate_ratio=min(ratios), fixtures=fixtures))
-    eligible = [s for s in summaries if (s['usage'],s['threads']) != ('camera','auto') and s['quality_coverage_bytes_pass']]
+    eligible = [s for s in summaries if (s['usage'],s['threads']) != baseline and s['quality_coverage_bytes_pass']]
     # Diagnostic live verification is retained even when no candidate meets the
     # quality/bandwidth constraints. Never label that fallback a recommendation.
-    winner = max(eligible, key=lambda s: s['worst_fixture_median_rate_ratio']) if eligible else next(s for s in summaries if (s['usage'],s['threads']) == ('screen','auto'))
+    winner = max(eligible, key=lambda s: s['worst_fixture_median_rate_ratio']) if eligible else next(s for s in summaries if (s['usage'],s['threads']) == fallback)
     selection = dict(usage=winner['usage'], threads=winner['threads'], quality_coverage_bytes_pass=winner['quality_coverage_bytes_pass'], recommendable=winner['quality_coverage_bytes_pass'] and winner['worst_fixture_median_rate_ratio'] >= 1.1, worst_fixture_median_rate_ratio=winner['worst_fixture_median_rate_ratio'], rationale='quality/coverage/bytes-qualified best nondefault, or explicitly diagnostic screen/auto fallback; live evidence still required')
     return dict(selection=selection, configurations=summaries, endpoint='decoded/validated outputs per encode wall time; not live FPS; thread requests not effective-worker counts')
 

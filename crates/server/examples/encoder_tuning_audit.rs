@@ -2,7 +2,7 @@
 use foss_rdp_core::{
     capture::{Frame, PixelFormat},
     codec::{
-        openh264::{EncoderPreset, EncoderThreads, EncoderTuning, EncoderUsage},
+        openh264::{EncoderPreset, EncoderSlices, EncoderThreads, EncoderTuning, EncoderUsage},
         OpenH264Decoder, OpenH264Encoder, VideoDecoder, VideoEncoder,
     },
 };
@@ -88,6 +88,17 @@ fn quality(source: &Frame, decoded: &Frame) -> (f64, f64, f64) {
         ink_sum as f64 / ink_count.max(1) as f64,
     )
 }
+fn process_ticks() -> Result<u64, Box<dyn std::error::Error>> {
+    let stat = std::fs::read_to_string("/proc/self/stat")?;
+    let fields: Vec<_> = stat
+        .rsplit_once(')')
+        .ok_or("invalid proc stat")?
+        .1
+        .split_whitespace()
+        .collect();
+    // Fields start at process state (field 3), utime/stime are fields 14/15.
+    Ok(fields[11].parse::<u64>()? + fields[12].parse::<u64>()?)
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(debug_assertions) {
         return Err("run this finite audit with --release".into());
@@ -95,6 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "encoder-tuning-matrix.json".into());
+    let parallelism = std::env::args().nth(2).as_deref() == Some("--parallelism");
     let configs: Vec<_> = [EncoderUsage::Camera, EncoderUsage::Screen]
         .into_iter()
         .flat_map(|usage| {
@@ -104,9 +116,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 EncoderThreads::Two,
             ]
             .into_iter()
-            .map(move |threads| EncoderTuning { usage, threads })
+            .map(move |threads| EncoderTuning {
+                usage,
+                threads,
+                ..EncoderTuning::default()
+            })
         })
         .collect();
+    let configs = if parallelism {
+        [
+            (EncoderThreads::Auto, EncoderSlices::Single),
+            (EncoderThreads::One, EncoderSlices::Single),
+            (EncoderThreads::Two, EncoderSlices::Two),
+            (EncoderThreads::Two, EncoderSlices::Four),
+            (EncoderThreads::Four, EncoderSlices::Four),
+        ]
+        .into_iter()
+        .map(|(threads, slices)| EncoderTuning {
+            usage: EncoderUsage::Camera,
+            threads,
+            slices,
+        })
+        .collect()
+    } else {
+        configs
+    };
+    // Linux process CPU accounts for all encoder workers, not just the caller.
+    let ticks_per_second: f64 = if parallelism {
+        String::from_utf8(
+            std::process::Command::new("getconf")
+                .arg("CLK_TCK")
+                .output()?
+                .stdout,
+        )?
+        .trim()
+        .parse()?
+    } else {
+        1.0
+    };
     let mut results = Vec::new();
     for text in [false, true] {
         // Build once, reuse exactly the same pixels/PTS for every configuration.
@@ -119,6 +166,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     OpenH264Encoder::with_tuning(120, 8_000_000, EncoderPreset::Balanced, tuning)?;
                 let mut decoder = OpenH264Decoder::new()?;
                 let mut encode = Duration::ZERO;
+                let mut encode_cpu_ticks = 0u64;
+                let mut vcl_counts = Vec::new();
                 let mut decode = Duration::ZERO;
                 let mut samples = Vec::new();
                 let mut bytes = 0usize;
@@ -131,14 +180,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if refresh_pending {
                         encoder.force_keyframe();
                     }
+                    let cpu_before = if parallelism { process_ticks()? } else { 0 };
                     let at = Instant::now();
                     let encoded = encoder.encode(frame)?;
                     let elapsed = at.elapsed();
                     encode += elapsed;
+                    if parallelism {
+                        encode_cpu_ticks += process_ticks()? - cpu_before;
+                    }
                     let Some(encoded) = encoded else {
                         samples.push(json!({"index":index,"emitted":false,"encode_us":elapsed.as_secs_f64()*1e6}));
                         continue;
                     };
+                    let vcl = encoded
+                        .data
+                        .windows(4)
+                        .filter(|w| w[..3] == [0, 0, 1] && matches!(w[3] & 31, 1 | 5))
+                        .count();
+                    vcl_counts.push(vcl);
+                    if parallelism {
+                        let expected = match tuning.slices {
+                            EncoderSlices::Single => 1,
+                            EncoderSlices::Two => 2,
+                            EncoderSlices::Four => 4,
+                        };
+                        assert_eq!(
+                            vcl, expected,
+                            "720p VCL slice count differs from requested fixed count"
+                        );
+                    }
                     bytes += encoded.data.len();
                     keyframes += usize::from(encoded.key_frame);
                     if refresh_pending {
@@ -164,7 +234,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     emitted >= 6 && keyframes >= 2 && !refresh_pending,
                     "emitted={emitted} keyframes={keyframes} refresh_pending={refresh_pending}"
                 );
-                let report = json!({"fixture":if text {"text"}else{"tiles"},"round":round,"usage":tuning.usage.name(),"threads":tuning.threads.name(),"width":W,"height":H,"inputs":INPUTS,"emitted":emitted,"decoded":emitted,"skipped":INPUTS-emitted,"bytes":bytes,"keyframes":keyframes,"encode_seconds":encode.as_secs_f64(),"decode_seconds":decode.as_secs_f64(),"decoded_outputs_per_encode_second":emitted as f64/encode.as_secs_f64(),"samples":samples,"endpoint":"validated outputs per encode time; excludes capture/network/quality evaluation; not live fps"});
+                let report = json!({"fixture":if text {"text"}else{"tiles"},"round":round,"usage":tuning.usage.name(),"threads":tuning.threads.name(),"slices":tuning.slices.name(),"vcl_counts":vcl_counts,"encode_process_cpu_seconds":encode_cpu_ticks as f64/ticks_per_second,"width":W,"height":H,"inputs":INPUTS,"emitted":emitted,"decoded":emitted,"skipped":INPUTS-emitted,"bytes":bytes,"keyframes":keyframes,"encode_seconds":encode.as_secs_f64(),"decode_seconds":decode.as_secs_f64(),"decoded_outputs_per_encode_second":emitted as f64/encode.as_secs_f64(),"samples":samples,"endpoint":"validated outputs per encode time; excludes capture/network/quality evaluation; not live fps"});
                 println!("ENCODER_TUNING_ROW fixture={} round={} usage={} threads={} emitted={} skipped={} encode_us_per_input={:.1} bytes={}",if text {"text"}else{"tiles"},round,tuning.usage.name(),tuning.threads.name(),emitted,INPUTS-emitted,encode.as_secs_f64()*1e6/INPUTS as f64,bytes);
                 results.push(report);
             }

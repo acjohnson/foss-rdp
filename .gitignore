@@ -55,3 +55,5 @@ Thumbs.db
 
 /encoder-tuning-results/
 /encoder-tuning-matrix.json
+
+/encoder-parallelism-results/

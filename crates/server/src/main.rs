@@ -649,7 +649,7 @@ async fn start_stream(
             };
             enqueue_stream(&tx, stream_info.clone(), &stop_task)
                 .map_err(|_| "connection closed".to_string())?;
-            info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={}",encoder_tuning.usage.name(),encoder_tuning.threads.name());
+            info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={} slices={}",encoder_tuning.usage.name(),encoder_tuning.threads.name(),encoder_tuning.slices.name());
             Ok((capture, encoder, stream_info))
         };
         match setup() {

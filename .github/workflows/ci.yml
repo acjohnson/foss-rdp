@@ -581,6 +581,29 @@ jobs:
           path: encoder-tuning-results/
           if-no-files-found: warn
 
+      - name: Controlled fixed-slice encoder parallelism audit
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          set -o pipefail
+          mkdir -p encoder-parallelism-results
+          cargo run --release -p foss-rdp-server --example encoder_tuning_audit -- encoder-parallelism-results/matrix.json --parallelism 2>&1 | tee encoder-parallelism-results/audit.log || {
+            scripts/ci-failure-tail.sh encoder-parallelism-results/audit.log
+            exit 1
+          }
+          python3 scripts/encoder-parallelism-report.py encoder-parallelism-results
+      - name: Live fixed-slice baseline and selected candidate at 60/90/120
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: python3 scripts/test-encoder-parallelism-live.py
+      - name: Upload encoder parallelism evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: encoder-parallelism-evidence
+          path: encoder-parallelism-results/
+          if-no-files-found: warn
+
       - name: Validate actual Flutter viewer stage timings (synthetic source)
         if: runner.os == 'Linux'
         timeout-minutes: 7
