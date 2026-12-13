@@ -17,7 +17,7 @@ OPTIONS:
       --bitrate BPS           H.264 bitrate in bits/sec (default 8000000)
       --name NAME             Server name announced to clients
       --display N             Force a display index instead of the client's selection
-      --capture-backend NAME  auto, x11, wayland, dxgi, or coregraphics (platform-dependent)
+      --capture-backend NAME  auto, x11, wayland, dxgi, coregraphics, or screenkit (platform-dependent)
       --input-backend NAME    auto, x11, wayland, sendinput, or cgevent (platform-dependent)
       --request-capture-permission  Request Screen Recording locally before listening (macOS)
       --no-input              Ignore all remote input (view-only)
@@ -232,9 +232,15 @@ where
     let audio_monitor = if args.flag("no-audio") {
         None
     } else {
-        args.value("audio-monitor")
-            .map(str::to_owned)
-            .or_else(|| cfg!(target_os = "linux").then(|| "@DEFAULT_MONITOR@".to_owned()))
+        args.value("audio-monitor").map(str::to_owned).or_else(|| {
+            if cfg!(target_os = "linux") {
+                Some("@DEFAULT_MONITOR@".to_owned())
+            } else if cfg!(target_os = "macos") {
+                Some("@SYSTEM_OUTPUT@".to_owned())
+            } else {
+                None
+            }
+        })
     };
     if let Some(name) = &audio_monitor {
         #[cfg(target_os = "linux")]
@@ -244,7 +250,9 @@ where
         #[cfg(not(target_os = "linux"))]
         {
             let _ = name;
-            return Err("--audio-monitor is Linux-only".into());
+            if args.value("audio-monitor").is_some() {
+                return Err("--audio-monitor is Linux-only".into());
+            }
         }
     }
     if args.flag("request-capture-permission") && !cfg!(target_os = "macos") {
@@ -397,6 +405,9 @@ mod tests {
                     .as_deref(),
                 Some("test.monitor")
             );
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(default.audio_monitor.as_deref(), Some("@SYSTEM_OUTPUT@"));
+            assert!(config(&["--audio-monitor", "test.monitor"], &[]).is_err());
         } else {
             assert!(default.audio_monitor.is_none());
             assert!(config(&["--audio-monitor", "test.monitor"], &[]).is_err());

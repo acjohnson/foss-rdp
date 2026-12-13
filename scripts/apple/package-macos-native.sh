@@ -12,8 +12,14 @@ Apple-licensed SDK mirror dependency is build-only, not shipped; applicable SDK 
 Actual ARM64 Mach-O executables, macOS 13+, including the native minifb CLI windowing stack.
 Linker ad-hoc signatures/static code-page and dependency audits, not Developer ID/notarization.
 The macOS server has a CoreGraphics display capture implementation requiring pre-granted
-Screen Recording permission. Native input is NOT IMPLEMENTED; capture runtime parity
-is still under validation, so this is not a certified macOS remote-desktop host. Native audio remains Linux-only.
+Screen Recording permission. CGEvent input requires pre-granted Accessibility;
+ScreenCaptureKit capture is explicitly selectable and macOS 13+ system-output audio
+is negotiated separately (no microphone). These implementations are NOT qualified
+for granted native OS injection or positive ScreenCaptureKit/audio streaming by the
+pinned Linux compatibility runtime. CoreGraphics desktop streaming/source-loss,
+native event-object/denial controls and protocol lifecycle contracts are tested;
+live Apple resize/TCC revocation and per-session compatibility-source teardown are
+not claimed. This is not full macOS host parity or native macOS client playback.
 Supplementary x86_64 macOS binaries/tests execute under Linux-hosted Darling as recorded
 in CI, not as evidence that ARM64 code or Apple's actual runtime executed.
 Publication requires real Darwin CLI/shared-session suites, network pings/H264 decode,

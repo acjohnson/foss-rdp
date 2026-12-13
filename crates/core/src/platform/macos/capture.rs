@@ -29,6 +29,8 @@ extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayBounds(display: u32) -> Rect;
+    fn CGDisplayIsActive(display: u32) -> bool;
     fn CGDisplayCreateImage(display: u32) -> *mut c_void;
     fn CGImageGetWidth(image: *mut c_void) -> usize;
     fn CGImageGetHeight(image: *mut c_void) -> usize;
@@ -72,9 +74,10 @@ impl Drop for Context {
 pub(super) struct DisplayCapture {
     display: u32,
     dimensions: (u32, u32),
+    geometry: [f64; 4],
 }
 
-fn permission() -> Result<(), CaptureError> {
+pub(super) fn permission() -> Result<(), CaptureError> {
     if unsafe { CGPreflightScreenCaptureAccess() } {
         Ok(())
     } else {
@@ -96,22 +99,67 @@ pub(super) fn request_permission() -> Result<(), CaptureError> {
     }
 }
 
+pub(super) fn display_id(index: u32) -> Result<u32, CaptureError> {
+    permission()?;
+    // A bounded enumeration avoids an untrusted remote display index becoming
+    // an allocation request. Hotplug is checked again by capture itself.
+    let mut displays = [0u32; 128];
+    let mut count = 0;
+    let status = unsafe { CGGetActiveDisplayList(128, displays.as_mut_ptr(), &mut count) };
+    if status != 0 || count > 128 || index >= count {
+        return Err(CaptureError::DisplayUnavailable(format!(
+            "active display index {index} unavailable (count {count}, CGError {status})"
+        )));
+    }
+    Ok(displays[index as usize])
+}
+
+pub(super) fn display_state(display: u32) -> Result<[f64; 4], CaptureError> {
+    permission()?;
+    if !unsafe { CGDisplayIsActive(display) } {
+        return Err(CaptureError::DisplayUnavailable(
+            "captured display disconnected".into(),
+        ));
+    }
+    let bounds = unsafe { CGDisplayBounds(display) };
+    let state = [
+        bounds.origin.x,
+        bounds.origin.y,
+        bounds.size.width,
+        bounds.size.height,
+    ];
+    if state.iter().any(|value| !value.is_finite()) || state[2] <= 0.0 || state[3] <= 0.0 {
+        return Err(CaptureError::DisplayUnavailable(
+            "invalid capture display bounds".into(),
+        ));
+    }
+    Ok(state)
+}
+pub(super) fn validate_display(display: u32, expected: [f64; 4]) -> Result<(), CaptureError> {
+    if display_state(display)? != expected {
+        return Err(CaptureError::DisplayUnavailable(
+            "display geometry changed; reconnect with fresh authorization".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn monitor(display: u32) -> Option<crate::capture::WaylandMonitor> {
+    let bounds = unsafe { CGDisplayBounds(display) };
+    Some(crate::capture::WaylandMonitor {
+        position: Some((bounds.origin.x as i32, bounds.origin.y as i32)),
+        size: Some((bounds.size.width as i32, bounds.size.height as i32)),
+        mapping_id: Some(format!("coregraphics:{}", display)),
+    })
+}
+
 impl DisplayCapture {
     pub(super) fn open(index: u32) -> Result<Self, CaptureError> {
-        permission()?;
-        // A bounded enumeration avoids an untrusted remote display index becoming
-        // an allocation request. Hotplug is checked again by capture itself.
-        let mut displays = [0u32; 128];
-        let mut count = 0;
-        let status = unsafe { CGGetActiveDisplayList(128, displays.as_mut_ptr(), &mut count) };
-        if status != 0 || count > 128 || index >= count {
-            return Err(CaptureError::DisplayUnavailable(format!(
-                "active display index {index} unavailable (count {count}, CGError {status})"
-            )));
-        }
+        let display = display_id(index)?;
         let mut capture = Self {
-            display: displays[index as usize],
+            display,
             dimensions: (0, 0),
+            geometry: display_state(display)?,
         };
         // Validate consent, image availability and actual pixel dimensions before
         // advertising geometry to the encoder; no cached startup image survives.
@@ -127,8 +175,11 @@ impl Capture for DisplayCapture {
     fn dimensions(&self) -> (u32, u32) {
         self.dimensions
     }
+    fn wayland_monitor(&self) -> Option<crate::capture::WaylandMonitor> {
+        monitor(self.display)
+    }
     fn capture(&mut self) -> Result<Frame, CaptureError> {
-        permission()?;
+        validate_display(self.display, self.geometry)?;
         let raw = unsafe { CGDisplayCreateImage(self.display) };
         if raw.is_null() {
             return Err(CaptureError::DisplayUnavailable(
@@ -137,6 +188,7 @@ impl Capture for DisplayCapture {
         }
         let image = Image(raw);
         let frame = render_image(&image)?;
+        validate_display(self.display, self.geometry)?;
         self.dimensions = (frame.width, frame.height);
         Ok(frame)
     }

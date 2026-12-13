@@ -165,8 +165,15 @@ trusted network, or bind to loopback and use a secure tunnel.
 | `--request-capture-permission` | macOS only: request Screen Recording locally **before listening**; network peers cannot request a prompt |
 | `--log` | tracing filter, e.g. `info` or `foss_rdp_server=debug` |
 
-macOS has permission-gated `coregraphics` capture; its native server input
-is not yet implemented. For a view-only session, grant Screen Recording locally
+macOS defaults to permission-gated `coregraphics` capture. Native `cgevent`
+input requires **locally pre-granted Accessibility** access and never requests a
+remote trust dialog. Accessibility trust is not peer authentication: this server
+still requires a trusted network or secure tunnel. The explicit `screenkit`
+backend adds asynchronous ScreenCaptureKit capture; macOS 13+ system-output audio
+is negotiated separately and can be disabled with `--no-audio` (no microphone).
+These newer backends are implemented but **not granted-path qualified** on the
+pinned Linux compatibility runtime; see [current evidence and limits](docs/apple-builds.md#final-macos-server-pass-lifecycle-input-and-screencapturekit).
+For the qualified view-only path, grant Screen Recording locally
 in System Settings, or explicitly start with
 `foss-rdp-server --request-capture-permission --no-input --no-audio`.
 Without permission, capture fails closed rather than prompting a remote peer.
@@ -311,7 +318,7 @@ with artifacts built by CI:
 | Asset | Contents |
 | ----- | -------- |
 | `foss-rdp-<version>-linux-x86_64.tar.gz` / `-windows-x86_64.zip` | server + CLI client binaries, `README.md`, `LICENSE` (native Linux/Windows release builds) |
-| `foss-rdp-<version>-macos-arm64.tar.gz` | Native server + CLI executables and validation record; **initial CoreGraphics capture; native input still unimplemented** |
+| `foss-rdp-<version>-macos-arm64.tar.gz` | Native server + CLI executables and validation record; **CoreGraphics capture; CGEvent/ScreenCaptureKit implementation with explicit runtime qualification limits** |
 | `foss-rdp-flutter-android.apk` | Android client (arm64-v8a + x86_64) |
 | `foss-rdp-flutter-ios-unsigned.ipa` | Complete ARM64 iOS 17+ app, built on Linux; requires your own signing/provisioning before installation |
 | `foss-rdp-flutter-linux-x86_64.tar.gz` / `-windows-x86_64.zip` / `-macos-arm64.zip` | Flutter desktop bundles |
@@ -340,8 +347,9 @@ build-only mirror dependency, not part of the download. The native macOS archive
 requires actual Darwin CLI/window/reconnect/input acceptance on Linux as well as
 ARM64 package audits; its first successful main publication restores it to edge.
 CoreGraphics server capture now has granted-desktop streaming acceptance under
-the Linux-hosted compatibility runtime. Native server input, Apple TCC semantics
-and ARM64 runtime parity remain unqualified. See [Apple build boundaries and iOS signing](docs/apple-builds.md).
+the Linux-hosted compatibility runtime, including live-source-loss handling.
+Granted native input/ScreenCaptureKit/audio, live Apple TCC/resize semantics and
+ARM64 execution remain unqualified. See [Apple build boundaries and iOS signing](docs/apple-builds.md).
 
 ## Repository layout
 

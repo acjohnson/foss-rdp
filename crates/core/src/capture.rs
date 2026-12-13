@@ -57,7 +57,7 @@ impl Frame {
     }
 }
 
-/// Identity information provided by a Wayland ScreenCast monitor stream.
+/// Capture-confirmed output identity (Wayland portal or native macOS display).
 /// Every field is optional in the portal specification. Consumers must fail
 /// closed when the available metadata does not uniquely identify an output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +81,7 @@ pub trait Capture: Send {
     /// re-report dimensions through the next [`Frame`]).
     fn dimensions(&self) -> (u32, u32);
 
-    /// Portal monitor metadata, if capture has confirmed a single monitor.
+    /// Output metadata, if capture has confirmed a single monitor.
     /// Other capture sources return `None` and cannot authorize Wayland direct
     /// input against an assumed output.
     fn wayland_monitor(&self) -> Option<WaylandMonitor> {

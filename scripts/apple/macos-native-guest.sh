@@ -41,7 +41,8 @@ for index,exe in enumerate(sorted(set(executables))):
         print('::error::Actual Darwin suite '+str(exe)+': '+text[-2500:].replace('%','%25').replace('\n','%0A').replace('\r','%0D'),flush=True)
     assert result.returncode==0 and counts, 'actual Darwin test suite did not pass'
     if exe.name.startswith('foss_rdp_core-'):
-        assert 'CG_CAPTURE_NATIVE_DENIAL_CHECKED' in text, 'native permission-denial branch was not exercised'
+        for marker in ('CG_CAPTURE_NATIVE_DENIAL_CHECKED', 'INPUT_NATIVE_DENIAL_CHECKED', 'SCK_NATIVE_DENIAL_CHECKED', 'CG_EVENT_OBJECT_FIXTURES_CHECKED_NO_POSTING'):
+            assert marker in text, 'missing native branch/fixture: ' + marker
         for name in ('unapproved_capture_fails_closed_before_display_enumeration',
                      'native_rgba_source_converts_to_bgra_without_swapping_rows',
                      'native_bitmap_conversion_preserves_rows_colors_and_odd_stride'):

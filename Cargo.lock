@@ -311,6 +311,7 @@ name = "foss-rdp-core"
 version = "0.0.1"
 dependencies = [
  "ashpd",
+ "cc",
  "foss-rdp-protocol",
  "futures-util",
  "libc",

@@ -13,6 +13,8 @@ pub mod linux;
 pub mod macos;
 #[cfg(any(all(target_os = "macos", feature = "macos-server"), test))]
 mod macos_frame;
+#[cfg(any(all(target_os = "macos", feature = "macos-server"), test))]
+mod macos_keys;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]
@@ -48,12 +50,21 @@ pub fn create_input_injector_for_connection(
 }
 
 /// Create an input backend for a live stream on non-Linux desktop platforms.
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "windows")]
 pub fn create_input_injector_for_connection(
     backend: Option<&str>,
     _connection: InputConnection,
 ) -> Result<Box<dyn InputInjector>, InputError> {
     create_input_injector(backend)
+}
+
+/// macOS input must target the display confirmed by capture, not an assumed main output.
+#[cfg(target_os = "macos")]
+pub fn create_input_injector_for_connection(
+    backend: Option<&str>,
+    connection: InputConnection,
+) -> Result<Box<dyn InputInjector>, InputError> {
+    macos::create_input_for_connection(backend, connection)
 }
 
 /// Names of the capture backends available on this platform, best first.
