@@ -237,7 +237,15 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         &format!("foss-rdp — {}", config.address),
         w,
         h,
-        WindowOptions::default(),
+        WindowOptions {
+            resize: renderer_mode != "software",
+            use_gpu: if renderer_mode != "software" {
+                minifb::UseGPU::Disabled
+            } else {
+                minifb::UseGPU::Auto
+            },
+            ..WindowOptions::default()
+        },
     )
     .map_err(|e| format!("failed to open window: {e}"))?;
     // X11 uses _NET_WM_ICON; Wayland resolves icons via installed desktop IDs.
@@ -254,11 +262,16 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     // Created after the window, explicitly closed before it. The renderer
     // never outlives the borrowed Xlib display/window and never crosses threads.
     #[cfg(all(target_os = "linux", feature = "native-gl"))]
-    let mut gl =
-        if renderer_mode != "software" {
-            match (
-            window.display_handle().map_err(|e|format!("display handle: {e}"))?.as_raw(),
-            window.window_handle().map_err(|e|format!("window handle: {e}"))?.as_raw(),
+    let mut gl = if renderer_mode != "software" {
+        match (
+            window
+                .display_handle()
+                .map_err(|e| format!("display handle: {e}"))?
+                .as_raw(),
+            window
+                .window_handle()
+                .map_err(|e| format!("window handle: {e}"))?
+                .as_raw(),
         ) {
             (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(handle)) => {
                 let display = display.display.ok_or("missing Xlib display")?;
@@ -273,14 +286,30 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                     )
                 }?)
             }
-            _ => return Err(
-                "GL viewer currently requires an X11 window (use WAYLAND_DISPLAY= to select X11)"
-                    .into(),
-            ),
+            (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) => {
+                // SAFETY: system-backed libwayland objects stay live in window;
+                // configure acknowledgement and native resize precede each swap.
+                Some(unsafe {
+                    foss_rdp_core::render::native_gl::Renderer::wayland(
+                        w,
+                        h,
+                        renderer_mode == "gl-rgba",
+                        display.display.as_ptr(),
+                        handle.surface.as_ptr(),
+                    )
+                }?)
+            }
+            _ => return Err("GL viewer requires native Linux X11 or Wayland handles".into()),
         }
-        } else {
-            None
-        };
+    } else {
+        None
+    };
+    let window_backend = match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Wayland(_)) => "wayland",
+        Ok(RawWindowHandle::Xlib(_)) => "x11",
+        _ => "other",
+    };
+    println!("RUST_WINDOW_BACKEND {window_backend}");
     let target_fps = config.max_fps.map_or(info.fps, |limit| info.fps.min(limit));
     window.set_target_fps(target_fps.max(1) as usize);
     // minifb's Wayland backend reports scroll in Wayland surface coordinates;
@@ -302,6 +331,8 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let mut prev_mouse: Option<(f32, f32)> = None;
     let viewer_start = Instant::now();
     let mut unique_frames = 0u64;
+    #[cfg(all(target_os = "linux", feature = "native-gl"))]
+    let mut previous_surface_size = None;
     let mut update_cost = foss_rdp_client::live::metrics::Distribution::default();
     let initial_decoded = session
         .metrics
@@ -380,6 +411,13 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         } else {
             #[cfg(all(target_os = "linux", feature = "native-gl"))]
             if let Some(gl) = &gl {
+                window.prepare_external_gl();
+                let (surface_w, surface_h) = window.get_size();
+                if previous_surface_size != Some((surface_w, surface_h)) {
+                    println!("RUST_SURFACE_SIZE {surface_w} {surface_h}");
+                    previous_surface_size = Some((surface_w, surface_h));
+                }
+                gl.surface_size(surface_w, surface_h)?;
                 gl.present()?;
             }
             window.update();
@@ -466,7 +504,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let metrics = session.metrics.lock().unwrap_or_else(|e| e.into_inner());
     println!(
         "RUST_VIEWER_TIMING {}",
-        serde_json::json!({"backend":renderer_mode,"elapsed_seconds":viewer_start.elapsed().as_secs_f64(),"unique_frames":unique_frames,"decoded_during_loop":metrics.decoded.saturating_sub(initial_decoded),"upload_submission":update_cost.json(),"native":metrics.json(),"endpoint":"unique frames consumed by window loop; EGL swap submission or minifb update; not physical scanout","gl_cleanup":if renderer_mode=="software" {"not_applicable"}else{"closed_on_owner_before_window"}})
+        serde_json::json!({"backend":renderer_mode,"window_backend":window_backend,"elapsed_seconds":viewer_start.elapsed().as_secs_f64(),"unique_frames":unique_frames,"decoded_during_loop":metrics.decoded.saturating_sub(initial_decoded),"upload_submission":update_cost.json(),"native":metrics.json(),"endpoint":"unique frames consumed by window loop; EGL swap submission or minifb update; not physical scanout","gl_cleanup":if renderer_mode=="software" {"not_applicable"}else{"closed_on_owner_before_window"}})
     );
     drop(metrics);
     drop(session);

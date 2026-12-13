@@ -10,6 +10,7 @@ fn main() {
         println!("cargo:rustc-link-lib=EGL");
         println!("cargo:rustc-link-lib=GLESv2");
         println!("cargo:rustc-link-lib=X11");
+        println!("cargo:rustc-link-lib=wayland-egl");
     }
     println!("cargo:rerun-if-changed=src/platform/macos/screen_capture.m");
     println!("cargo:rerun-if-changed=src/platform/macos/screen_audio.c");

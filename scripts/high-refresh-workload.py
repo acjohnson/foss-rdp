@@ -11,6 +11,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--fps', type=int, choices=(60, 90, 120), required=True)
 parser.add_argument('--report', type=Path, required=True)
 parser.add_argument('--orientation-markers', action='store_true')
+parser.add_argument('--marker-color', choices=('#2266aa', '#aa4422'), default='#2266aa')
 args = parser.parse_args()
 rng = random.Random(4891)
 root = tk.Tk()
@@ -20,7 +21,7 @@ canvas = tk.Canvas(root, width=1280, height=720, highlightthickness=0)
 canvas.pack()
 tiles = [canvas.create_rectangle(x, y, x + 160, y + 120, outline='')
          for y in range(0, 720, 120) for x in range(0, 1280, 160)]
-canvas.create_rectangle(600, 320, 680, 400, fill='#2266aa', outline='')
+canvas.create_rectangle(600, 320, 680, 400, fill=args.marker_color, outline='')
 if args.orientation_markers:
     for x, y, color in [(100, 100, '#2266aa'), (1180, 100, '#aa4422'), (100, 620, '#22aa66'), (1180, 620, '#aa22aa')]:
         canvas.create_rectangle(x-32, y-32, x+32, y+32, fill=color, outline='')

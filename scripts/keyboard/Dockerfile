@@ -1,7 +1,7 @@
 FROM debian:forky-slim
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    budgie-desktop labwc dbus-daemon dbus-x11 procps python3 \
+    budgie-desktop labwc dbus-daemon dbus-x11 procps python3 python3-tk grim \
     pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-wlr \
     libpipewire-0.3-0 libgtk-3-0t64 libgl1-mesa-dri libegl1 libgles2 \
     libwayland-dev libxkbcommon-dev wayland-protocols wayland-utils \

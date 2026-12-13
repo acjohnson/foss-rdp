@@ -1085,6 +1085,12 @@ impl Window {
         true
     }
 
+    /// External EGL commits must consume an acknowledged xdg configure. Do
+    /// not dispatch input here: `update` remains the sole native input pump.
+    pub fn prepare_external_gl(&mut self) {
+        self.display.ack_pending_configure();
+    }
+
     pub fn update(&mut self) {
         if !self.try_dispatch_events() {
             self.should_close = true;

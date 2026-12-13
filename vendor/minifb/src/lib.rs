@@ -452,6 +452,14 @@ impl Window {
         self.0.get_window_handle()
     }
 
+    /// Acknowledge pending Wayland configures before an externally owned EGL
+    /// context commits this window. This does not render or pump input. Never
+    /// mix `update_with_buffer` with external EGL while the context is alive.
+    #[cfg(target_os = "linux")]
+    pub fn prepare_external_gl(&mut self) {
+        self.0.prepare_external_gl();
+    }
+
     /// Updates the window with a 32-bit pixel buffer. The encoding for each pixel is `0RGB`:
     /// The upper 8-bits are ignored, the next 8-bits are for the red channel, the next 8-bits
     /// afterwards for the green channel, and the lower 8-bits for the blue channel.

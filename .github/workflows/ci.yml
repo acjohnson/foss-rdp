@@ -540,7 +540,7 @@ jobs:
           FOSS_RDP_TEST_FRONTENDS: rust
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
-          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev
+          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev libwayland-dev
           cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-client
           cargo build --release -p foss-rdp-server
           for backend in gl-rgba gl-yuv; do

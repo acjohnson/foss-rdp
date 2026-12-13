@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import select
 import socket
+import sys
 import subprocess as S
 import tempfile
 import time
@@ -150,11 +151,16 @@ def main():
         return 'input backend ready' in text('server')
     wait(input_ready, 'production Wayland input ready', 45)
     wait(lambda: 'session connected generation 1' in text('viewer'), 'actual viewer event loop ready')
+    if SOURCE == 'wayland':
+        assert 'RUST_WINDOW_BACKEND wayland' in text('viewer'), 'native Wayland window required; no XWayland fallback'
     if SOURCE == 'x11':
         checked(['xdotool', 'search', '--sync', '--name', 'foss-rdp', 'windowfocus'], env=viewer_env)
     checked(['wlrctl', 'toplevel', 'focus', 'app_id:wev'])
     time.sleep(.2)
     exercise(viewer_env, source_driver)
+    if SOURCE == 'wayland' and RENDERER != 'software':
+        import wayland_gl
+        wayland_gl.run(sys.modules[__name__])
 
 
 def native_driver(name, env):
