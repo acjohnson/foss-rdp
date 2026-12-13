@@ -14,6 +14,7 @@ class TextureSlotTests(unittest.TestCase):
         header = Path('flutter/packages/foss_rdp_texture/linux').resolve()
         source = r'''
 #include "frame_slot.h"
+#include "upload_policy.h"
 #include <cassert>
 #include <atomic>
 #include <thread>
@@ -21,6 +22,14 @@ static std::atomic<int> freed{0};
 static void release(NativeFrame* f) { ++freed; delete[] f->data; delete f; }
 static NativeFrame* frame(int value) { return new NativeFrame{2,2,8,16,new uint8_t[16]{static_cast<uint8_t>(value)}}; }
 int main() {
+  UploadPolicy upload;
+  assert(upload.next(2,2,true) == UploadPolicy::Allocate);
+  upload.succeeded(2,2);
+  assert(upload.next(2,2,true) == UploadPolicy::Update);
+  assert(upload.next(2,2,false) == UploadPolicy::Reuse);
+  assert(upload.next(4,2,false) == UploadPolicy::Allocate);
+  upload.failed();
+  assert(upload.next(2,2,false) == UploadPolicy::Allocate);
   {
     FrameSlot slot(release);
     assert(slot.raster() == nullptr);

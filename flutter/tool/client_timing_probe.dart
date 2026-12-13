@@ -27,6 +27,17 @@ ui.Image? currentImage() {
   return result;
 }
 
+int? currentTextureId() {
+  int? result;
+  void visit(Element element) {
+    final widget = element.widget;
+    if (widget is Texture) result = widget.textureId;
+    element.visitChildren(visit);
+  }
+  WidgetsBinding.instance.rootElement?.visitChildren(visit);
+  return result;
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final session = await NativeSession.connect(
@@ -34,9 +45,10 @@ Future<void> main() async {
     port: int.parse(Platform.environment['FOSS_RDP_PROBE_PORT'] ?? '4892'),
   );
   final nativeTexture = Platform.environment['FOSS_RDP_PROBE_TEXTURE'] == '1';
+  final reuseStorage = Platform.environment['FOSS_RDP_PROBE_TEXTURE_GL'] == '1';
   final captureKey = GlobalKey();
   runApp(FossRdpApp(home: ViewerPage(session: session,
-    useNativeTexture: nativeTexture, captureKey: captureKey)));
+    useNativeTexture: nativeTexture, reuseTextureStorage: reuseStorage, captureKey: captureKey)));
   if (Platform.environment['FOSS_RDP_PROBE_SCROLL'] == '1') {
     await runScrollProbe(session);
     return;
@@ -54,6 +66,10 @@ Future<void> main() async {
       if (reconnect && !announcedImage && (nativeTexture ? (session.textureDiagnostics['submitted'] as int? ?? 0) > 0 : session.timings.imageCallbacks > 0)) {
         announcedImage = true;
         print('FRDP_PROBE_FIRST_IMAGE');
+      }
+      if (nativeTexture && deadline.elapsed.inSeconds >= duration) {
+        final id = currentTextureId();
+        if (id != null) session.textureDiagnostics = await NativeTexture(id).stats();
       }
       final report = session.diagnostics();
       final dart = report['dart_flutter']! as Map<String, Object?>;
@@ -138,7 +154,11 @@ Future<void> main() async {
         final native = report['native']! as Map<String, dynamic>;
         if (nativeTexture) {
           final texture = session.textureDiagnostics;
-          if (texture['backend'] != 'linux_pixel_buffer' ||
+          if (reuseStorage && ((texture['storage_allocations'] as int? ?? 0) != 1 ||
+              (texture['subimage_uploads'] as int? ?? 0) < (duration > 0 ? 29 : 2))) {
+            throw StateError('GL storage reuse/progress gate failed: $texture');
+          }
+          if (texture['backend'] != (reuseStorage ? 'linux_gl_reuse' : 'linux_pixel_buffer') ||
               (texture['raster_acquisitions'] as int? ?? 0) < (duration > 0 ? 30 : 3) ||
               session.timings.rgbaCopy.snapshot()['samples'] != 0 ||
               session.timings.imageCallbacks != 0) {
@@ -163,11 +183,17 @@ Future<void> main() async {
             throw StateError('texture registration leaked after viewer disposal');
           }
           for (var cycle = 0; cycle < 3; cycle++) {
-            final extra = await NativeTexture.create();
+            final extra = await NativeTexture.create(reuseStorage: reuseStorage);
             await extra.dispose();
           }
           if (await NativeTexture.activeCount() != 0) {
             throw StateError('texture registration leaked after repeated close');
+          }
+          if (reuseStorage) {
+            final resources = await NativeTexture.resources();
+            if (resources['live_gl_names'] != 0 || resources['cleanup_failures'] != 0) {
+              throw StateError('GL names/context cleanup failed: $resources');
+            }
           }
         }
         exit(0);

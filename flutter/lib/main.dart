@@ -223,9 +223,11 @@ class _ConnectPageState extends State<ConnectPage> {
 
 class ViewerPage extends StatefulWidget {
   const ViewerPage({required this.session, this.captureKey,
+    this.reuseTextureStorage = const bool.fromEnvironment('FOSS_RDP_TEXTURE_GL'),
     this.useNativeTexture = const bool.fromEnvironment('FOSS_RDP_NATIVE_TEXTURE'), super.key});
 
   final bool useNativeTexture;
+  final bool reuseTextureStorage;
   final GlobalKey? captureKey;
 
   final NativeSession session;
@@ -293,11 +295,11 @@ class _ViewerPageState extends State<ViewerPage> {
   Future<void> _initializeRenderer() async {
     if (widget.useNativeTexture && Platform.isLinux) {
       try {
-        final texture = await NativeTexture.create();
+        final texture = await NativeTexture.create(reuseStorage: widget.reuseTextureStorage);
         if (!mounted) { await texture.dispose(); return; }
         _texture = texture;
         _frames = 0;
-        _session.textureDiagnostics = {'backend': 'linux_pixel_buffer', 'submitted': 0};
+        _session.textureDiagnostics = {'backend': widget.reuseTextureStorage ? 'linux_gl_reuse' : 'linux_pixel_buffer', 'submitted': 0};
       } catch (error) {
         _session.textureDiagnostics = {'backend': 'rgba_fallback', 'reason': '$error'};
       }
