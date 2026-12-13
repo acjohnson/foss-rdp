@@ -8,11 +8,13 @@ STAGES = ('decode', 'decoded_queue_residence', 'rgba_copy',
           'viewer_active_flutter_build', 'viewer_active_flutter_raster')
 
 
-def summarize(reports):
+def summarize(reports, preset="balanced"):
     if set(reports) != {60, 90, 120}:
         raise ValueError('expected 60/90/120 targets')
     rows = []
     for target, report in sorted(reports.items()):
+        if report['encoder_preset'] != preset:
+            raise ValueError('mislabeled encoder preset')
         if report['target_fps'] != target or report['elapsed_ms'] < 15000:
             raise ValueError('wrong target or insufficient measurement duration')
         native, dart = report['native'], report['dart_flutter']
@@ -46,7 +48,7 @@ def summarize(reports):
                 if stage['samples'] < 30 or stage['p95_upper_us'] is None:
                     raise ValueError('missing server stage: ' + name)
                 pipeline_stages[session][name] = stage
-        rows.append(dict(target_fps=target,
+        rows.append(dict(target_fps=target, encoder_preset=preset,
                          server_pipeline_stages=pipeline_stages,
                          headless_decode_hz=headless['decoded_hz'],
                          source_update_hz=source['updates'] / source['elapsed_seconds'],
@@ -63,9 +65,12 @@ def summarize(reports):
 
 def main():
     root = Path('client-timing-results')
-    reports = {target: json.loads((root / f'refresh-{target}' / 'tiled-changing-client-timing.json').read_text())
-               for target in (60, 90, 120)}
-    rows = summarize(reports)
+    rows = []
+    for preset in ('balanced', 'fast'):
+        suffix = '-fast' if preset == 'fast' else ''
+        reports = {target: json.loads((root / f'refresh-{target}{suffix}' / 'tiled-changing-client-timing.json').read_text())
+                   for target in (60, 90, 120)}
+        rows.extend(summarize(reports, preset))
     (root / 'high-refresh-summary.json').write_text(json.dumps(rows, indent=2) + '\n')
     for row in rows:
         print('::notice::High refresh observed ' + json.dumps(row, separators=(',', ':')))

@@ -25,10 +25,10 @@ def process_cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
 
 
-def run(load=False, target_fps=None, skip_build=False):
+def run(load=False, target_fps=None, skip_build=False, encoder_preset="balanced"):
     output = Path('client-timing-results')
     if target_fps:
-        output /= f'refresh-{target_fps}'
+        output /= f'refresh-{target_fps}' + ('-fast' if encoder_preset == 'fast' else '')
     output.mkdir(parents=True, exist_ok=True)
     processes = []
     streams = []
@@ -51,7 +51,7 @@ def run(load=False, target_fps=None, skip_build=False):
         subprocess.run(['xsetroot', '-solid', '#2266aa'], env=source_env, check=True, timeout=10)
         server = subprocess.Popen(['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', '0',
                                    '--capture-backend', 'x11', '--no-input',
-                                   '--fps', str(target_fps or 30)], env=source_env,
+                                   '--fps', str(target_fps or 30), '--encoder-preset', encoder_preset], env=source_env,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         processes.append(server)
         ready = queue.Queue()
@@ -143,6 +143,7 @@ def run(load=False, target_fps=None, skip_build=False):
                 if target_fps:
                     cpu_after = resource.getrusage(resource.RUSAGE_CHILDREN)
                     report['server_process_cpu_seconds'] = process_cpu_seconds(server.pid) - server_cpu_before
+                    report['encoder_preset'] = encoder_preset
                     report['target_fps'] = target_fps
                     report['source'] = json.loads((output / 'source.json').read_text())
                     report['viewer_process_cpu_seconds'] = (
@@ -220,8 +221,9 @@ if __name__ == '__main__':
         parser.add_argument('--target-fps', type=int, choices=(60, 90, 120))
         parser.add_argument('--skip-build', action='store_true',
                             help='reuse the already built diagnostic viewer only')
+        parser.add_argument('--encoder-preset', choices=('balanced', 'fast'), default='balanced')
         args = parser.parse_args()
-        run(args.load, args.target_fps, args.skip_build)
+        run(args.load, args.target_fps, args.skip_build, args.encoder_preset)
     except Exception as error:
         detail = str(error)[-3000:].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
         print('::error::Client timing gate: ' + detail, flush=True)

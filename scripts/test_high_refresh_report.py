@@ -16,7 +16,7 @@ def fixture():
                     poll_ticks_while_image_pending=20)
         for name in refresh.STAGES:
             (native if name in refresh.STAGES[:2] else dart)[name] = dict(samples=100, p95_upper_us=20000)
-        reports[target] = dict(target_fps=target, elapsed_ms=15000, native=native, dart_flutter=dart,
+        reports[target] = dict(target_fps=target, encoder_preset="balanced", elapsed_ms=15000, native=native, dart_flutter=dart,
                                source=dict(target_fps=target, elapsed_seconds=15, updates=150),
                                synthetic_ui_image_distinct_tiles=32,
                                viewer_process_cpu_seconds=12, server_process_cpu_seconds=18,
@@ -75,3 +75,11 @@ class HighRefreshTests(unittest.TestCase):
         value[120]['server_pipeline']['headless']['encode']['p95_upper_us'] = None
         with self.assertRaises(ValueError):
             refresh.summarize(value)
+
+    def test_preset_cannot_be_silently_mislabeled(self):
+        with self.assertRaises(ValueError):
+            refresh.summarize(fixture(), 'fast')
+        value = fixture()
+        for report in value.values():
+            report['encoder_preset'] = 'fast'
+        self.assertTrue(all(row['encoder_preset'] == 'fast' for row in refresh.summarize(value, 'fast')))
