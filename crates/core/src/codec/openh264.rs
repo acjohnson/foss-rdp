@@ -437,7 +437,7 @@ mod tests {
                     } else {
                         YUVBuffer::from_bgra8_source(source)
                     };
-                    std::hint::black_box(yuv);
+                    drop(std::hint::black_box(yuv));
                 }
                 if path == 0 {
                     generic += start.elapsed();

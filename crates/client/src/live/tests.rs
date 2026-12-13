@@ -75,23 +75,34 @@ async fn picture(connection: &mut FramedConnection, width: u32, color: [u8; 4]) 
         .await
         .unwrap();
 }
-// Keep the terminal socket alive until the client consumes Bye and closes.
-// Dropping a socket with its immediate heartbeat still unread can send RST on
-// Windows, discarding Bye and turning terminal shutdown into another resume.
-async fn bye_and_drain(connection: &mut FramedConnection) {
+// Keep draining until the test observes the terminal state. Socket EOF is not
+// the acknowledgement: runtime teardown/compatibility layers can delay it.
+// Dropping with an unread heartbeat before Bye is consumed can reset Windows
+// sockets and turn this fixture into an unintended transport-failure test.
+async fn bye_and_drain(
+    connection: &mut FramedConnection,
+    mut consumed: tokio::sync::oneshot::Receiver<()>,
+) {
     connection.send(&ServerMessage::Bye).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
+        let mut eof = false;
         loop {
-            match connection.recv_message::<ClientMessage>().await.unwrap() {
-                Some(ClientMessage::Ping { .. }) => {}
-                None => break,
-                other => panic!("unexpected message while draining terminal stream: {other:?}"),
+            tokio::select! {
+                ack = &mut consumed => { ack.expect("terminal-state observer dropped"); break; }
+                next = connection.recv_message::<ClientMessage>(), if !eof => {
+                    match next.unwrap() {
+                        Some(ClientMessage::Ping { .. }) => {},
+                        None => eof = true,
+                        other => panic!("unexpected terminal message: {other:?}"),
+                    }
+                }
             }
         }
     })
     .await
-    .expect("client did not close after terminal Bye");
+    .expect("client did not observe terminal Bye");
 }
+
 fn live(port: u16) -> LiveSession {
     let runtime = runtime();
     let address = format!("127.0.0.1:{port}");
@@ -264,6 +275,7 @@ fn heartbeat_detects_silent_socket_and_close_cancels_a_stalled_handshake() {
 #[test]
 fn explicit_remote_bye_stops_instead_of_retrying() {
     let (ready, port) = sync::channel();
+    let (observed, consumed) = tokio::sync::oneshot::channel();
     let server = std::thread::spawn(move || {
         runtime().block_on(async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -271,7 +283,7 @@ fn explicit_remote_bye_stops_instead_of_retrying() {
             let (socket, _) = listener.accept().await.unwrap();
             let mut conn = FramedConnection::from_stream(socket);
             start(&mut conn, 32, [0, 0, 255, 255], false).await;
-            bye_and_drain(&mut conn).await;
+            bye_and_drain(&mut conn, consumed).await;
             assert!(
                 tokio::time::timeout(Duration::from_secs(1), listener.accept())
                     .await
@@ -281,6 +293,7 @@ fn explicit_remote_bye_stops_instead_of_retrying() {
     });
     let live = live(port.recv().unwrap());
     wait(|| live.status.lock().unwrap().phase == "stopped");
+    observed.send(()).unwrap();
     drop(live);
     server.join().unwrap();
 }
@@ -288,6 +301,10 @@ fn explicit_remote_bye_stops_instead_of_retrying() {
 #[test]
 fn shared_engine_negotiates_rotates_and_falls_back_only_after_rejection() {
     let (ready, port) = sync::channel();
+    let (observed, mut consumed) = {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        (tx, Some(rx))
+    };
     let server = std::thread::spawn(move || {
         runtime().block_on(async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -318,7 +335,7 @@ fn shared_engine_negotiates_rotates_and_falls_back_only_after_rejection() {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     continue; // real EOF triggers the shared recovery engine
                 }
-                bye_and_drain(&mut connection).await;
+                bye_and_drain(&mut connection, consumed.take().unwrap()).await;
             }
             // Intentional/terminal shutdown revokes the latest capability over
             // a fresh transport, even though the streaming socket has closed.
@@ -332,6 +349,7 @@ fn shared_engine_negotiates_rotates_and_falls_back_only_after_rejection() {
     let live = live(port.recv().unwrap());
     wait(|| live.status.lock().unwrap().generation == 3);
     wait(|| live.status.lock().unwrap().phase == "stopped");
+    observed.send(()).unwrap();
     drop(live);
     server.join().unwrap();
 }
