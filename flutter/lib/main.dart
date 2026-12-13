@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'keysym.dart';
+import 'frame_cadence.dart';
 import 'native_client.dart';
 import 'client_metrics.dart';
 import 'pointer_buttons.dart';
@@ -278,10 +279,7 @@ class _ViewerPageState extends State<ViewerPage> {
 
   void _startPolling() {
     _timer?.cancel();
-    final interval = (1000 ~/ _session.fps.clamp(1, 60))
-        .clamp(16, 1000)
-        .toInt();
-    _timer = Timer.periodic(Duration(milliseconds: interval), (_) => _poll());
+    _timer = Timer.periodic(framePollInterval(_session.fps), (_) => _poll());
   }
 
   @override

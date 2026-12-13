@@ -10,6 +10,7 @@ import subprocess
 import threading
 import sys
 import argparse
+import resource
 
 
 def line_with_timeout(pipe, timeout=15):
@@ -18,9 +19,16 @@ def line_with_timeout(pipe, timeout=15):
     return lines.get(timeout=timeout).strip()
 
 
-def run(load=False):
+def process_cpu_seconds(pid):
+    fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+
+
+def run(load=False, target_fps=None, skip_build=False):
     output = Path('client-timing-results')
-    output.mkdir(exist_ok=True)
+    if target_fps:
+        output /= f'refresh-{target_fps}'
+    output.mkdir(parents=True, exist_ok=True)
     processes = []
     streams = []
     reader_thread = None
@@ -41,7 +49,8 @@ def run(load=False):
         source_env = dict(os.environ, DISPLAY=displays[0])
         subprocess.run(['xsetroot', '-solid', '#2266aa'], env=source_env, check=True, timeout=10)
         server = subprocess.Popen(['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', '0',
-                                   '--capture-backend', 'x11', '--no-input'], env=source_env,
+                                   '--capture-backend', 'x11', '--no-input',
+                                   '--fps', str(target_fps or 30)], env=source_env,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         processes.append(server)
         ready = queue.Queue()
@@ -60,16 +69,19 @@ def run(load=False):
         port = ready.get(timeout=15)
         # This probe is built only AFTER the production bundle has been uploaded.
         # Never publish the diagnostic entrypoint as the real client.
-        with (output / 'probe-build.log').open('w') as build_log:
-            built = subprocess.run(['flutter', 'build', 'linux', '--release', '--target=tool/client_timing_probe.dart',
-                            ], cwd='flutter', check=False,
-                           timeout=300, stdout=build_log, stderr=subprocess.STDOUT)
-        if built.returncode:
-            raise RuntimeError('Flutter probe build failed: ' + (output / 'probe-build.log').read_text(errors='replace')[-2500:])
+        if not skip_build:
+            with (output / 'probe-build.log').open('w') as build_log:
+                built = subprocess.run(['flutter', 'build', 'linux', '--release', '--target=tool/client_timing_probe.dart',
+                                ], cwd='flutter', check=False,
+                               timeout=300, stdout=build_log, stderr=subprocess.STDOUT)
+            if built.returncode:
+                raise RuntimeError('Flutter probe build failed: ' + (output / 'probe-build.log').read_text(errors='replace')[-2500:])
         bundle = Path('flutter/build/linux/x64/release/bundle')
         shutil.copy2('target/release/libfoss_rdp_ffi.so', bundle / 'lib/libfoss_rdp_ffi.so')
         summaries = {}
         scenarios = ('idle', 'changing', 'cpu-contention', 'tiled-changing') if load else ('idle',)
+        if target_fps:
+            scenarios = ('tiled-changing',)
         for scenario in scenarios:
             stop_animation.clear()
             stress = []
@@ -78,8 +90,11 @@ def run(load=False):
             if scenario == 'tiled-changing':
                 tiled_log = (output / 'tiled-workload.log').open('w')
                 streams.append(tiled_log)
-                tiled = subprocess.Popen([sys.executable, 'scripts/stability-workload.py',
-                                          '--client-timing-marker'], env=source_env,
+                command = ([sys.executable, 'scripts/high-refresh-workload.py',
+                            '--fps', str(target_fps), '--report', str(output / 'source.json')]
+                           if target_fps else [sys.executable, 'scripts/stability-workload.py',
+                                               '--client-timing-marker'])
+                tiled = subprocess.Popen(command, env=source_env,
                                          stdout=subprocess.PIPE, stderr=tiled_log, text=True)
                 processes.append(tiled)
                 if line_with_timeout(tiled.stdout) != 'workload ready':
@@ -105,9 +120,11 @@ def run(load=False):
                     stress.append(subprocess.Popen([sys.executable, '-c',
                         'while True: sum(i*i for i in range(10000))']))
             try:
+                server_cpu_before = process_cpu_seconds(server.pid) if target_fps else 0
+                cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
                 result = subprocess.run([str((bundle / 'foss_rdp_client').resolve())],
                                         env=dict(os.environ, DISPLAY=displays[1], GDK_BACKEND='x11', LIBGL_ALWAYS_SOFTWARE='1',
-                                                 FOSS_RDP_PROBE_PORT=port, FOSS_RDP_PROBE_SECONDS='15' if load else '0',
+                                                 FOSS_RDP_PROBE_PORT=port, FOSS_RDP_PROBE_SECONDS='15' if load or target_fps else '0',
                                                  FOSS_RDP_PROBE_CHANGING='1' if scenario in ('changing', 'cpu-contention') else '0',
                                                  FOSS_RDP_PROBE_TILED='1' if tiled else '0'),
                                         capture_output=True, text=True, timeout=60)
@@ -122,6 +139,14 @@ def run(load=False):
                 if animation_errors:
                     raise RuntimeError('source animation failed: ' + str(animation_errors[0]))
                 report = json.loads(match[1])
+                if target_fps:
+                    cpu_after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                    report['server_process_cpu_seconds'] = process_cpu_seconds(server.pid) - server_cpu_before
+                    report['target_fps'] = target_fps
+                    report['source'] = json.loads((output / 'source.json').read_text())
+                    report['viewer_process_cpu_seconds'] = (
+                        cpu_after.ru_utime + cpu_after.ru_stime -
+                        cpu_before.ru_utime - cpu_before.ru_stime)
                 (output / f'{scenario}-client-timing.json').write_text(json.dumps(report, indent=2) + '\n')
                 print('::notice::Client timing accepted ' + json.dumps({
                     'decoded': report['native']['decoded_frames'],
@@ -169,7 +194,11 @@ if __name__ == '__main__':
     try:
         parser = argparse.ArgumentParser()
         parser.add_argument('--load', action='store_true')
-        run(parser.parse_args().load)
+        parser.add_argument('--target-fps', type=int, choices=(60, 90, 120))
+        parser.add_argument('--skip-build', action='store_true',
+                            help='reuse the already built diagnostic viewer only')
+        args = parser.parse_args()
+        run(args.load, args.target_fps, args.skip_build)
     except Exception as error:
         detail = str(error)[-3000:].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
         print('::error::Client timing gate: ' + detail, flush=True)

@@ -504,6 +504,15 @@ jobs:
           python3 scripts/test-client-timing.py --load
           python3 scripts/client-load-report.py client-timing-results/load-summary.json
 
+      - name: Observe high-refresh targets without throughput certification
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          for fps in 60 90 120; do
+            python3 scripts/test-client-timing.py --target-fps "$fps" --skip-build
+          done
+          python3 scripts/high-refresh-report.py
+
       - name: Verify reconnect in actual Rust and Flutter viewers
         if: runner.os == 'Linux'
         timeout-minutes: 5
