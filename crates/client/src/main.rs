@@ -254,10 +254,11 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     // Created after the window, explicitly closed before it. The renderer
     // never outlives the borrowed Xlib display/window and never crosses threads.
     #[cfg(all(target_os = "linux", feature = "native-gl"))]
-    let mut gl = if renderer_mode != "software" {
-        match (
-            window.display_handle()?.as_raw(),
-            window.window_handle()?.as_raw(),
+    let mut gl =
+        if renderer_mode != "software" {
+            match (
+            window.display_handle().map_err(|e|format!("display handle: {e}"))?.as_raw(),
+            window.window_handle().map_err(|e|format!("window handle: {e}"))?.as_raw(),
         ) {
             (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(handle)) => {
                 let display = display.display.ok_or("missing Xlib display")?;
@@ -277,9 +278,9 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                     .into(),
             ),
         }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     let target_fps = config.max_fps.map_or(info.fps, |limit| info.fps.min(limit));
     window.set_target_fps(target_fps.max(1) as usize);
     // minifb's Wayland backend reports scroll in Wayland surface coordinates;
