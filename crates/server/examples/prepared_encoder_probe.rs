@@ -1,5 +1,8 @@
 //! Sequential 1200p software encoder comparison. Input preparation, decode,
 //! and quality scoring are outside the measured encode interval.
+#[path = "../src/x264.rs"]
+mod x264;
+
 use std::{path::PathBuf, time::Instant};
 
 use foss_rdp_core::{
@@ -82,7 +85,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         slices: EncoderSlices::Two,
         frame_skip: EncoderFrameSkip::Disabled,
     };
-    let profiles = [
+    let helper = std::env::args_os().nth(2).map(PathBuf::from);
+    let mut profiles = vec![
         ("balanced-2t-2s", EncoderPreset::Balanced, baseline),
         ("fast-2t-2s", EncoderPreset::Fast, baseline),
         (
@@ -102,6 +106,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         ),
     ];
+    if helper.is_some() {
+        for name in ["ultrafast", "superfast"] {
+            profiles.push((name, EncoderPreset::Fast, baseline));
+        }
+    }
     let mut results = Vec::new();
     for (name, text) in [("scroll-text", true), ("moving-color-tiles", false)] {
         let inputs = prepare(text);
@@ -114,15 +123,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     profiles.len() - 1 - index
                 }]
             }) {
+                let external = matches!(profile, "ultrafast" | "superfast");
+                let mut x264 = if external {
+                    Some(x264::X264::new(
+                        helper.as_deref().unwrap(),
+                        profile,
+                        (WIDTH as u32, HEIGHT as u32),
+                        60,
+                        7_000_000,
+                    )?)
+                } else {
+                    None
+                };
                 let mut encoder = OpenH264Encoder::with_tuning(60, 7_000_000, preset, tuning)?;
                 let mut outputs = Vec::with_capacity(inputs.len());
                 let mut costs = Vec::with_capacity(inputs.len());
                 for (index, input) in inputs.iter().enumerate() {
                     if index == inputs.len() / 2 {
-                        encoder.force_keyframe();
+                        if let Some(x264) = &mut x264 {
+                            x264.force_keyframe();
+                        } else {
+                            encoder.force_keyframe();
+                        }
                     }
                     let at = Instant::now();
-                    let encoded = encoder.encode_prepared(&input.i420, index as u64 * 16_667)?;
+                    let pts = index as u64 * 16_667;
+                    let encoded = match &mut x264 {
+                        Some(x264) => x264.encode(&input.i420, pts),
+                        None => encoder.encode_prepared(&input.i420, pts),
+                    }?;
                     costs.push(at.elapsed().as_secs_f64() * 1e6);
                     let packet =
                         encoded.ok_or("encoder dropped an input with frame skipping disabled")?;
@@ -178,7 +207,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mean = costs.iter().sum::<f64>() / costs.len() as f64;
                 let row = json!({"fixture":name,"round":round+1,"profile":profile,
                     "coded_size":[WIDTH,HEIGHT],"target_fps":60,"requested_bits_per_second":7000000,
-                    "frame_skip":"disabled","encoded":outputs.len(),"decoded":outputs.len(),"keyframes":keyframes,
+                    "backend":if external {"x264-helper"} else {"openh264"},"frame_skip":"disabled","encoded":outputs.len(),"decoded":outputs.len(),"keyframes":keyframes,
                     "encoded_bytes":bytes,"sampled_rgb_mae":mae,"mean_encode_us":mean,
                     "p50_encode_us":costs[costs.len().div_ceil(2)-1],
                     "p95_encode_us":costs[(costs.len()*95).div_ceil(100)-1],

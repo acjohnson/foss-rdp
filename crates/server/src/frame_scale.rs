@@ -76,6 +76,37 @@ impl FrameScale {
         self.output
     }
 
+    pub(super) fn prepare_planar(&mut self, frame: &Frame) -> Result<&PreparedI420, CaptureError> {
+        if self.output != self.source {
+            return self
+                .prepare(frame)
+                .map(|input| input.expect("scaled frames are planar"));
+        }
+        frame.sanity_check()?;
+        if (frame.width, frame.height) != self.source {
+            return Err(CaptureError::Failed(
+                "capture geometry changed; fresh authorization required".into(),
+            ));
+        }
+        let (width, height) = (frame.width as usize, frame.height as usize);
+        let stride = width * 4;
+        let planar = self
+            .planar
+            .get_or_insert_with(|| PreparedI420::new(width, height));
+        if frame.stride == stride {
+            planar.write_rgb_rows(0, &frame.data[..stride * height], height, frame.format);
+        } else {
+            self.band.resize(stride * 2, 0);
+            for y in (0..height).step_by(2) {
+                self.band[..stride].copy_from_slice(&frame.data[y * frame.stride..][..stride]);
+                self.band[stride..]
+                    .copy_from_slice(&frame.data[(y + 1) * frame.stride..][..stride]);
+                planar.write_rgb_rows(y, &self.band, 2, frame.format);
+            }
+        }
+        Ok(planar)
+    }
+
     pub(super) fn prepare(&mut self, frame: &Frame) -> Result<Option<&PreparedI420>, CaptureError> {
         if (frame.width, frame.height) != self.source {
             return Err(CaptureError::Failed(

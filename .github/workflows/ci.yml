@@ -55,7 +55,7 @@ jobs:
           (
             set -e
             sudo apt-get update
-            sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev xvfb x11-xserver-utils xwayland libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev \
+            sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev xvfb x11-xserver-utils xwayland libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libx264-dev \
               libwayland-dev libwayland-bin sway labwc xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
               pipewire wireplumber dbus-x11 wayland-utils wev
           ) 2>&1 | tee /tmp/linux-apt.log || {
@@ -171,13 +171,21 @@ jobs:
           }
           bash scripts/test-network-stability.sh
 
+      - name: Build external x264 helper and test live capture to wire
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          cc -Wall -Wextra -Werror -O2 tools/x264-helper/main.c -o target/x264-helper $(pkg-config --cflags --libs x264)
+          xvfb-run -a -s '-screen 0 3840x2400x24 -extension DAMAGE' python3 scripts/probe-oversized-stream.py \
+            --x264-helper target/x264-helper --output baseline-results/x264-live
+
       - name: Compare software encoding of identical prepared 1200p frames
         if: runner.os == 'Linux'
         shell: bash
         timeout-minutes: 4
         run: |
           cargo run --release -p foss-rdp-server --example prepared_encoder_probe -- \
-            baseline-results/prepared-encoder/report.json 2>&1 | tee /tmp/prepared-encoder.log || {
+            baseline-results/prepared-encoder/report.json target/x264-helper 2>&1 | tee /tmp/prepared-encoder.log || {
             scripts/ci-failure-tail.sh /tmp/prepared-encoder.log
             exit 1
           }

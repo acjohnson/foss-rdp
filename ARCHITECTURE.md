@@ -122,8 +122,8 @@ All backends implement two traits from `crates/core`:
   DXGI and most Linux paths); conversion happens only when required.
 - **Codec:** H.264 High profile for v0 — universally hardware-decodable,
   including on phones. Software encoding is **OpenH264** (BSD-2-Clause) —
-  chosen and locked in for M1; GPL components (x264) are deliberately
-  excluded from the project. Hardware encoders in priority order:
+  the default. An experimental x264 backend uses a separately built process;
+  standard binaries do not link or bundle libx264. Hardware encoders in priority order:
   NVENC → AMF → QSV → VideoToolbox → VA-API, layered on top of the software
   path in M4+. AV1 is a later optimization once hardware decode is
   ubiquitous on client devices. Measured (M1, software, 1280×720): ~17 ms
