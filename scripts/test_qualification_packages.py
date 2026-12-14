@@ -52,6 +52,18 @@ class PackageArtifactTests(unittest.TestCase):
                 self.assertTrue(run.call_args.kwargs['check'])
                 check.assert_called_once_with('base')
 
+    def test_consumer_removes_private_apt_directory_before_action_post_hooks(self):
+        with tempfile.TemporaryDirectory() as td:
+            path, manifest = self.fixture(td)
+            def execute(command, **kwargs):
+                if 'apt-get' in command:
+                    (path/'partial').mkdir()
+                elif command[:2] == ['sudo', 'rmdir']:
+                    Path(command[2]).rmdir()
+            with patch.object(artifact, 'baseline', return_value=manifest['baseline']), patch.object(artifact.S, 'run', side_effect=execute), patch.object(artifact, 'check_installed', return_value=manifest['installed']):
+                artifact.install(path, 'base')
+            self.assertFalse((path/'partial').exists())
+
     def test_profiles_preserve_separate_audio_transactions(self):
         self.assertEqual(list(artifact.PROFILES), ['base', 'audio-pulse', 'audio-pipewire'])
         self.assertNotIn('pulseaudio', artifact.PACKAGES)

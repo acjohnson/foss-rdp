@@ -75,8 +75,14 @@ def install(path, profile, preparing=False):
     files = sorted(str(p) for p in path.glob('*.deb'))
     if files:
         # No mirror fallback: dependencies must be in the published artifact.
-        S.run(['sudo', 'env', 'DEBIAN_FRONTEND=noninteractive', 'NEEDRESTART_MODE=a',
-               'unshare', '--net', *apt_install_args(path, files)], check=True)
+        try:
+            S.run(['sudo', 'env', 'DEBIAN_FRONTEND=noninteractive', 'NEEDRESTART_MODE=a',
+                   'unshare', '--net', *apt_install_args(path, files)], check=True)
+        finally:
+            # APT recreates this _apt-owned private directory on consumers too.
+            # Leaving it in the checkout breaks Flutter's post-job hashFiles.
+            if (path/'partial').exists():
+                S.run(['sudo', 'rmdir', str(path/'partial')], check=True)
     installed = check_installed(profile)
     if not preparing and installed != manifest['installed']:
         differences = {name: dict(expected=manifest['installed'][name], actual=installed.get(name))
