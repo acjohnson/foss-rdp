@@ -67,3 +67,6 @@ Thumbs.db
 /rust-frame-aware-results/
 
 /qualification-shadow-results/
+
+# Focused texture lifecycle investigation
+/texture-lifecycle-results/

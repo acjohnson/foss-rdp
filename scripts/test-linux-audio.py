@@ -131,7 +131,12 @@ def run():
                                'pulse', env=env, stdout=S.DEVNULL)
                 wait_for(lambda: pactl('info').returncode == 0)
             progress('private ' + backend + ' daemon ready')
-            assert pactl('set-default-sink', 'frdp_source').returncode == 0
+            default_sink = pactl('set-default-sink', 'frdp_source')
+            if default_sink.returncode != 0:
+                sinks = pactl('list', 'short', 'sinks')
+                raise AssertionError(f'set-default-sink failed: {default_sink.returncode}; '
+                                     f'{default_sink.stdout} {default_sink.stderr}; '
+                                     f'available sinks: {sinks.stdout} {sinks.stderr}')
             os.environ['PULSE_SINK'] = 'frdp_playback'
             env.pop('PULSE_SINK', None)
             # Precompiled test-only entrypoint, no production rate-forcing hook.

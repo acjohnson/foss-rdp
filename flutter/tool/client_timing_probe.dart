@@ -27,6 +27,12 @@ ui.Image? currentImage() {
   return result;
 }
 
+// Flush each lifecycle boundary so native termination cannot hide the last phase.
+Future<void> lifecycle(String phase) async {
+  print('FRDP_TEXTURE_LIFECYCLE $phase');
+  await stdout.flush();
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final session = await NativeSession.connect(
@@ -156,20 +162,27 @@ Future<void> main() async {
         }
         report['synthetic_ui_image_rgb'] = rgb;
         print('FRDP_CLIENT_TIMING_JSON ${jsonEncode(report)}');
+        if (nativeTexture) await lifecycle('pixels_and_progress_verified');
+        if (nativeTexture) await lifecycle('viewer_dispose_begin');
         runApp(const SizedBox.shrink());
         await WidgetsBinding.instance.endOfFrame;
         if (nativeTexture) {
+          await lifecycle('viewer_dispose_frame_complete');
           if (await NativeTexture.activeCount() != 0) {
             throw StateError('texture registration leaked after viewer disposal');
           }
           for (var cycle = 0; cycle < 3; cycle++) {
+            await lifecycle('extra_create_begin_$cycle');
             final extra = await NativeTexture.create();
+            await lifecycle('extra_dispose_begin_$cycle');
             await extra.dispose();
+            await lifecycle('extra_dispose_complete_$cycle');
           }
           if (await NativeTexture.activeCount() != 0) {
             throw StateError('texture registration leaked after repeated close');
           }
         }
+        if (nativeTexture) await lifecycle('all_cleanup_checks_passed');
         exit(0);
       } finally {
         image.dispose();
@@ -180,6 +193,7 @@ Future<void> main() async {
     );
   } catch (error, stack) {
     print('FRDP_CLIENT_TIMING_FAILURE $error\n$stack');
+    await stdout.flush();
     session.disconnect();
     exit(1);
   }

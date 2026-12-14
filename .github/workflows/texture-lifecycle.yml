@@ -1,0 +1,42 @@
+name: Focused texture lifecycle investigation
+on:
+  pull_request:
+    paths:
+      - 'flutter/tool/client_timing_probe.dart'
+      - 'scripts/test-texture-lifecycle.py'
+      - '.github/workflows/texture-lifecycle.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  texture-lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: flutter-desktop
+      - name: Install isolated Linux probe prerequisites
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev libwayland-dev python3-tk xvfb xdotool imagemagick x11-xserver-utils
+      - name: Build native probe prerequisites
+        run: cargo build --release -p foss-rdp-server -p foss-rdp-ffi -p foss-rdp-client --features foss-rdp-client/native-gl
+      - name: Generate local diagnostic shell
+        working-directory: flutter
+        run: flutter create --platforms=linux .
+      - name: Repeat open, high-refresh close, reconnect and retained-session teardown
+        run: python3 scripts/test-texture-lifecycle.py --cycles 3
+      - name: Preserve every attempted probe, including failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: texture-lifecycle-investigation
+          path: texture-lifecycle-results/
+          if-no-files-found: warn
