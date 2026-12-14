@@ -76,3 +76,24 @@ Local regression tests simulate update/install timeouts and verify propagation,
 no hidden retries, deadline options, and setup-cancellation diagnostic context.
 Fresh full CI is still required; the earlier native success does not make the
 cancelled qualification matrix a passing run.
+
+### Package-footprint follow-up
+
+The 120s install bound exposed another issue: some qualification runners were
+still downloading a transaction with 33 upgrades and 144 new packages (66.5 MB)
+when terminated. That is not evidence that the encoder test failed. The previous
+budget was too tight for that observed dependency workload.
+
+The main CI workflow now pins Ubuntu 24.04 rather than a moving `ubuntu-latest`
+(the failing logs used the resolute repositories). Native artifact producer and
+consumer jobs stay on the same baseline to avoid introducing a newer-glibc library
+into an older test VM. This is a standard hosted VM, not a custom container image.
+
+Qualification installs omit recommended extras and request GTK development packages
+only in the Flutter runner; native-only runners retain their actual graphics,
+PipeWire and X11 test prerequisites. The current install ceiling is 240s, with
+60s for update, 10s termination grace each, and a six-minute step safeguard.
+Network/lock bounds, no automatic retries, fatal setup failures, all test bodies,
+and the 20-minute job ceiling remain unchanged. This supersedes the initial 120s
+install/four-minute step budget above; actual setup durations must still be
+validated on the pinned image rather than assumed.

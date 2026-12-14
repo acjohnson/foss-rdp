@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -265,7 +265,7 @@ jobs:
 
   flutter:
     name: Flutter analyze
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: flutter
@@ -300,7 +300,7 @@ jobs:
   # Mobile build runners: verify the Android/iOS packaging path on every PR.
   flutter-android:
     name: Flutter (android)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -409,7 +409,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -574,7 +574,7 @@ jobs:
   # compatibility acceptance also run on Linux; no Apple hardware claims.
   qualification-contract:
     name: Selection contract (${{ matrix.case }}, ${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -738,7 +738,7 @@ jobs:
     name: Linux qualification (${{ matrix.shard }})
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     needs: [flutter-desktop]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -772,8 +772,13 @@ jobs:
       - name: Install qualification prerequisites
         id: install_prerequisites
         if: steps.shard.outputs.active == 'true'
-        timeout-minutes: 4
-        run: bash scripts/install-ci-packages.sh libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev python3-tk xvfb xdotool imagemagick x11-xserver-utils libegl1-mesa-dev libgles2-mesa-dev libwayland-dev
+        timeout-minutes: 6
+        run: |
+          packages=(libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev python3-tk xvfb xdotool imagemagick x11-xserver-utils libegl1-mesa-dev libgles2-mesa-dev libwayland-dev)
+          if [ "${{ matrix.shard }}" = flutter-pipeline ]; then
+            packages+=(libgtk-3-dev)
+          fi
+          bash scripts/install-ci-packages.sh "${packages[@]}"
       - name: Generate qualification Linux shell
         if: steps.shard.outputs.active == 'true' && matrix.shard == 'flutter-pipeline'
         working-directory: flutter
@@ -1238,7 +1243,7 @@ jobs:
     needs: [qualification-contract, linux-qualification, rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release, macos-native-linux]
     # Evaluate explicitly: skipped qualification is permitted ONLY for main push.
     if: always() && !cancelled()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Require all applicable validation dependencies
@@ -1261,7 +1266,7 @@ jobs:
     # qualification ancestor, but never publish a failed/cancelled inventory.
     if: ${{ !cancelled() && needs.release-layout.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     needs: [release-layout]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:

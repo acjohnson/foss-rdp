@@ -40,9 +40,22 @@ class PackageSetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 2)
         self.assertIn('--kill-after=10s 60s', calls[0])
-        self.assertIn('--kill-after=10s 120s', calls[1])
+        self.assertIn('--kill-after=10s 240s', calls[1])
         for call in calls:
             self.assertIn('DPkg::Lock::Timeout=30', call)
             self.assertIn('Acquire::Retries=0', call)
             self.assertIn('Acquire::https::Timeout=15', call)
         self.assertIn('fixture-package', calls[1])
+        self.assertIn('--no-install-recommends', calls[1])
+
+
+class QualificationImageTests(unittest.TestCase):
+    def test_native_producer_and_consumer_use_same_pinned_image(self):
+        text = (ROOT/'.github/workflows/ci.yml').read_text()
+        self.assertNotIn('ubuntu-latest', text)
+        self.assertIn('os: [ubuntu-24.04, windows-latest]', text)
+        qualification = text.split('  linux-qualification:', 1)[1].split('  macos-linux-release:', 1)[0]
+        self.assertIn('runs-on: ubuntu-24.04', qualification)
+        self.assertIn('timeout-minutes: 6', qualification)
+        self.assertIn('packages+=(libgtk-3-dev)', qualification)
+        self.assertIn('= flutter-pipeline', qualification)

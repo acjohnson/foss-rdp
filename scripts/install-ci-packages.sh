@@ -23,6 +23,6 @@ run_apt() {
         exit "$code"
     fi
 }
-# At most 60+10s update and 120+10s install, plus small shell overhead.
+# At most 60+10s update and 240+10s install, plus small shell overhead.
 run_apt 60 update
-run_apt 120 install -y "$@"
+run_apt 240 install --no-install-recommends -y "$@"
