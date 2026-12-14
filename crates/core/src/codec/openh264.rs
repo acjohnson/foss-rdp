@@ -14,7 +14,7 @@ use openh264::decoder::Decoder;
 use openh264::encoder::{
     BitRate, Complexity, Encoder, EncoderConfig, FrameRate, FrameType, UsageType,
 };
-use openh264::formats::{BgraSliceU8, YUVBuffer, YUVSource};
+use openh264::formats::{BgraSliceU8, RgbaSliceU8, YUVBuffer, YUVSource};
 use openh264::OpenH264API;
 
 use super::{CodecError, CodecId, EncodedFrame, VideoDecoder, VideoEncoder};
@@ -212,6 +212,66 @@ impl OpenH264Encoder {
     }
 }
 
+/// Reusable I420 input populated with resized RGB bands. The same color
+/// converter as the regular encoder path writes directly into its final planes.
+pub struct PreparedI420(YUVBuffer);
+
+impl PreparedI420 {
+    pub fn new(width: usize, height: usize) -> Self {
+        Self(YUVBuffer::new(width, height))
+    }
+
+    pub fn write_rgb_rows(
+        &mut self,
+        first_row: usize,
+        rows: &[u8],
+        height: usize,
+        format: PixelFormat,
+    ) {
+        let dimensions = (self.0.dimensions().0, height);
+        match format {
+            PixelFormat::Bgra8 => self
+                .0
+                .write_rgb8_rows(first_row, BgraSliceU8::new(rows, dimensions)),
+            PixelFormat::Rgba8 => self
+                .0
+                .write_rgb8_rows(first_row, RgbaSliceU8::new(rows, dimensions)),
+        }
+    }
+}
+
+impl OpenH264Encoder {
+    pub fn encode_prepared(
+        &mut self,
+        input: &PreparedI420,
+        timestamp_us: u64,
+    ) -> Result<Option<EncodedFrame>, CodecError> {
+        self.encode_yuv(&input.0, timestamp_us)
+    }
+
+    fn encode_yuv(
+        &mut self,
+        input: &YUVBuffer,
+        timestamp_us: u64,
+    ) -> Result<Option<EncodedFrame>, CodecError> {
+        let stream = self
+            .encoder
+            .encode(input)
+            .map_err(|e| CodecError::EncodeFailed(e.to_string()))?;
+        let key_frame = !matches!(stream.frame_type(), FrameType::P);
+        let data = stream.to_vec();
+        if data.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(EncodedFrame {
+            codec: CodecId::H264,
+            data,
+            key_frame,
+            pts_us: timestamp_us,
+        }))
+    }
+}
+
 impl VideoEncoder for OpenH264Encoder {
     fn codec(&self) -> CodecId {
         CodecId::H264
@@ -248,22 +308,7 @@ impl VideoEncoder for OpenH264Encoder {
         // access. The contiguous BGRA path uses the wrapper's optimized
         // RGB8/SIMD conversion with the same I420 output contract.
         let yuv = YUVBuffer::from_bgra8_source(bgra);
-        let stream = self
-            .encoder
-            .encode(&yuv)
-            .map_err(|e| CodecError::EncodeFailed(e.to_string()))?;
-
-        let key_frame = !matches!(stream.frame_type(), FrameType::P);
-        let data = stream.to_vec();
-        if data.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(EncodedFrame {
-            codec: CodecId::H264,
-            data,
-            key_frame,
-            pts_us: frame.timestamp_us,
-        }))
+        self.encode_yuv(&yuv, frame.timestamp_us)
     }
 }
 
@@ -359,6 +404,29 @@ impl VideoDecoder for OpenH264Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepared_rgb_bands_match_whole_frame_i420_conversion() {
+        let (width, height) = (66, 18);
+        let bytes: Vec<_> = (0..width * height * 4).map(|n| (n * 23) as u8).collect();
+        for format in [PixelFormat::Bgra8, PixelFormat::Rgba8] {
+            let expected = match format {
+                PixelFormat::Bgra8 => {
+                    YUVBuffer::from_bgra8_source(BgraSliceU8::new(&bytes, (width, height)))
+                }
+                PixelFormat::Rgba8 => {
+                    YUVBuffer::from_rgba8_source(RgbaSliceU8::new(&bytes, (width, height)))
+                }
+            };
+            let mut prepared = PreparedI420::new(width, height);
+            let split = width * 4 * 16;
+            prepared.write_rgb_rows(0, &bytes[..split], 16, format);
+            prepared.write_rgb_rows(16, &bytes[split..], 2, format);
+            assert_eq!(prepared.0.y(), expected.y());
+            assert_eq!(prepared.0.u(), expected.u());
+            assert_eq!(prepared.0.v(), expected.v());
+        }
+    }
 
     #[test]
     fn owned_yuv_matches_rgba_and_survives_decoder_reuse() {

@@ -626,6 +626,7 @@ async fn start_stream_with_capture(
 ) -> Result<StreamJob, String> {
     let fps = config.fps;
     let bitrate = config.bitrate;
+    let cap = config.max_video_size;
     let encoder_preset = config.encoder_preset;
     let encoder_tuning = config.encoder_tuning;
 
@@ -649,7 +650,7 @@ async fn start_stream_with_capture(
         let setup = || -> Result<_, String> {
             let capture = open_capture()?;
             let (source_width, source_height) = capture.dimensions();
-            let scale = frame_scale::FrameScale::new((source_width, source_height))?;
+            let scale = frame_scale::FrameScale::new((source_width, source_height), cap)?;
             let (width, height) = scale.output();
             let encoder =
                 OpenH264Encoder::with_tuning(fps, bitrate, encoder_preset, encoder_tuning)
@@ -657,7 +658,7 @@ async fn start_stream_with_capture(
             if (width, height) != (source_width, source_height) {
                 info!(
                     source_width,
-                    source_height, width, height, "fitting capture to OpenH264 coded dimensions"
+                    source_height, width, height, "fitting capture to coded dimensions"
                 );
             }
             let session_id = format!(
@@ -987,12 +988,16 @@ fn stream_loop(
                 video.encoder.force_keyframe();
             }
             let encode_at = Instant::now();
-            let input = video.scale.frame(&frame).map_err(|e| e.to_string())?;
+            let input = video.scale.prepare(&frame).map_err(|e| e.to_string())?;
             let codec_at = Instant::now();
-            let result = video.encoder.encode(input).map_err(|e| e.to_string())?;
+            let result = match input {
+                Some(planar) => video.encoder.encode_prepared(planar, frame.timestamp_us),
+                None => video.encoder.encode(&frame),
+            }
+            .map_err(|e| e.to_string())?;
             let finished = Instant::now();
-            if initial_dimensions != (input.width, input.height) {
-                metrics.frame_resize.observe(codec_at - encode_at);
+            if input.is_some() {
+                metrics.scale_and_convert.observe(codec_at - encode_at);
             }
             metrics.codec_path.observe(finished - codec_at);
             metrics.encode.observe(finished - encode_at);
@@ -1198,7 +1203,7 @@ mod tests {
                     }),
                     StreamVideo {
                         encoder: OpenH264Encoder::new(30, 1_000_000).unwrap(),
-                        scale: frame_scale::FrameScale::new((16, 16)).unwrap(),
+                        scale: frame_scale::FrameScale::new((16, 16), None).unwrap(),
                         session_id: "lifecycle-test".into(),
                     },
                     30,

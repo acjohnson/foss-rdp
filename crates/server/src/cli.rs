@@ -19,6 +19,7 @@ OPTIONS:
       --encoder-frame-skip X  enabled (default) or disabled; codec skips only
       --encoder-slices N      single (default), 2 or 4 fixed slices; experimental
       --encoder-threads N     auto (default), 1, 2 or 4 requested threads
+      --max-video-size WxH    Fit encoded pixels within this box; never upscale
       --bitrate BPS           H.264 bitrate in bits/sec (default 8000000)
       --name NAME             Server name announced to clients
       --display N             Force a display index instead of the client's selection
@@ -118,6 +119,11 @@ const SPECS: &[OptionSpec] = &[
         takes_value: true,
     },
     OptionSpec {
+        name: "max-video-size",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
         name: "bitrate",
         short: None,
         takes_value: true,
@@ -159,6 +165,7 @@ pub struct Config {
     pub address: String,
     pub fps: u32,
     pub bitrate: u32,
+    pub max_video_size: Option<(u32, u32)>,
     pub encoder_tuning: foss_rdp_core::codec::openh264::EncoderTuning,
     pub encoder_preset: foss_rdp_core::codec::openh264::EncoderPreset,
     pub name: String,
@@ -317,10 +324,15 @@ where
     if args.flag("request-capture-permission") && !cfg!(target_os = "macos") {
         return Err("--request-capture-permission is macOS-only".into());
     }
+    let max_video_size = args
+        .value("max-video-size")
+        .map(parse_video_size)
+        .transpose()?;
     Ok(Action::Run(Config {
         address: endpoint.address(),
         fps,
         bitrate,
+        max_video_size,
         encoder_preset,
         encoder_tuning,
         name,
@@ -332,6 +344,13 @@ where
         audio_monitor,
         log,
     }))
+}
+
+fn parse_video_size(text: &str) -> Result<(u32, u32), String> {
+    text.split_once('x')
+        .and_then(|(width, height)| Some((width.parse::<u32>().ok()?, height.parse::<u32>().ok()?)))
+        .filter(|&(width, height)| width >= 2 && height >= 2)
+        .ok_or_else(|| "--max-video-size must be WxH with both dimensions at least 2".into())
 }
 
 fn number(
@@ -365,6 +384,27 @@ pub fn help() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn video_size_cap_is_opt_in_and_validated() {
+        assert_eq!(config(&[], &[]).unwrap().max_video_size, None);
+        assert_eq!(
+            config(&["--max-video-size", "1920x1200"], &[])
+                .unwrap()
+                .max_video_size,
+            Some((1920, 1200))
+        );
+        for bad in [
+            "1920",
+            "axb",
+            "0x1200",
+            "1920x1",
+            "1920x1200x4",
+            "4294967296x1200",
+        ] {
+            assert!(super::parse_video_size(bad).is_err(), "accepted {bad}");
+        }
+    }
+
     use super::*;
 
     fn config(args: &[&str], env: &[(&str, &str)]) -> Result<Config, String> {

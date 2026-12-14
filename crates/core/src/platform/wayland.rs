@@ -316,7 +316,7 @@ fn run_pipewire(
             }
             let map_offset = raw.mapoffset as i64;
             let fd = raw.fd;
-            let source_data = match plane.type_() {
+            let mut pixels = match plane.type_() {
                 spa::buffer::DataType::MemPtr => {
                     let Some(bytes) = plane.data() else {
                         return;
@@ -389,40 +389,24 @@ fn run_pipewire(
             ) {
                 return;
             }
-            let Some(row_bytes) = (width as usize).checked_mul(4) else {
+            let swap = matches!(
+                pixel_format,
+                spa::param::video::VideoFormat::RGBA | spa::param::video::VideoFormat::RGBx
+            );
+            let opaque = matches!(
+                pixel_format,
+                spa::param::video::VideoFormat::BGRx | spa::param::video::VideoFormat::RGBx
+            );
+            let Some(row_bytes) = normalize_capture_pixels(
+                &mut pixels,
+                width as usize,
+                height as usize,
+                stride,
+                swap,
+                opaque,
+            ) else {
                 return;
             };
-            let Some(source_len) = (height as usize - 1)
-                .checked_mul(stride)
-                .and_then(|rows| rows.checked_add(row_bytes))
-            else {
-                return;
-            };
-            let Some(output_len) = row_bytes.checked_mul(height as usize) else {
-                return;
-            };
-            if stride < row_bytes || source_data.len() < source_len {
-                return;
-            }
-            let mut pixels = vec![0; output_len];
-            for y in 0..height as usize {
-                for x in 0..width as usize {
-                    let source = y * stride + x * 4;
-                    let target = y * row_bytes + x * 4;
-                    let c0 = source_data[source];
-                    let c1 = source_data[source + 1];
-                    let c2 = source_data[source + 2];
-                    let c3 = source_data[source + 3];
-                    let bgra = match pixel_format {
-                        spa::param::video::VideoFormat::BGRA => [c0, c1, c2, c3],
-                        spa::param::video::VideoFormat::BGRx => [c0, c1, c2, 255],
-                        spa::param::video::VideoFormat::RGBA => [c2, c1, c0, c3],
-                        spa::param::video::VideoFormat::RGBx => [c2, c1, c0, 255],
-                        _ => return,
-                    };
-                    pixels[target..target + 4].copy_from_slice(&bgra);
-                }
-            }
             let frame = Frame {
                 width,
                 height,
@@ -525,6 +509,54 @@ fn video_format_pod() -> Vec<u8> {
     )
     .map(|value| value.0.into_inner())
     .unwrap_or_default()
+}
+
+fn normalize_capture_pixels(
+    pixels: &mut Vec<u8>,
+    width: usize,
+    height: usize,
+    stride: usize,
+    swap: bool,
+    opaque: bool,
+) -> Option<usize> {
+    let row_bytes = width.checked_mul(4)?;
+    let source_len = height
+        .checked_sub(1)?
+        .checked_mul(stride)?
+        .checked_add(row_bytes)?;
+    let output_len = row_bytes.checked_mul(height)?;
+    if width == 0 || stride < row_bytes || pixels.len() < source_len {
+        return None;
+    }
+    // Keep the allocation already filled by PipeWire's copy/pread. Padded
+    // rows can compact forward without allocating a second frame.
+    if stride != row_bytes {
+        for y in 1..height {
+            let source = y * stride;
+            pixels.copy_within(source..source + row_bytes, y * row_bytes);
+        }
+    }
+    pixels.truncate(output_len);
+    match (swap, opaque) {
+        (true, true) => {
+            for px in pixels.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+                px[3] = 255;
+            }
+        }
+        (true, false) => {
+            for px in pixels.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+        }
+        (false, true) => {
+            for px in pixels.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+        }
+        (false, false) => {}
+    }
+    Some(row_bytes)
 }
 
 struct PipeWireData {
@@ -872,6 +904,29 @@ fn input_failed(error: impl std::fmt::Display) -> InputError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pipewire_normalization_reuses_allocation_and_preserves_visible_pixels() {
+        for (swap, opaque, expected) in [
+            (false, false, [1, 2, 3, 4, 5, 6, 7, 8]),
+            (false, true, [1, 2, 3, 255, 5, 6, 7, 255]),
+            (true, false, [3, 2, 1, 4, 7, 6, 5, 8]),
+            (true, true, [3, 2, 1, 255, 7, 6, 5, 255]),
+        ] {
+            let mut pixels = vec![1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8];
+            let allocation = pixels.as_ptr();
+            assert_eq!(
+                super::normalize_capture_pixels(&mut pixels, 1, 2, 8, swap, opaque),
+                Some(4)
+            );
+            assert_eq!(pixels.as_ptr(), allocation);
+            assert_eq!(pixels, expected);
+        }
+        assert_eq!(
+            super::normalize_capture_pixels(&mut vec![0; 11], 1, 2, 8, false, false),
+            None
+        );
+    }
+
     #[test]
     fn portal_resource_drops_with_tokio_entered_on_sync_thread() {
         struct NeedsRuntime;

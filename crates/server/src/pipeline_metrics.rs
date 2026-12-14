@@ -61,7 +61,7 @@ pub struct PipelineMetrics {
     pub capture: Histogram,
     pub compare: Histogram,
     pub encode: Histogram,
-    pub frame_resize: Histogram,
+    pub scale_and_convert: Histogram,
     pub codec_path: Histogram,
     pub session_id: String,
     pub source_size: (u32, u32),
@@ -96,7 +96,7 @@ impl PipelineMetrics {
         json!({"schema_version": 1,
             "session_id": self.session_id, "source_size": self.source_size,
             "coded_size": self.coded_size, "target_fps": self.target_fps,
-            "frame_resize": self.frame_resize.json(), "codec_path": self.codec_path.json(),
+            "scale_and_convert": self.scale_and_convert.json(), "codec_path": self.codec_path.json(),
             "capture_attempts": self.attempts, "native_damage_skipped": self.native_skipped,
             "unchanged_skipped": self.unchanged_skipped, "encoded_frames": self.encoded,
             "encoded_bytes": self.encoded_bytes, "codec_skipped": self.encode.count.saturating_sub(self.encoded),
@@ -130,15 +130,15 @@ mod tests {
         }
         metrics.codec_path.observe(Duration::from_micros(70));
         let unscaled = metrics.json();
-        assert_eq!(unscaled["frame_resize"]["samples"], 0);
-        assert!(unscaled["frame_resize"]["mean_us"].is_null());
-        metrics.frame_resize.observe(Duration::from_micros(30));
+        assert_eq!(unscaled["scale_and_convert"]["samples"], 0);
+        assert!(unscaled["scale_and_convert"]["mean_us"].is_null());
+        metrics.scale_and_convert.observe(Duration::from_micros(30));
         let row = metrics.json();
         assert_eq!(row["session_id"], "test-stream");
         assert_eq!(row["source_size"], json!([3840, 2400]));
         assert_eq!(row["coded_size"], json!([3456, 2160]));
         assert_eq!(row["target_fps"], 90);
-        assert_eq!(row["frame_resize"]["mean_us"], 30.0);
+        assert_eq!(row["scale_and_convert"]["mean_us"], 30.0);
         assert_eq!(row["codec_path"]["mean_us"], 70.0);
         assert_eq!(row["encode"]["samples"], 3);
         assert_eq!(row["codec_skipped"], 1);

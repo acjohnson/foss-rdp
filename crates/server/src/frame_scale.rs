@@ -1,13 +1,18 @@
 //! Fit capture pixels to OpenH264's coded-size limits, independently of input.
 
-use foss_rdp_core::capture::{CaptureError, Frame, PixelFormat};
+use foss_rdp_core::capture::{CaptureError, Frame};
+use foss_rdp_core::codec::openh264::PreparedI420;
+
+const BAND_ROWS: usize = 16;
 
 pub(super) struct FrameScale {
     source: (u32, u32),
     output: (u32, u32),
     columns: Vec<Sample>,
     rows: Vec<Sample>,
-    buffer: Frame,
+    half: bool,
+    band: Vec<u8>,
+    planar: Option<PreparedI420>,
 }
 
 #[derive(Clone, Copy)]
@@ -18,7 +23,7 @@ struct Sample {
 }
 
 impl FrameScale {
-    pub(super) fn new(source: (u32, u32)) -> Result<Self, String> {
+    pub(super) fn new(source: (u32, u32), cap: Option<(u32, u32)>) -> Result<Self, String> {
         let (width, height) = source;
         if width < 2 || height < 2 {
             return Err(format!("capture {width}x{height} is too small for H.264"));
@@ -29,6 +34,9 @@ impl FrameScale {
         } else {
             (2160, 3840)
         };
+        let (max_w, max_h) = cap.map_or((max_w, max_h), |(w, h)| {
+            (max_w.min(u64::from(w)), max_h.min(u64::from(h)))
+        });
         let (w, h) = (u64::from(width), u64::from(height));
         let (w, h) = if w <= max_w && h <= max_h {
             (w, h)
@@ -54,14 +62,9 @@ impl FrameScale {
             output,
             columns,
             rows,
-            buffer: Frame {
-                width: output.0,
-                height: output.1,
-                format: PixelFormat::Bgra8,
-                stride: output.0 as usize * 4,
-                data: Vec::new(),
-                timestamp_us: 0,
-            },
+            half: width == 2 * output.0 && height == 2 * output.1,
+            band: Vec::new(),
+            planar: None,
         })
     }
 
@@ -69,7 +72,7 @@ impl FrameScale {
         self.output
     }
 
-    pub(super) fn frame<'a>(&'a mut self, frame: &'a Frame) -> Result<&'a Frame, CaptureError> {
+    pub(super) fn prepare(&mut self, frame: &Frame) -> Result<Option<&PreparedI420>, CaptureError> {
         if (frame.width, frame.height) != self.source {
             return Err(CaptureError::Failed(
                 "capture geometry changed; fresh authorization required".into(),
@@ -77,34 +80,129 @@ impl FrameScale {
         }
         frame.sanity_check()?;
         if self.output == self.source {
-            return Ok(frame);
+            return Ok(None);
         }
-        self.buffer.format = frame.format;
-        self.buffer.timestamp_us = frame.timestamp_us;
-        self.buffer
-            .data
-            .resize(self.buffer.stride * self.rows.len(), 0);
-        for (row, y) in self
-            .buffer
-            .data
-            .chunks_exact_mut(self.buffer.stride)
-            .zip(&self.rows)
-        {
-            let top = frame.data[y.first * frame.stride..][..frame.stride]
-                .as_chunks::<4>()
-                .0;
-            let bottom = frame.data[y.second * frame.stride..][..frame.stride]
-                .as_chunks::<4>()
-                .0;
-            for (pixel, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(&self.columns) {
-                let a = u32::from_le_bytes(top[x.first]);
-                let b = u32::from_le_bytes(top[x.second]);
-                let c = u32::from_le_bytes(bottom[x.first]);
-                let d = u32::from_le_bytes(bottom[x.second]);
-                *pixel = interpolate(a, b, c, d, x.fraction, y.fraction).to_le_bytes();
+        let (width, height) = (self.output.0 as usize, self.output.1 as usize);
+        let stride = width * 4;
+        self.band.resize(stride * BAND_ROWS, 0);
+        let planar = self
+            .planar
+            .get_or_insert_with(|| PreparedI420::new(width, height));
+        for (band_index, rows) in self.rows.chunks(BAND_ROWS).enumerate() {
+            let band = &mut self.band[..stride * rows.len()];
+            for (row, y) in band.chunks_exact_mut(stride).zip(rows) {
+                let top = &frame.data[y.first * frame.stride..][..frame.stride];
+                let bottom = &frame.data[y.second * frame.stride..][..frame.stride];
+                if self.half {
+                    half_row(top, bottom, row);
+                } else {
+                    resample_row(top, bottom, row, &self.columns, y.fraction);
+                }
+            }
+            planar.write_rgb_rows(band_index * BAND_ROWS, band, rows.len(), frame.format);
+        }
+        Ok(Some(planar))
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn resample_row(top: &[u8], bottom: &[u8], row: &mut [u8], columns: &[Sample], y: u32) {
+    use std::arch::x86_64::*;
+    let top = top.as_chunks::<4>().0;
+    let bottom = bottom.as_chunks::<4>().0;
+    // SAFETY: SSE2 is baseline on x86-64. Inputs and outputs use safe slice
+    // indexing; vector intrinsics operate only on registers.
+    unsafe {
+        let zero = _mm_setzero_si128();
+        let sign = _mm_set1_epi16(i16::MIN);
+        let vertical = _mm_set1_epi32(((y << 16) | (256 - y)) as i32);
+        let bias = _mm_set1_epi32(32768 * 256 + 32768);
+        let pixel = |p| _mm_unpacklo_epi8(_mm_cvtsi32_si128(i32::from_le_bytes(p)), zero);
+        for (output, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(columns) {
+            let left = _mm_set1_epi16((256 - x.fraction) as i16);
+            let right = _mm_set1_epi16(x.fraction as i16);
+            let horizontal = |a, b| {
+                _mm_add_epi16(
+                    _mm_mullo_epi16(pixel(a), left),
+                    _mm_mullo_epi16(pixel(b), right),
+                )
+            };
+            // Shift the u16 sums into the signed range for PMADDWD, then
+            // restore the offset and round once after both axes.
+            let a = _mm_xor_si128(horizontal(top[x.first], top[x.second]), sign);
+            let b = _mm_xor_si128(horizontal(bottom[x.first], bottom[x.second]), sign);
+            let sum = _mm_madd_epi16(_mm_unpacklo_epi16(a, b), vertical);
+            let rounded = _mm_srli_epi32::<16>(_mm_add_epi32(sum, bias));
+            *output = _mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(rounded, zero), zero))
+                .to_le_bytes();
+        }
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn resample_row(top: &[u8], bottom: &[u8], row: &mut [u8], columns: &[Sample], y: u32) {
+    let top = top.as_chunks::<4>().0;
+    let bottom = bottom.as_chunks::<4>().0;
+    for (pixel, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(columns) {
+        let a = u32::from_le_bytes(top[x.first]);
+        let b = u32::from_le_bytes(top[x.second]);
+        let c = u32::from_le_bytes(bottom[x.first]);
+        let d = u32::from_le_bytes(bottom[x.second]);
+        *pixel = interpolate(a, b, c, d, x.fraction, y).to_le_bytes();
+    }
+}
+
+// At exactly 2× reduction pixel-centred bilinear filtering is a rounded
+// 2x2 average. SSE2 is baseline on x86-64; other targets use the same integer
+// filter. Ignore source padding by slicing to exactly twice the output width.
+fn half_row(top: &[u8], bottom: &[u8], row: &mut [u8]) {
+    let top = &top[..row.len() * 2];
+    let bottom = &bottom[..row.len() * 2];
+    #[cfg(target_arch = "x86_64")]
+    let (done, row) = {
+        use std::arch::x86_64::*;
+        let (pairs, rest) = row.as_chunks_mut::<8>();
+        let mut top_blocks = top.as_chunks::<16>().0.iter();
+        let mut bottom_blocks = bottom.as_chunks::<16>().0.iter();
+        // SAFETY: SSE2 is mandatory on x86-64. Each unaligned load reads a
+        // complete 16-byte array. Two resulting pixels fit in each 8-byte pair.
+        unsafe {
+            let zero = _mm_setzero_si128();
+            let two = _mm_set1_epi16(2);
+            for ((pixels, a), b) in pairs
+                .iter_mut()
+                .zip(&mut top_blocks)
+                .zip(&mut bottom_blocks)
+            {
+                let a = _mm_loadu_si128(a.as_ptr().cast());
+                let b = _mm_loadu_si128(b.as_ptr().cast());
+                let lo = _mm_add_epi16(_mm_unpacklo_epi8(a, zero), _mm_unpacklo_epi8(b, zero));
+                let hi = _mm_add_epi16(_mm_unpackhi_epi8(a, zero), _mm_unpackhi_epi8(b, zero));
+                let lo = _mm_add_epi16(lo, _mm_srli_si128::<8>(lo));
+                let hi = _mm_add_epi16(hi, _mm_srli_si128::<8>(hi));
+                let both = _mm_srli_epi16::<2>(_mm_add_epi16(_mm_unpacklo_epi64(lo, hi), two));
+                *pixels = _mm_cvtsi128_si64(_mm_packus_epi16(both, zero)).to_le_bytes();
             }
         }
-        Ok(&self.buffer)
+        (pairs.len() * 16, rest)
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0;
+    for ((pixel, a), b) in row
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(top[done..].as_chunks::<8>().0)
+        .zip(bottom[done..].as_chunks::<8>().0)
+    {
+        for (i, channel) in pixel.iter_mut().enumerate() {
+            *channel = ((u16::from(a[i])
+                + u16::from(a[i + 4])
+                + u16::from(b[i])
+                + u16::from(b[i + 4])
+                + 2)
+                >> 2) as u8;
+        }
     }
 }
 
@@ -127,6 +225,7 @@ fn samples(source: u32, output: u32) -> Vec<Sample> {
 // Keep two channels per u64 in non-overlapping 32-bit lanes. The largest
 // intermediate is 255 * 256 * 256 plus rounding, so neither lane carries into
 // its neighbour. This is the scalar bilinear result with one final rounding.
+#[cfg(any(not(target_arch = "x86_64"), test))]
 fn interpolate(a: u32, b: u32, c: u32, d: u32, x: u32, y: u32) -> u32 {
     fn lanes(pixel: u32) -> u64 {
         u64::from(pixel & 255) | (u64::from(pixel & 0x00ff_0000) << 16)
@@ -158,36 +257,79 @@ mod tests {
             ((721, 481), (720, 480)),
             ((1280, 720), (1280, 720)),
         ] {
-            assert_eq!(FrameScale::new(input).unwrap().output(), expected);
+            assert_eq!(FrameScale::new(input, None).unwrap().output(), expected);
         }
-        assert!(FrameScale::new((0, 2400)).is_err());
-        assert!(FrameScale::new((u32::MAX, 2)).is_err());
+        assert!(FrameScale::new((0, 2400), None).is_err());
+        assert!(FrameScale::new((u32::MAX, 2), None).is_err());
     }
 
     #[test]
-    fn bilinear_scaling_preserves_format_timestamp_and_ignores_padding() {
-        for format in [PixelFormat::Rgba8, PixelFormat::Bgra8] {
-            let mut scaler = FrameScale::new((3, 2)).unwrap();
-            let frame = Frame {
-                width: 3,
-                height: 2,
-                stride: 16,
-                format,
-                timestamp_us: 123,
-                data: [
-                    0, 40, 80, 255, 40, 80, 120, 255, 80, 120, 160, 255, 255, 255, 255, 255,
-                ]
-                .repeat(2),
-            };
-            let out = scaler.frame(&frame).unwrap();
-            assert_eq!((out.width, out.height, out.stride), (2, 2, 8));
-            assert_eq!((out.format, out.timestamp_us), (format, 123));
-            assert_eq!(out.data, [10, 50, 90, 255, 70, 110, 150, 255].repeat(2));
-            let mut invalid = frame.clone();
-            invalid.data.truncate(4);
-            assert!(scaler.frame(&invalid).is_err());
-            invalid.width = 2;
-            assert!(scaler.frame(&invalid).is_err());
+    fn cap_combines_with_codec_limits_and_never_upscales() {
+        for (source, cap, output) in [
+            ((3840, 2400), (1920, 1200), (1920, 1200)),
+            ((2400, 3840), (1200, 1920), (1200, 1920)),
+            ((3840, 2400), (1920, 1080), (1728, 1080)),
+            ((3840, 2400), (8000, 8000), (3456, 2160)),
+            ((1280, 720), (1920, 1200), (1280, 720)),
+        ] {
+            assert_eq!(FrameScale::new(source, Some(cap)).unwrap().output(), output);
+        }
+    }
+
+    #[test]
+    fn filtering_ignores_source_padding() {
+        let columns = samples(3, 2);
+        let input = [
+            0, 40, 80, 255, 40, 80, 120, 255, 80, 120, 160, 255, 255, 255, 255, 255,
+        ];
+        let mut out = [0; 8];
+        resample_row(&input, &input, &mut out, &columns, 128);
+        assert_eq!(out, [10, 50, 90, 255, 70, 110, 150, 255]);
+    }
+
+    #[test]
+    fn half_size_filter_matches_generic_including_remainder_and_padding() {
+        for width in 2..=33 {
+            let source = width * 2;
+            let top: Vec<u8> = (0..source * 4 + 16).map(|i| (i * 37) as u8).collect();
+            let bottom: Vec<u8> = (0..source * 4 + 20).map(|i| (i * 53 + 101) as u8).collect();
+            let mut fast = vec![0; width * 4];
+            let mut generic = fast.clone();
+            half_row(&top, &bottom, &mut fast);
+            resample_row(
+                &top,
+                &bottom,
+                &mut generic,
+                &samples(source as u32, width as u32),
+                128,
+            );
+            assert_eq!(fast, generic);
+        }
+    }
+
+    #[test]
+    fn generic_rows_match_packed_reference_at_fractional_scales() {
+        let top: Vec<u8> = (0..61 * 4).map(|i| (i * 67 + (i >> 2)) as u8).collect();
+        let bottom: Vec<u8> = (0..61 * 4).map(|i| (i * 31 + 17) as u8).collect();
+        for width in 2..=61 {
+            let columns = samples(61, width);
+            for y in [0, 1, 63, 128, 192, 255] {
+                let mut row = vec![0; width as usize * 4];
+                resample_row(&top, &bottom, &mut row, &columns, y);
+                let top = top.as_chunks::<4>().0;
+                let bottom = bottom.as_chunks::<4>().0;
+                for (actual, x) in row.as_chunks::<4>().0.iter().zip(&columns) {
+                    let expected = interpolate(
+                        u32::from_le_bytes(top[x.first]),
+                        u32::from_le_bytes(top[x.second]),
+                        u32::from_le_bytes(bottom[x.first]),
+                        u32::from_le_bytes(bottom[x.second]),
+                        x.fraction,
+                        y,
+                    );
+                    assert_eq!(*actual, expected.to_le_bytes());
+                }
+            }
         }
     }
 
@@ -216,16 +358,19 @@ mod tests {
     }
 
     #[test]
-    fn supported_sizes_borrow_the_original_capture() {
-        let mut scaler = FrameScale::new((2, 2)).unwrap();
+    fn supported_sizes_bypass_planar_preparation() {
+        let mut scaler = FrameScale::new((2, 2), None).unwrap();
         let frame = Frame {
             width: 2,
             height: 2,
-            format: PixelFormat::Bgra8,
+            format: foss_rdp_core::PixelFormat::Bgra8,
             stride: 8,
             data: vec![42; 16],
             timestamp_us: 7,
         };
-        assert!(std::ptr::eq(scaler.frame(&frame).unwrap(), &frame));
+        assert!(scaler.prepare(&frame).unwrap().is_none());
+        let mut malformed = frame;
+        malformed.data.truncate(4);
+        assert!(scaler.prepare(&malformed).is_err());
     }
 }

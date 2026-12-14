@@ -147,20 +147,32 @@ suppression means total encoded frames alone do not measure moving-scene
 throughput. A retained stream can also report its timing when its lease expires,
 while a newer stream is running.
 
-The additive fields in `M4_PIPELINE_JSON` are `session_id`, `source_size`,
-`coded_size`, `target_fps`, `frame_resize`, and `codec_path`. Match `session_id`
-to the stream-start line. `frame_resize` is empty when no resize was required;
-`codec_path` includes pixel packing and RGB-to-I420 conversion, OpenH264, and
-encoded packet construction. The existing `encode` total is unchanged. Compare
-these stages alongside capture, pixel comparison, and queue wait. Run one client
-at a time with the same repeatable moving content and server flags; close it
-normally or wait for its retained lease to end before taking the next run.
+Use `--max-video-size 1920x1200` to cap coded pixels without changing display
+mode or logical input. The limit is a bounding box, respects the codec envelope,
+and never upscales. With 3840×2400 input this chooses the optimized 2× path.
 
-A local resize-only experiment compiled the production resizer module with
-`rustc -O` in a standalone harness using synthetic tightly packed BGRA pixels
-at `3840×2400`. With the output buffer warmed up, three sequential comparisons
-of 30 samples each gave median 48.6–48.7 ms before and 35.7–35.8 ms after packing
-two interpolation channels per arithmetic lane pair. This is local CPU evidence,
-not an encode or viewer frame-rate result. The filter, weights, rounding, color
-conversion, and frame-skipping settings are unchanged. The new integer path is
-tested against independent per-channel interpolation, including all-255 inputs.
+The additive fields in `M4_PIPELINE_JSON` are `session_id`, `source_size`,
+`coded_size`, `target_fps`, `scale_and_convert`, and `codec_path`. Match `session_id`
+to the stream-start line. `scale_and_convert` measures preparation of resized
+I420 in bands; it is empty without resize. For a scaled stream `codec_path`
+measures the encoder consuming prepared I420. Without scaling, it still includes
+RGB packing/conversion. The existing `encode` reports the combined cost. Compare
+these stages alongside capture, pixel comparison, and queue wait. Run one client
+at a time with the same moving content and server flags; close it normally or
+wait for its retained lease to end before taking the next run.
+
+The scaled path filters RGB in bands, writes directly to reusable I420 planes
+using the existing color conversion, then feeds those planes to OpenH264. On
+x86-64 it uses SSE2 bilinear filtering, including an exact half-size path.
+Other architectures use the same integer filter without that acceleration.
+PipeWire packed RGB remains the negotiated capture format; any direct YUV or
+DMA-BUF support needs separate compositor validation. PipeWire RGB row compaction
+and normalization now reuse the source allocation rather than allocating a
+second full frame.
+
+The standalone local probe used a synthetic 3840×2400 BGRA source, warmed
+buffers and ran 30 samples in each of three sequential comparisons. Median
+resize plus RGB-to-I420 preparation was 19.5–19.8 ms at 3456×2160 and 2.45–2.55 ms
+at 1920×1200 on the sandbox Xeon. This uses the production filtering and
+color-conversion modules but excludes PipeWire, OpenH264, and delivery. It is not
+an end-to-end FPS or latency result.
