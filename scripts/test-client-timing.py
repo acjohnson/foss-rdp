@@ -10,7 +10,6 @@ import subprocess
 import threading
 import sys
 import argparse
-import resource
 import importlib.util
 
 
@@ -25,7 +24,19 @@ def process_cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
 
 
+def probe_failure(result, log_path):
+    """Keep explicit Dart failures even when a large JSON report follows them."""
+    marker = 'FRDP_CLIENT_TIMING_FAILURE'
+    failure = result.stdout.find(marker)
+    detail = (result.stdout[failure:] if failure >= 0 else result.stdout[-1800:])
+    return (f'native Flutter probe failed: returncode={result.returncode}; '
+            f'full output: {log_path}\n' + detail + '\n' + result.stderr[-1000:])
+
+
 def run(load=False, target_fps=None, skip_build=False, encoder_preset="balanced", texture=False):
+    # Linux-only execution dependency; diagnostic formatting is portable.
+    import resource
+
     output = Path('client-timing-results')
     if texture:
         output /= 'texture'
@@ -134,7 +145,11 @@ def run(load=False, target_fps=None, skip_build=False, encoder_preset="balanced"
                                         capture_output=True, text=True, timeout=60)
                 (output / f'{scenario}-viewer.log').write_text(result.stdout + result.stderr)
                 if result.returncode:
-                    raise RuntimeError('native Flutter probe failed: ' + result.stdout[-1800:] + '\n' + result.stderr[-1000:])
+                    print('=== Failed Flutter probe stdout ===', flush=True)
+                    print(result.stdout, flush=True)
+                    print('=== Failed Flutter probe stderr ===', flush=True)
+                    print(result.stderr, flush=True)
+                    raise RuntimeError(probe_failure(result, output / f'{scenario}-viewer.log'))
                 match = re.search(r'FRDP_CLIENT_TIMING_JSON (\{[^\n]+\})', result.stdout)
                 if not match:
                     raise RuntimeError('native Flutter probe returned no stage report')

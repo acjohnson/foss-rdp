@@ -9,10 +9,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '23 7 * * 1'  # weekly full-suite backstop; never publishes
   workflow_dispatch:
     inputs:
       shadow_force_full:
-        description: Report full qualification impact (all steps execute regardless)
+        description: Force full qualification (manual runs are always full)
         type: boolean
         default: false
 
@@ -570,51 +572,222 @@ jobs:
   # Production ARM64 Flutter compilation/signing/static archive audits run on
   # Linux. Native ARM64 executable audits plus supplementary x86_64 Darwin
   # compatibility acceptance also run on Linux; no Apple hardware claims.
-  # Preserve the historical suite verbatim and in order. It runs on PR/manual
-  # validation, not again in the post-merge edge publishing critical path.
+  qualification-contract:
+    name: Selection contract (${{ matrix.case }}, ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [docs, viewer, full]
+        shard: [audio, rust-viewer, decode-window, frame-aware, encoder-byte-budget, encoder-tuning, encoder-parallelism, encoder-frame-skip, flutter-pipeline]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare synthetic selection (not acceptance evidence)
+        id: selection
+        run: python3 scripts/qualification-contract.py '${{ matrix.case }}'
+      - name: Control-flow sentinel 00
+        id: q_00
+        if: success() && steps.selection.outputs.audio == 'true' && matrix.shard == 'audio'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 01
+        id: q_01
+        if: success() && steps.selection.outputs.audio == 'true' && matrix.shard == 'audio'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 02
+        id: q_02
+        if: success() && steps.selection.outputs.audio == 'true' && matrix.shard == 'audio'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 03
+        id: q_03
+        if: always() && steps.selection.outputs.audio == 'true' && matrix.shard == 'audio'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 04
+        id: q_04
+        if: success() && steps.selection.outputs.rust-viewer == 'true' && matrix.shard == 'rust-viewer'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 05
+        id: q_05
+        if: always() && steps.selection.outputs.rust-viewer == 'true' && matrix.shard == 'rust-viewer'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 06
+        id: q_06
+        if: success() && steps.selection.outputs.decode-window == 'true' && matrix.shard == 'decode-window'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 07
+        id: q_07
+        if: always() && steps.selection.outputs.decode-window == 'true' && matrix.shard == 'decode-window'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 08
+        id: q_08
+        if: success() && steps.selection.outputs.frame-aware == 'true' && matrix.shard == 'frame-aware'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 09
+        id: q_09
+        if: success() && steps.selection.outputs.frame-aware == 'true' && matrix.shard == 'frame-aware'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 10
+        id: q_10
+        if: always() && steps.selection.outputs.frame-aware == 'true' && matrix.shard == 'frame-aware'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 11
+        id: q_11
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-byte-budget'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 12
+        id: q_12
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-byte-budget'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 13
+        id: q_13
+        if: always() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-byte-budget'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 14
+        id: q_14
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-tuning'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 15
+        id: q_15
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-tuning'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 16
+        id: q_16
+        if: always() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-tuning'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 17
+        id: q_17
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-parallelism'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 18
+        id: q_18
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-parallelism'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 19
+        id: q_19
+        if: always() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-parallelism'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 20
+        id: q_20
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-frame-skip'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 21
+        id: q_21
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-frame-skip'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 22
+        id: q_22
+        if: always() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-frame-skip'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 23
+        id: q_23
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 24
+        id: q_24
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 25
+        id: q_25
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 26
+        id: q_26
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 27
+        id: q_27
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 28
+        id: q_28
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 29
+        id: q_29
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 30
+        id: q_30
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 31
+        id: q_31
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 32
+        id: q_32
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 33
+        id: q_33
+        if: always() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Control-flow sentinel 34
+        id: q_34
+        if: always() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
+        run: echo 'Selected sentinel reached (not an acceptance test)'
+      - name: Check real GitHub run/skipped outcomes against synthetic plan
+        if: always()
+        env:
+          QUALIFICATION_SHARD: ${{ matrix.shard }}
+          QUALIFICATION_STEPS: ${{ toJSON(steps) }}
+        run: python3 scripts/qualification-results.py
+
+  # Preserve historical bodies and within-runner order; comparisons stay sequential.
+  # PRs select by impact; manual/scheduled validation always runs the full suite.
   linux-qualification:
-    name: Linux acceptance and performance qualification
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    name: Linux qualification (${{ matrix.shard }})
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     needs: [flutter-desktop]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [audio, rust-viewer, decode-window, frame-aware, encoder-byte-budget, encoder-tuning, encoder-parallelism, encoder-frame-skip, flutter-pipeline]
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Report qualification impact (shadow only; no skips)
+      - name: Select qualification families
+        id: selection
         env:
           SHADOW_FORCE_FULL: ${{ inputs.shadow_force_full }}
-        run: python3 scripts/qualification-shadow.py
-      - name: Upload qualification shadow report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: qualification-shadow-evidence
-          path: qualification-shadow-results/
-          if-no-files-found: error
+        run: python3 scripts/qualification-shadow.py --activate
+      - name: Resolve runner scope
+        id: shard
+        env:
+          QUALIFICATION_SHARD: ${{ matrix.shard }}
+        run: python3 scripts/qualification-shard.py
       - uses: subosito/flutter-action@v2
+        if: steps.shard.outputs.active == 'true' && matrix.shard == 'flutter-pipeline'
         with:
           channel: stable
           cache: true
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.shard.outputs.active == 'true'
       - uses: Swatinem/rust-cache@v2
+        if: steps.shard.outputs.active == 'true'
         with:
           key: flutter-desktop
       - name: Install qualification prerequisites
+        if: steps.shard.outputs.active == 'true'
         run: |
           sudo apt-get update
           sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev python3-tk xvfb xdotool imagemagick x11-xserver-utils
       - name: Generate qualification Linux shell
+        if: steps.shard.outputs.active == 'true' && matrix.shard == 'flutter-pipeline'
         working-directory: flutter
         run: flutter create --platforms=linux .
       - name: Apply qualification application icons
+        if: steps.shard.outputs.active == 'true' && matrix.shard == 'flutter-pipeline'
         run: python3 scripts/apply-app-icons.py linux
       - uses: actions/download-artifact@v4
+        if: steps.shard.outputs.active == 'true'
         with:
           name: foss-rdp-flutter-linux-x86_64
           path: /tmp/qualification-input
       - name: Restore the exact packaged native library for qualification
+        if: steps.shard.outputs.active == 'true'
         run: |
           mkdir -p flutter/build/linux/x64/release target/release
           tar xzf /tmp/qualification-input/foss-rdp-flutter-linux-x86_64.tar.gz -C flutter/build/linux/x64/release
@@ -623,12 +796,23 @@ jobs:
           # Diagnostic entrypoints may replace this job's local bundle later,
           # never the already-uploaded production archive.
 
+      - name: Build isolated runner prerequisites (not benchmark measurements)
+        if: steps.shard.outputs.active == 'true' && matrix.shard != 'audio'
+        run: |
+          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev libwayland-dev
+          cargo build --release -p foss-rdp-server -p foss-rdp-client --features foss-rdp-client/native-gl
+          if [ "${{ matrix.shard }}" = decode-window ] || [ "${{ matrix.shard }}" = frame-aware ]; then
+            cargo build --release -p foss-rdp-server --example decode_feed
+          fi
+
       - name: Precompile native corrected-PCM acceptance
-        if: runner.os == 'Linux'
+        id: q_00
+        if: success() && steps.selection.outputs.audio == 'true' && matrix.shard == 'audio'
         run: cargo test -p foss-rdp-core --lib --no-run
 
       - name: Verify Linux system audio through private virtual sinks
-        if: runner.os == 'Linux'
+        id: q_01
+        if: success() && steps.selection.outputs.audio == 'true' && matrix.shard == 'audio'
         timeout-minutes: 8
         run: |
           cargo build --release -p foss-rdp-server
@@ -655,7 +839,8 @@ jobs:
           python3 -c 'import json; from pathlib import Path; r=json.loads(Path("linux-audio-results/pulse/acceptance.json").read_text()); assert len(r)==2 and all(x["signal"]["recorded_frames"] > 0 and x["mute_tail_rms"] < 100 for x in r)'
 
       - name: Verify native audio through PipeWire-Pulse (no application CLI helpers)
-        if: runner.os == 'Linux'
+        id: q_02
+        if: success() && steps.selection.outputs.audio == 'true' && matrix.shard == 'audio'
         timeout-minutes: 8
         run: |
           set +e
@@ -678,7 +863,8 @@ jobs:
           python3 -c 'import json; from pathlib import Path; r=json.loads(Path("linux-audio-results/pipewire/acceptance.json").read_text()); assert len(r)==2 and all(x["signal"]["recorded_frames"] > 0 and x["mute_tail_rms"] < 100 for x in r)'
 
       - name: Upload Linux audio evidence (not a release asset)
-        if: always() && runner.os == 'Linux'
+        id: q_03
+        if: always() && steps.selection.outputs.audio == 'true' && matrix.shard == 'audio'
         uses: actions/upload-artifact@v4
         with:
           name: linux-audio-evidence
@@ -686,7 +872,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Rust native GL interactive reconnect, pixels and retained input
-        if: runner.os == 'Linux'
+        id: q_04
+        if: success() && steps.selection.outputs.rust-viewer == 'true' && matrix.shard == 'rust-viewer'
         timeout-minutes: 5
         env:
           FOSS_RDP_TEST_FRONTENDS: rust
@@ -703,7 +890,8 @@ jobs:
           done
           python3 scripts/test-rust-viewer-timing.py
       - name: Upload Rust interactive renderer evidence
-        if: always() && runner.os == 'Linux'
+        id: q_05
+        if: always() && steps.selection.outputs.rust-viewer == 'true' && matrix.shard == 'rust-viewer'
         uses: actions/upload-artifact@v4
         with:
           name: rust-viewer-evidence
@@ -711,7 +899,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Independent Rust decode-to-window controlled replay and qualified live profile
-        if: runner.os == 'Linux'
+        id: q_06
+        if: success() && steps.selection.outputs.decode-window == 'true' && matrix.shard == 'decode-window'
         timeout-minutes: 10
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -723,7 +912,8 @@ jobs:
             exit 1
           }
       - name: Upload Rust decode-to-window evidence
-        if: always() && runner.os == 'Linux'
+        id: q_07
+        if: always() && steps.selection.outputs.decode-window == 'true' && matrix.shard == 'decode-window'
         uses: actions/upload-artifact@v4
         with:
           name: rust-decode-window-evidence
@@ -731,7 +921,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Rust frame-aware pacing and cache-only controls
-        if: runner.os == 'Linux'
+        id: q_08
+        if: success() && steps.selection.outputs.frame-aware == 'true' && matrix.shard == 'frame-aware'
         timeout-minutes: 12
         run: |
           set -o pipefail
@@ -740,7 +931,8 @@ jobs:
             exit 1
           }
       - name: Frame-aware Rust reconnect, resize, input and teardown
-        if: runner.os == 'Linux'
+        id: q_09
+        if: success() && steps.selection.outputs.frame-aware == 'true' && matrix.shard == 'frame-aware'
         timeout-minutes: 5
         env:
           FOSS_RDP_TEST_FRONTENDS: rust
@@ -755,7 +947,8 @@ jobs:
             cp -r client-reconnect-results/restart client-reconnect-results/retained rust-frame-aware-results/reconnect/$backend/
           done
       - name: Upload Rust frame-aware evidence
-        if: always() && runner.os == 'Linux'
+        id: q_10
+        if: always() && steps.selection.outputs.frame-aware == 'true' && matrix.shard == 'frame-aware'
         uses: actions/upload-artifact@v4
         with:
           name: rust-frame-aware-evidence
@@ -763,7 +956,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Controlled no-skip parallel byte-budget qualification
-        if: runner.os == 'Linux'
+        id: q_11
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-byte-budget'
         timeout-minutes: 8
         run: |
           set -o pipefail
@@ -778,13 +972,15 @@ jobs:
           }
           python3 scripts/encoder-byte-budget-report.py encoder-byte-budget-results | sed 's/^::notice::/Historical baseline: /'
       - name: Live byte-budget controls at 60/90/120
-        if: runner.os == 'Linux'
+        id: q_12
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-byte-budget'
         timeout-minutes: 6
         run: |
           set -o pipefail
           python3 scripts/test-encoder-byte-budget-live.py | sed 's/^::notice::/Historical baseline: /'
       - name: Upload encoder byte-budget evidence
-        if: always() && runner.os == 'Linux'
+        id: q_13
+        if: always() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-byte-budget'
         uses: actions/upload-artifact@v4
         with:
           name: encoder-byte-budget-evidence
@@ -792,7 +988,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Controlled software encoder usage and thread audit
-        if: runner.os == 'Linux'
+        id: q_14
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-tuning'
         timeout-minutes: 8
         run: |
           set -o pipefail
@@ -805,13 +1002,15 @@ jobs:
           # finite annotation budget for current evidence and late failures.
           python3 scripts/encoder-tuning-report.py encoder-tuning-results | sed 's/^::notice::/Historical baseline: /'
       - name: Live software encoder baseline and selected candidate at 60/90/120
-        if: runner.os == 'Linux'
+        id: q_15
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-tuning'
         timeout-minutes: 5
         run: |
           set -o pipefail
           python3 scripts/test-encoder-tuning-live.py | sed 's/^::notice::/Historical baseline: /'
       - name: Upload software encoder tuning evidence
-        if: always() && runner.os == 'Linux'
+        id: q_16
+        if: always() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-tuning'
         uses: actions/upload-artifact@v4
         with:
           name: encoder-tuning-evidence
@@ -819,7 +1018,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Controlled fixed-slice encoder parallelism audit
-        if: runner.os == 'Linux'
+        id: q_17
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-parallelism'
         timeout-minutes: 8
         run: |
           set -o pipefail
@@ -830,13 +1030,15 @@ jobs:
           }
           python3 scripts/encoder-parallelism-report.py encoder-parallelism-results | sed 's/^::notice::/Historical baseline: /'
       - name: Live fixed-slice baseline and selected candidate at 60/90/120
-        if: runner.os == 'Linux'
+        id: q_18
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-parallelism'
         timeout-minutes: 5
         run: |
           set -o pipefail
           python3 scripts/test-encoder-parallelism-live.py | sed 's/^::notice::/Historical baseline: /'
       - name: Upload encoder parallelism evidence
-        if: always() && runner.os == 'Linux'
+        id: q_19
+        if: always() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-parallelism'
         uses: actions/upload-artifact@v4
         with:
           name: encoder-parallelism-evidence
@@ -844,7 +1046,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Controlled codec frame-skip isolation with serial and parallel controls
-        if: runner.os == 'Linux'
+        id: q_20
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-frame-skip'
         timeout-minutes: 8
         run: |
           set -o pipefail
@@ -855,13 +1058,15 @@ jobs:
           }
           python3 scripts/encoder-frame-skip-report.py encoder-frame-skip-results | sed 's/^::notice::/Historical baseline: /'
       - name: Live frame-skip serial and parallel controls at 60/90/120
-        if: runner.os == 'Linux'
+        id: q_21
+        if: success() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-frame-skip'
         timeout-minutes: 6
         run: |
           set -o pipefail
           python3 scripts/test-encoder-frame-skip-live.py | sed 's/^::notice::/Historical baseline: /'
       - name: Upload encoder frame-skip evidence
-        if: always() && runner.os == 'Linux'
+        id: q_22
+        if: always() && steps.selection.outputs.encoder == 'true' && matrix.shard == 'encoder-frame-skip'
         uses: actions/upload-artifact@v4
         with:
           name: encoder-frame-skip-evidence
@@ -869,7 +1074,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Validate actual Flutter viewer stage timings (synthetic source)
-        if: runner.os == 'Linux'
+        id: q_23
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         timeout-minutes: 7
         run: |
           cargo build --release -p foss-rdp-server
@@ -877,7 +1083,8 @@ jobs:
           python3 scripts/client-load-report.py client-timing-results/load-summary.json
 
       - name: Compare old and direct RGBA conversion cost (release)
-        if: runner.os == 'Linux'
+        id: q_24
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         timeout-minutes: 4
         run: |
           set -o pipefail
@@ -885,7 +1092,8 @@ jobs:
           grep RGBA_CONVERSION_COMPARISON client-timing-results/conversion-comparison.log | while read -r result; do echo "::notice::$result"; done
 
       - name: Compare encoder preparation and native encode cost (release)
-        if: runner.os == 'Linux'
+        id: q_25
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         timeout-minutes: 4
         run: |
           set -o pipefail
@@ -893,7 +1101,8 @@ jobs:
           grep ENCODER_COST_COMPARISON client-timing-results/encoder-comparison.log | while read -r result; do echo "::notice::$result"; done
 
       - name: Compare software encoder presets including bytes and decoded color error
-        if: runner.os == 'Linux'
+        id: q_26
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         timeout-minutes: 4
         run: |
           set -o pipefail
@@ -904,7 +1113,8 @@ jobs:
           grep ENCODER_PRESET_COMPARISON client-timing-results/encoder-presets.log | while read -r result; do echo "::notice::$result"; done
 
       - name: Observe high-refresh targets without throughput certification
-        if: runner.os == 'Linux'
+        id: q_27
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         timeout-minutes: 6
         run: |
           cargo build --release -p foss-rdp-client
@@ -916,14 +1126,16 @@ jobs:
           python3 scripts/high-refresh-report.py
 
       - name: Validate opt-in Linux texture pixels, ownership and throughput
-        if: runner.os == 'Linux'
+        id: q_28
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         timeout-minutes: 3
         run: |
           python3 scripts/test-client-timing.py --target-fps 120 --skip-build --texture
           python3 scripts/texture-report.py
 
       - name: Verify reconnect in actual Rust and Flutter viewers
-        if: runner.os == 'Linux'
+        id: q_29
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         timeout-minutes: 5
         run: |
           cargo build --release -p foss-rdp-client
@@ -938,7 +1150,8 @@ jobs:
           fi
 
       - name: Verify opt-in texture reconnect pixels and teardown
-        if: runner.os == 'Linux'
+        id: q_30
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         timeout-minutes: 3
         env:
           FOSS_RDP_TEST_FRONTENDS: flutter
@@ -948,7 +1161,8 @@ jobs:
           python3 scripts/test-client-reconnect.py --retain
 
       - name: Verify retained consent in actual Rust and Flutter viewers
-        if: runner.os == 'Linux'
+        id: q_31
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         timeout-minutes: 4
         run: |
           set +e
@@ -962,7 +1176,8 @@ jobs:
           fi
 
       - name: Verify Linux Flutter wheel and touchpad scrolling through production viewer
-        if: runner.os == 'Linux'
+        id: q_32
+        if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         timeout-minutes: 2
         run: |
           set +e
@@ -976,7 +1191,8 @@ jobs:
           fi
 
       - name: Upload reconnect evidence (not a release asset)
-        if: always() && runner.os == 'Linux'
+        id: q_33
+        if: always() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         uses: actions/upload-artifact@v4
         with:
           name: client-reconnect-evidence
@@ -984,13 +1200,28 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload client timing evidence (not a release asset)
-        if: always() && runner.os == 'Linux'
+        id: q_34
+        if: always() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         uses: actions/upload-artifact@v4
         with:
           name: client-timing-evidence
           path: client-timing-results/
           if-no-files-found: warn
 
+      - name: Verify selected execution and intentional skips
+        if: always()
+        env:
+          QUALIFICATION_SHARD: ${{ matrix.shard }}
+          QUALIFICATION_STEPS: ${{ toJSON(steps) }}
+        run: python3 scripts/qualification-results.py
+
+      - name: Upload qualification shadow report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualification-shadow-evidence-${{ matrix.shard }}
+          path: qualification-shadow-results/
+          if-no-files-found: error
   macos-linux-release:
     name: macOS Flutter release (Linux host; static validation only)
     uses: ./.github/workflows/macos-linux-release.yml
@@ -1005,7 +1236,7 @@ jobs:
 
   release-layout:
     name: Release inventory (dry-run, native macOS and unsigned iOS IPA)
-    needs: [linux-qualification, rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release, macos-native-linux]
+    needs: [qualification-contract, linux-qualification, rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release, macos-native-linux]
     # Evaluate explicitly: skipped qualification is permitted ONLY for main push.
     if: always() && !cancelled()
     runs-on: ubuntu-latest

@@ -1,5 +1,8 @@
 # CI packaging / qualification separation
 
+> Subsequent [active selection](qualification-selection.md) changes only step
+> IDs/conditions; original test bodies/order remain SHA256-checked.
+
 ## Scope and invariants
 
 This is a structural extraction from `9c52221`, not benchmark deduplication.

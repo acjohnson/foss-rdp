@@ -1,5 +1,8 @@
 # Qualification impact selector — shadow mode only
 
+> Historical PR56 design. Active selection supersedes this phase; see
+> [evaluation and execution safeguards](qualification-selection.md).
+
 **No test skipping is implemented.** Every one of the 35 steps preserved by
 PR55 still runs on PR/manual validation, regardless of this report. The report
 has no step ID, job outputs, `GITHUB_OUTPUT` values or consumers in test `if`
