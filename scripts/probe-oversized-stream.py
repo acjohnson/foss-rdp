@@ -72,6 +72,11 @@ def run(server, output, x264_helper=None):
                 actual = (delivery['stream']['width'], delivery['stream']['height'])
                 if actual != expected or stages['source_size'] != [3840, 2400] or delivery['video_frames'] < 2:
                     raise RuntimeError(f'expected live resized stream {expected}, got {delivery}, {stages}')
+                if x264_helper:
+                    reconnect = measure.measure_connection('127.0.0.1', port, 0, 2, 0.5, 10)
+                    if not delivery['first_frame_key'] or not reconnect['first_frame_key']:
+                        raise RuntimeError('x264 must start and reconnect with a keyframe')
+                    delivery['reconnect'] = reconnect
                 if stages['scale_and_convert']['samples'] < 2:
                     raise RuntimeError(f'expected fused I420 preparation: {stages}')
             finally:

@@ -654,7 +654,7 @@ async fn start_stream_with_capture(
             let (source_width, source_height) = capture.dimensions();
             let scale = frame_scale::FrameScale::new((source_width, source_height), cap)?;
             let (width, height) = scale.output();
-            let encoder = match &x264 {
+            let encoder = match x264.as_deref() {
                 Some((helper, profile)) => StreamEncoder::X264(x264::X264::new(
                     helper,
                     profile,
@@ -664,6 +664,7 @@ async fn start_stream_with_capture(
                 )?),
                 None => StreamEncoder::OpenH264(
                     OpenH264Encoder::with_tuning(fps, bitrate, encoder_preset, encoder_tuning)
+                        .map(Box::new)
                         .map_err(|e| e.to_string())?,
                 ),
             };
@@ -689,7 +690,7 @@ async fn start_stream_with_capture(
             };
             enqueue_stream(&tx, stream_info.clone(), &stop_task)
                 .map_err(|_| "connection closed".to_string())?;
-            if let Some((_, profile)) = &x264 {
+            if let Some((_, profile)) = x264.as_deref() {
                 info!(%session_id, encoder="x264", profile, frame_skip="disabled", "stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps");
             } else {
                 info!(%session_id, "stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={} slices={} frame_skip={}",encoder_tuning.usage.name(),encoder_tuning.threads.name(),encoder_tuning.slices.name(),encoder_tuning.frame_skip.name());
@@ -917,7 +918,7 @@ async fn stop_stream(job: &mut Option<StreamJob>) {
 /// Paced to a fixed frame rate; when the loop falls behind it resets the
 /// schedule instead of bursting (no catch-up stampede after a stall).
 enum StreamEncoder {
-    OpenH264(OpenH264Encoder),
+    OpenH264(Box<OpenH264Encoder>),
     X264(x264::X264),
 }
 
@@ -1249,9 +1250,9 @@ mod tests {
                         drops: drops.clone(),
                     }),
                     StreamVideo {
-                        encoder: StreamEncoder::OpenH264(
+                        encoder: StreamEncoder::OpenH264(Box::new(
                             OpenH264Encoder::new(30, 1_000_000).unwrap(),
-                        ),
+                        )),
                         scale: frame_scale::FrameScale::new((16, 16), None).unwrap(),
                         session_id: "lifecycle-test".into(),
                     },

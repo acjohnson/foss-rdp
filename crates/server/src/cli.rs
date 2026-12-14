@@ -179,7 +179,7 @@ pub struct Config {
     pub bitrate: u32,
     pub max_video_size: Option<(u32, u32)>,
     pub encoder_tuning: foss_rdp_core::codec::openh264::EncoderTuning,
-    pub x264: Option<(std::path::PathBuf, &'static str)>,
+    pub x264: Option<Box<(std::path::PathBuf, &'static str)>>,
     pub encoder_preset: foss_rdp_core::codec::openh264::EncoderPreset,
     pub name: String,
     pub display: Option<u32>,
@@ -265,7 +265,10 @@ where
                     return Err(format!("--{flag} only applies to OpenH264"));
                 }
             }
-            (EncoderPreset::Balanced, Some((helper.into(), profile)))
+            (
+                EncoderPreset::Balanced,
+                Some(Box::new((helper.into(), profile))),
+            )
         }
         _ => return Err("--encoder must be openh264 or x264".into()),
     };
@@ -617,6 +620,27 @@ mod tests {
         assert!(config(&["--encoder-slices"], &[]).is_err());
         assert!(config(&["--encoder-usage", "other"], &[]).is_err());
         assert!(config(&["--encoder-usage"], &[]).is_err());
+    }
+
+    #[test]
+    fn x264_profiles_require_a_helper_and_reject_openh264_options() {
+        let base = ["--encoder", "x264", "--x264-helper", "./x264-helper"];
+        assert_eq!(config(&base, &[]).unwrap().x264.unwrap().1, "ultrafast");
+        assert!(config(&["--encoder", "x264"], &[]).is_err());
+        for extra in [["--encoder-preset", "balanced"], ["--encoder-threads", "2"]] {
+            assert!(config(&[base.as_slice(), &extra].concat(), &[]).is_err());
+        }
+        assert_eq!(
+            config(
+                &[base.as_slice(), &["--encoder-preset", "superfast"]].concat(),
+                &[]
+            )
+            .unwrap()
+            .x264
+            .unwrap()
+            .1,
+            "superfast"
+        );
     }
 
     #[test]
