@@ -1,0 +1,75 @@
+{
+  "audio": {
+    "requires": [],
+    "steps": [
+      "Precompile native corrected-PCM acceptance",
+      "Verify Linux system audio through private virtual sinks",
+      "Verify native audio through PipeWire-Pulse (no application CLI helpers)",
+      "Upload Linux audio evidence (not a release asset)"
+    ]
+  },
+  "rust-viewer": {
+    "requires": [],
+    "steps": [
+      "Rust native GL interactive reconnect, pixels and retained input",
+      "Upload Rust interactive renderer evidence"
+    ]
+  },
+  "decode-window": {
+    "requires": [
+      "rust-viewer"
+    ],
+    "steps": [
+      "Independent Rust decode-to-window controlled replay and qualified live profile",
+      "Upload Rust decode-to-window evidence"
+    ]
+  },
+  "frame-aware": {
+    "requires": [
+      "decode-window"
+    ],
+    "steps": [
+      "Rust frame-aware pacing and cache-only controls",
+      "Frame-aware Rust reconnect, resize, input and teardown",
+      "Upload Rust frame-aware evidence"
+    ]
+  },
+  "encoder": {
+    "requires": [
+      "rust-viewer"
+    ],
+    "steps": [
+      "Controlled no-skip parallel byte-budget qualification",
+      "Live byte-budget controls at 60/90/120",
+      "Upload encoder byte-budget evidence",
+      "Controlled software encoder usage and thread audit",
+      "Live software encoder baseline and selected candidate at 60/90/120",
+      "Upload software encoder tuning evidence",
+      "Controlled fixed-slice encoder parallelism audit",
+      "Live fixed-slice baseline and selected candidate at 60/90/120",
+      "Upload encoder parallelism evidence",
+      "Controlled codec frame-skip isolation with serial and parallel controls",
+      "Live frame-skip serial and parallel controls at 60/90/120",
+      "Upload encoder frame-skip evidence"
+    ]
+  },
+  "flutter-pipeline": {
+    "requires": [
+      "rust-viewer"
+    ],
+    "steps": [
+      "Validate actual Flutter viewer stage timings (synthetic source)",
+      "Compare old and direct RGBA conversion cost (release)",
+      "Compare encoder preparation and native encode cost (release)",
+      "Compare software encoder presets including bytes and decoded color error",
+      "Observe high-refresh targets without throughput certification",
+      "Validate opt-in Linux texture pixels, ownership and throughput",
+      "Verify reconnect in actual Rust and Flutter viewers",
+      "Verify opt-in texture reconnect pixels and teardown",
+      "Verify retained consent in actual Rust and Flutter viewers",
+      "Verify Linux Flutter wheel and touchpad scrolling through production viewer",
+      "Upload reconnect evidence (not a release asset)",
+      "Upload client timing evidence (not a release asset)"
+    ]
+  }
+}

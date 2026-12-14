@@ -10,6 +10,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      shadow_force_full:
+        description: Report full qualification impact (all steps execute regardless)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -575,6 +580,19 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Report qualification impact (shadow only; no skips)
+        env:
+          SHADOW_FORCE_FULL: ${{ inputs.shadow_force_full }}
+        run: python3 scripts/qualification-shadow.py
+      - name: Upload qualification shadow report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualification-shadow-evidence
+          path: qualification-shadow-results/
+          if-no-files-found: error
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
