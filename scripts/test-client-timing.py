@@ -10,7 +10,6 @@ import subprocess
 import threading
 import sys
 import argparse
-import resource
 import importlib.util
 
 
@@ -35,6 +34,9 @@ def probe_failure(result, log_path):
 
 
 def run(load=False, target_fps=None, skip_build=False, encoder_preset="balanced", texture=False):
+    # Linux-only execution dependency; diagnostic formatting is portable.
+    import resource
+
     output = Path('client-timing-results')
     if texture:
         output /= 'texture'

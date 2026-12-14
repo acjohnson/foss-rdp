@@ -19,3 +19,14 @@ class ProbeDiagnosticsTests(unittest.TestCase):
     def test_large_report_does_not_hide_explicit_failure(self):
         result = subprocess.CompletedProcess([], 1, 'FRDP_CLIENT_TIMING_FAILURE teardown failed\n' + 'x' * 4000, '')
         self.assertIn('teardown failed', probe.probe_failure(result, 'viewer.log'))
+
+    def test_diagnostics_import_without_unix_resource(self):
+        # Simulate Windows, where importing resource is unsupported, even when
+        # running this regression test on a Linux development machine.
+        import sys
+        from unittest.mock import patch
+        with patch.dict(sys.modules, {'resource': None}):
+            portable = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(portable)
+            result = subprocess.CompletedProcess([], 1, 'failure', '')
+            self.assertIn('returncode=1', portable.probe_failure(result, 'viewer.log'))
