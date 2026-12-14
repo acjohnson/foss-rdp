@@ -509,6 +509,102 @@ jobs:
           path: foss-rdp-flutter-linux-x86_64.tar.gz
           if-no-files-found: error
 
+      - name: Generate Windows shell
+        if: runner.os == 'Windows'
+        working-directory: flutter
+        run: flutter create --platforms=windows .
+
+      - name: Apply windows application icons
+        if: runner.os == 'Windows'
+        run: python3 scripts/apply-app-icons.py windows
+
+      - name: Build Windows bundle
+        if: runner.os == 'Windows'
+        working-directory: flutter
+        shell: bash
+        run: |
+          code=0
+          flutter build windows --release 2>&1 | tee /tmp/windows-desktop.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            ../scripts/ci-failure-tail.sh /tmp/windows-desktop.log
+            exit "$code"
+          fi
+
+      - name: Install and smoke-test Windows native library
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bundle = "$env:GITHUB_WORKSPACE\flutter\build\windows\x64\runner\Release"
+          Copy-Item target\release\foss_rdp_ffi.dll "$bundle\"
+          $exe = Get-ChildItem "$bundle\*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "Flutter executable not found" }
+          dart run flutter/tool/smoke_native_library.dart $exe.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path stage\foss-rdp-client | Out-Null
+          Copy-Item -Recurse flutter\build\windows\x64\runner\Release\* stage\foss-rdp-client\
+          Compress-Archive -Path stage\foss-rdp-client -DestinationPath foss-rdp-flutter-windows-x86_64.zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead("$env:GITHUB_WORKSPACE\foss-rdp-flutter-windows-x86_64.zip")
+          try {
+            if (-not ($archive.Entries | Where-Object { $_.FullName -eq 'foss-rdp-client/foss_rdp_ffi.dll' -or $_.FullName -eq 'foss-rdp-client\foss_rdp_ffi.dll' })) { throw "Native library missing from archive" }
+          } finally { $archive.Dispose() }
+
+      - name: Upload Windows bundle
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: foss-rdp-flutter-windows-x86_64
+          path: foss-rdp-flutter-windows-x86_64.zip
+          if-no-files-found: error
+
+  # Production ARM64 Flutter compilation/signing/static archive audits run on
+  # Linux. Native ARM64 executable audits plus supplementary x86_64 Darwin
+  # compatibility acceptance also run on Linux; no Apple hardware claims.
+  # Preserve the historical suite verbatim and in order. It runs on PR/manual
+  # validation, not again in the post-merge edge publishing critical path.
+  linux-qualification:
+    name: Linux acceptance and performance qualification
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    needs: [flutter-desktop]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: flutter-desktop
+      - name: Install qualification prerequisites
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev python3-tk xvfb xdotool imagemagick x11-xserver-utils
+      - name: Generate qualification Linux shell
+        working-directory: flutter
+        run: flutter create --platforms=linux .
+      - name: Apply qualification application icons
+        run: python3 scripts/apply-app-icons.py linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: foss-rdp-flutter-linux-x86_64
+          path: /tmp/qualification-input
+      - name: Restore the exact packaged native library for qualification
+        run: |
+          mkdir -p flutter/build/linux/x64/release target/release
+          tar xzf /tmp/qualification-input/foss-rdp-flutter-linux-x86_64.tar.gz -C flutter/build/linux/x64/release
+          cp flutter/build/linux/x64/release/bundle/lib/libfoss_rdp_ffi.so target/release/
+          cmp target/release/libfoss_rdp_ffi.so flutter/build/linux/x64/release/bundle/lib/libfoss_rdp_ffi.so
+          # Diagnostic entrypoints may replace this job's local bundle later,
+          # never the already-uploaded production archive.
+
       - name: Precompile native corrected-PCM acceptance
         if: runner.os == 'Linux'
         run: cargo test -p foss-rdp-core --lib --no-run
@@ -877,62 +973,6 @@ jobs:
           path: client-timing-results/
           if-no-files-found: warn
 
-      - name: Generate Windows shell
-        if: runner.os == 'Windows'
-        working-directory: flutter
-        run: flutter create --platforms=windows .
-
-      - name: Apply windows application icons
-        if: runner.os == 'Windows'
-        run: python3 scripts/apply-app-icons.py windows
-
-      - name: Build Windows bundle
-        if: runner.os == 'Windows'
-        working-directory: flutter
-        shell: bash
-        run: |
-          code=0
-          flutter build windows --release 2>&1 | tee /tmp/windows-desktop.log || code=$?
-          if [ "$code" -ne 0 ]; then
-            ../scripts/ci-failure-tail.sh /tmp/windows-desktop.log
-            exit "$code"
-          fi
-
-      - name: Install and smoke-test Windows native library
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $bundle = "$env:GITHUB_WORKSPACE\flutter\build\windows\x64\runner\Release"
-          Copy-Item target\release\foss_rdp_ffi.dll "$bundle\"
-          $exe = Get-ChildItem "$bundle\*.exe" | Select-Object -First 1
-          if (-not $exe) { throw "Flutter executable not found" }
-          dart run flutter/tool/smoke_native_library.dart $exe.FullName
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Package Windows bundle
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path stage\foss-rdp-client | Out-Null
-          Copy-Item -Recurse flutter\build\windows\x64\runner\Release\* stage\foss-rdp-client\
-          Compress-Archive -Path stage\foss-rdp-client -DestinationPath foss-rdp-flutter-windows-x86_64.zip
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $archive = [System.IO.Compression.ZipFile]::OpenRead("$env:GITHUB_WORKSPACE\foss-rdp-flutter-windows-x86_64.zip")
-          try {
-            if (-not ($archive.Entries | Where-Object { $_.FullName -eq 'foss-rdp-client/foss_rdp_ffi.dll' -or $_.FullName -eq 'foss-rdp-client\foss_rdp_ffi.dll' })) { throw "Native library missing from archive" }
-          } finally { $archive.Dispose() }
-
-      - name: Upload Windows bundle
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: foss-rdp-flutter-windows-x86_64
-          path: foss-rdp-flutter-windows-x86_64.zip
-          if-no-files-found: error
-
-  # Production ARM64 Flutter compilation/signing/static archive audits run on
-  # Linux. Native ARM64 executable audits plus supplementary x86_64 Darwin
-  # compatibility acceptance also run on Linux; no Apple hardware claims.
   macos-linux-release:
     name: macOS Flutter release (Linux host; static validation only)
     uses: ./.github/workflows/macos-linux-release.yml
@@ -947,10 +987,18 @@ jobs:
 
   release-layout:
     name: Release inventory (dry-run, native macOS and unsigned iOS IPA)
-    needs: [rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release, macos-native-linux]
+    needs: [linux-qualification, rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release, macos-native-linux]
+    # Evaluate explicitly: skipped qualification is permitted ONLY for main push.
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Require all applicable validation dependencies
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_REF: ${{ github.ref }}
+          CI_RESULTS: ${{ toJSON(needs) }}
+        run: python3 scripts/check-release-dependencies.py
       - uses: actions/download-artifact@v4
         with:
           path: dist
