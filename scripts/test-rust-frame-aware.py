@@ -22,3 +22,11 @@ for backend in probe.reporter.MODES:
     replay = [dict(pacing=c['pacing'], rates={rate:dict(decoded_hz=r['decoded_cadence_hz'], consumed_hz=r['consumed_cadence_hz'], consumed=r['consumed'], viewer_cores=r['viewer_cpu_cores']) for rate,r in c['rates'].items()}) for c in summary['configurations'] if c['backend']==backend]
     observed = [dict(pacing=r['pacing'], decoded_hz=r['decoded_during_loop_hz'], consumed_hz=r['unique_frame_consumption_hz'], viewer_cores=r['viewer_cpu_core_equivalents']) for r in live if r['backend']==backend]
     print('::notice::Frame-aware comparison '+json.dumps(dict(backend=backend,replay=replay,live=observed),separators=(',',':')),flush=True)
+# Lower caps against an accelerated source, including retained GL resize and
+# explicit quit after the last frame. Fresh probe modules isolate matrix state.
+for cap in (30, 60):
+    cap_probe = probe.load('cap_probe_'+str(cap), 'test-rust-decode-window.py')
+    with contextlib.redirect_stdout(ProbeLog()):
+        cap_probe.run('rust-frame-aware-results/cap-'+str(cap), ('frame-aware',), rates=('240',), modes=('software','gl-yuv'), max_fps=cap, skip_live=True)
+    cap_result=json.loads((root/('cap-'+str(cap))/'replay.json').read_text())
+    print('::notice::Frame-aware cap '+json.dumps(dict(cap=cap,observations=[dict(backend=r['backend'],round=r['round'],consumed_hz=r['consumption_cadence']['interval_hz'],quit_seconds=r['quit_seconds']) for r in cap_result['rows']]),separators=(',',':')),flush=True)

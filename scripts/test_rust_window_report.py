@@ -61,5 +61,9 @@ class WindowReportTests(unittest.TestCase):
             cached['stages']['stale_repacks'] = 0
             cached['stages']['rgba_pack']['samples'] -= 1
             with self.assertRaises(ValueError): report.summarize(rows)
+            cached['stages']['rgba_pack']['samples'] += 1
+            frame_aware = next(r for r in rows if r['pacing'] == 'frame-aware')
+            frame_aware['viewer_max_fps'] = 60
+            with self.assertRaises(ValueError): report.summarize(rows)
         finally:
             report.PACINGS = original

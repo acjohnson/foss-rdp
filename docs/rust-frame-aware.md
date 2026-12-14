@@ -45,3 +45,10 @@ or decoded Hz alone. Finite first/last consumption cadence is not scanout or a
 sustained live-120 claim. Mesa software GL does not establish hardware GPU gains.
 Do not promote the opt-in merely because direct decode or prerecorded replay is
 faster. A positive Rust live result precedes consideration of Flutter changes.
+
+Additional functional controls run accelerated feeds with **30 and 60 FPS client
+caps**, require observed consumption within 3% of each cap (finite interval and
+scheduler tolerance), verify final identity and idle GL resize without new input,
+and record idle local-quit time. Separate production reconnect/retention tests
+run frame-aware on software, GL-RGBA and GL-YUV. These supplement—not replace—the
+unchanged default keyboard and renderer acceptance gates.

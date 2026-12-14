@@ -27,6 +27,8 @@ def summarize(rows):
         for cadence, samples in [(native['successful_decode_cadence'], COUNT), (row['consumption_cadence'], row['unique_frames'])]:
             if cadence['samples'] != samples or not math.isfinite(cadence['interval_hz']) or cadence['interval_hz'] <= 0 or not math.isclose(cadence['interval_hz'], (samples-1)/cadence['span_seconds'], rel_tol=1e-8):
                 raise ValueError('invalid first/last cadence')
+        if row['pacing'] == 'frame-aware' and row['consumption_cadence']['interval_hz'] > row.get('viewer_max_fps',120)*1.03:
+            raise ValueError('frame-aware consumption exceeded requested cap')
         for name in ('mailbox_poll', 'rgba_pack', 'window_update_including_pacing', 'gl_present_submission', 'loop_including_input'):
             d = row['stages'][name]
             if d['samples'] < 0 or (d['samples'] and (not math.isfinite(d['mean_us']) or d['mean_us'] < 0)):
