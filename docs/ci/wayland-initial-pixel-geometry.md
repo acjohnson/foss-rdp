@@ -163,7 +163,7 @@ wait for its retained lease to end before taking the next run.
 
 The scaled path filters RGB in bands, writes directly to reusable I420 planes
 using the existing color conversion, then feeds those planes to OpenH264. On
-x86-64 it uses SSE2 bilinear filtering, including an exact half-size path.
+x86-64 it uses SSE2 bilinear filtering, with an AVX2 exact half-size path where supported.
 Other architectures use the same integer filter without that acceleration.
 PipeWire packed RGB remains the negotiated capture format; any direct YUV or
 DMA-BUF support needs separate compositor validation. PipeWire RGB row compaction
@@ -172,7 +172,7 @@ second full frame.
 
 The standalone local probe used a synthetic 3840×2400 BGRA source, warmed
 buffers and ran 30 samples in each of three sequential comparisons. Median
-resize plus RGB-to-I420 preparation was 19.5–19.8 ms at 3456×2160 and 2.45–2.55 ms
+resize plus RGB-to-I420 preparation was 14.5–14.8 ms at 3456×2160 and 2.14–2.18 ms
 at 1920×1200 on the sandbox Xeon. This uses the production filtering and
 color-conversion modules but excludes PipeWire, OpenH264, and delivery. It is not
 an end-to-end FPS or latency result.

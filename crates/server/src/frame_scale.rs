@@ -13,6 +13,8 @@ pub(super) struct FrameScale {
     half: bool,
     band: Vec<u8>,
     planar: Option<PreparedI420>,
+    #[cfg(target_arch = "x86_64")]
+    vertical: Vec<u16>,
 }
 
 #[derive(Clone, Copy)]
@@ -65,6 +67,8 @@ impl FrameScale {
             half: width == 2 * output.0 && height == 2 * output.1,
             band: Vec::new(),
             planar: None,
+            #[cfg(target_arch = "x86_64")]
+            vertical: Vec::new(),
         })
     }
 
@@ -85,17 +89,32 @@ impl FrameScale {
         let (width, height) = (self.output.0 as usize, self.output.1 as usize);
         let stride = width * 4;
         self.band.resize(stride * BAND_ROWS, 0);
+        let source_bytes = self.source.0 as usize * 4;
+        #[cfg(target_arch = "x86_64")]
+        if !self.half {
+            self.vertical.resize(source_bytes + 4, 0);
+        }
         let planar = self
             .planar
             .get_or_insert_with(|| PreparedI420::new(width, height));
         for (band_index, rows) in self.rows.chunks(BAND_ROWS).enumerate() {
             let band = &mut self.band[..stride * rows.len()];
             for (row, y) in band.chunks_exact_mut(stride).zip(rows) {
-                let top = &frame.data[y.first * frame.stride..][..frame.stride];
-                let bottom = &frame.data[y.second * frame.stride..][..frame.stride];
+                let top = &frame.data[y.first * frame.stride..][..source_bytes];
+                let bottom = &frame.data[y.second * frame.stride..][..source_bytes];
                 if self.half {
                     half_row(top, bottom, row);
                 } else {
+                    #[cfg(target_arch = "x86_64")]
+                    resample_row_with_scratch(
+                        top,
+                        bottom,
+                        row,
+                        &self.columns,
+                        y.fraction,
+                        &mut self.vertical,
+                    );
+                    #[cfg(not(target_arch = "x86_64"))]
                     resample_row(top, bottom, row, &self.columns, y.fraction);
                 }
             }
@@ -105,33 +124,71 @@ impl FrameScale {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", test))]
 fn resample_row(top: &[u8], bottom: &[u8], row: &mut [u8], columns: &[Sample], y: u32) {
+    // Test rows may be padded differently. Derive the last source pixel read.
+    let source_bytes = (columns.last().unwrap().second + 1) * 4;
+    let mut vertical = vec![0; source_bytes + 4];
+    resample_row_with_scratch(
+        &top[..source_bytes],
+        &bottom[..source_bytes],
+        row,
+        columns,
+        y,
+        &mut vertical,
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+fn resample_row_with_scratch(
+    top: &[u8],
+    bottom: &[u8],
+    row: &mut [u8],
+    columns: &[Sample],
+    y: u32,
+    vertical: &mut [u16],
+) {
     use std::arch::x86_64::*;
-    let top = top.as_chunks::<4>().0;
-    let bottom = bottom.as_chunks::<4>().0;
-    // SAFETY: SSE2 is baseline on x86-64. Inputs and outputs use safe slice
-    // indexing; vector intrinsics operate only on registers.
+    let (scratch, repeat) = vertical.split_at_mut(top.len());
+    let (blocks, rem) = scratch.as_chunks_mut::<16>();
+    let tail_offset = blocks.len() * 16;
+    // SAFETY: SSE2 is baseline on x86-64; loads and stores use unaligned
+    // operations and vector-sized arrays or checked slices.
     unsafe {
         let zero = _mm_setzero_si128();
+        let first = _mm_set1_epi16((256 - y) as i16);
+        let second = _mm_set1_epi16(y as i16);
+        for ((out, a), b) in blocks
+            .iter_mut()
+            .zip(top.as_chunks::<16>().0)
+            .zip(bottom.as_chunks::<16>().0)
+        {
+            let a = _mm_loadu_si128(a.as_ptr().cast());
+            let b = _mm_loadu_si128(b.as_ptr().cast());
+            let mix = |a, b| _mm_add_epi16(_mm_mullo_epi16(a, first), _mm_mullo_epi16(b, second));
+            let lo = mix(_mm_unpacklo_epi8(a, zero), _mm_unpacklo_epi8(b, zero));
+            let hi = mix(_mm_unpackhi_epi8(a, zero), _mm_unpackhi_epi8(b, zero));
+            _mm_storeu_si128(out.as_mut_ptr().cast(), lo);
+            _mm_storeu_si128(out[8..].as_mut_ptr().cast(), hi);
+        }
+        for ((sample, &a), &b) in rem
+            .iter_mut()
+            .zip(&top[tail_offset..])
+            .zip(&bottom[tail_offset..])
+        {
+            *sample = (u32::from(a) * (256 - y) + u32::from(b) * y) as u16;
+        }
+        repeat.copy_from_slice(&scratch[scratch.len() - 4..]);
         let sign = _mm_set1_epi16(i16::MIN);
-        let vertical = _mm_set1_epi32(((y << 16) | (256 - y)) as i32);
         let bias = _mm_set1_epi32(32768 * 256 + 32768);
-        let pixel = |p| _mm_unpacklo_epi8(_mm_cvtsi32_si128(i32::from_le_bytes(p)), zero);
         for (output, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(columns) {
-            let left = _mm_set1_epi16((256 - x.fraction) as i16);
-            let right = _mm_set1_epi16(x.fraction as i16);
-            let horizontal = |a, b| {
-                _mm_add_epi16(
-                    _mm_mullo_epi16(pixel(a), left),
-                    _mm_mullo_epi16(pixel(b), right),
-                )
-            };
-            // Shift the u16 sums into the signed range for PMADDWD, then
-            // restore the offset and round once after both axes.
-            let a = _mm_xor_si128(horizontal(top[x.first], top[x.second]), sign);
-            let b = _mm_xor_si128(horizontal(bottom[x.first], bottom[x.second]), sign);
-            let sum = _mm_madd_epi16(_mm_unpacklo_epi16(a, b), vertical);
+            let weights = _mm_set1_epi32(((x.fraction << 16) | (256 - x.fraction)) as i32);
+            let values = _mm_xor_si128(
+                _mm_loadu_si128(vertical[x.first * 4..][..8].as_ptr().cast()),
+                sign,
+            );
+            let paired = _mm_unpacklo_epi16(values, _mm_srli_si128::<8>(values));
+            let sum = _mm_madd_epi16(paired, weights);
             let rounded = _mm_srli_epi32::<16>(_mm_add_epi32(sum, bias));
             *output = _mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(rounded, zero), zero))
                 .to_le_bytes();
@@ -158,6 +215,17 @@ fn resample_row(top: &[u8], bottom: &[u8], row: &mut [u8], columns: &[Sample], y
 fn half_row(top: &[u8], bottom: &[u8], row: &mut [u8]) {
     let top = &top[..row.len() * 2];
     let bottom = &bottom[..row.len() * 2];
+    #[cfg(target_arch = "x86_64")]
+    let (top, bottom, row) = if std::arch::is_x86_feature_detected!("avx2") {
+        let (blocks, tail) = row.as_chunks_mut::<16>();
+        let count = blocks.len() * 32;
+        // SAFETY: AVX2 support checked above; the source slices contain twice
+        // the byte count of the destination, so every input vector is in bounds.
+        unsafe { half_row_avx2(&top[..count], &bottom[..count], blocks) };
+        (&top[count..], &bottom[count..], tail)
+    } else {
+        (top, bottom, row)
+    };
     #[cfg(target_arch = "x86_64")]
     let (done, row) = {
         use std::arch::x86_64::*;
@@ -202,6 +270,36 @@ fn half_row(top: &[u8], bottom: &[u8], row: &mut [u8]) {
                 + u16::from(b[i + 4])
                 + 2)
                 >> 2) as u8;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn half_row_avx2(top: &[u8], bottom: &[u8], output: &mut [[u8; 16]]) {
+    use std::arch::x86_64::*;
+    let zero = _mm256_setzero_si256();
+    let two = _mm256_set1_epi16(2);
+    for ((pixels, a), b) in output
+        .iter_mut()
+        .zip(top.as_chunks::<32>().0)
+        .zip(bottom.as_chunks::<32>().0)
+    {
+        // SAFETY: each unaligned load/store has a whole vector-sized array.
+        unsafe {
+            let a = _mm256_loadu_si256(a.as_ptr().cast());
+            let b = _mm256_loadu_si256(b.as_ptr().cast());
+            let lo = _mm256_add_epi16(_mm256_unpacklo_epi8(a, zero), _mm256_unpacklo_epi8(b, zero));
+            let hi = _mm256_add_epi16(_mm256_unpackhi_epi8(a, zero), _mm256_unpackhi_epi8(b, zero));
+            let lo = _mm256_add_epi16(lo, _mm256_srli_si256::<8>(lo));
+            let hi = _mm256_add_epi16(hi, _mm256_srli_si256::<8>(hi));
+            let both = _mm256_srli_epi16::<2>(_mm256_add_epi16(_mm256_unpacklo_epi64(lo, hi), two));
+            let packed = _mm256_packus_epi16(both, zero);
+            let ordered = _mm_unpacklo_epi64(
+                _mm256_castsi256_si128(packed),
+                _mm256_extracti128_si256::<1>(packed),
+            );
+            _mm_storeu_si128(pixels.as_mut_ptr().cast(), ordered);
         }
     }
 }

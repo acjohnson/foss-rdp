@@ -1089,7 +1089,7 @@ mod tests {
         }
 
         tokio::time::timeout(Duration::from_secs(45), async {
-            let cli::Action::Run(config) = cli::parse_args(
+            let cli::Action::Run(mut config) = cli::parse_args(
                 [
                     "--fps",
                     "90",
@@ -1111,43 +1111,47 @@ mod tests {
             .unwrap() else {
                 panic!("expected server config")
             };
-            let (tx, mut rx) = mpsc::channel(4);
-            let job = start_stream_with_capture(0, &tx, &config, || {
-                Ok(Box::new(OversizedCapture(false)))
-            })
-            .await
-            .unwrap();
-            let monitor = job.monitor.as_ref().unwrap();
-            assert_eq!(monitor.size, Some((1920, 1200)));
-            assert_eq!(monitor.position, Some((10, 20)));
-            let Some(ServerMessage::StreamStarted { width, height, .. }) = rx.recv().await else {
-                panic!("missing stream announcement");
-            };
-            assert_eq!((width, height), (3456, 2160));
-            let Some(ServerMessage::VideoFrame {
-                data,
-                key_frame,
-                pts_us,
-            }) = rx.recv().await
-            else {
-                panic!("missing oversized capture's first encoded frame");
-            };
-            assert!(key_frame);
-            assert_eq!(pts_us, 123);
-            let decoded = OpenH264Decoder::new()
-                .unwrap()
-                .decode(&EncodedFrame {
-                    codec: CodecId::H264,
+            for (cap, expected) in [(None, (3456, 2160)), (Some((1920, 1200)), (1920, 1200))] {
+                config.max_video_size = cap;
+                let (tx, mut rx) = mpsc::channel(4);
+                let job = start_stream_with_capture(0, &tx, &config, || {
+                    Ok(Box::new(OversizedCapture(false)))
+                })
+                .await
+                .unwrap();
+                let monitor = job.monitor.as_ref().unwrap();
+                assert_eq!(monitor.size, Some((1920, 1200)));
+                assert_eq!(monitor.position, Some((10, 20)));
+                let Some(ServerMessage::StreamStarted { width, height, .. }) = rx.recv().await
+                else {
+                    panic!("missing stream announcement");
+                };
+                assert_eq!((width, height), expected);
+                let Some(ServerMessage::VideoFrame {
                     data,
                     key_frame,
                     pts_us,
-                })
-                .unwrap();
-            assert_eq!((decoded.width, decoded.height), (width, height));
-            let Some(ServerMessage::Error { message }) = rx.recv().await else {
-                panic!("source geometry change must stop the stream");
-            };
-            assert!(message.contains("capture geometry changed"));
+                }) = rx.recv().await
+                else {
+                    panic!("missing oversized capture's first encoded frame");
+                };
+                assert!(key_frame);
+                assert_eq!(pts_us, 123);
+                let decoded = OpenH264Decoder::new()
+                    .unwrap()
+                    .decode(&EncodedFrame {
+                        codec: CodecId::H264,
+                        data,
+                        key_frame,
+                        pts_us,
+                    })
+                    .unwrap();
+                assert_eq!((decoded.width, decoded.height), (width, height));
+                let Some(ServerMessage::Error { message }) = rx.recv().await else {
+                    panic!("source geometry change must stop the stream");
+                };
+                assert!(message.contains("capture geometry changed"));
+            }
         })
         .await
         .unwrap();
