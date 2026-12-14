@@ -6,6 +6,12 @@ passed **119 cases on X11 and 119 on native Wayland**, using actual Debian Forky
 userspace and Budgie 10.10.4. The evidence artifact is `forky-keyboard-evidence`.
 These results have the explicit isolation and hardware limits below.
 
+PR53 adds remote Escape press/release coverage and a separate explicit local
+quit chord (left Ctrl+Alt+Shift+Q). Its gate requires **120 cases** for each of
+X11/native Wayland × software/GL-RGBA/GL-YUV; the historical PR21 count above
+describes the earlier behavior. All six combinations passed in
+[CI 49194122823](https://github.com/acjohnson/foss-rdp/actions/runs/49194122823).
+
 ## What the gate exercises
 
 `.github/workflows/keyboard-forky.yml` builds the production Rust viewer and

@@ -257,7 +257,7 @@ approved separately. For a source checkout, the file is in `scripts/`.
 
 Automated [Forky/Budgie keyboard acceptance](docs/keyboard-testing.md) drives the
 real Rust viewer on X11 and native Wayland through the production server into a
-remote Wayland application: 119 cases per source backend, covering every mapped
+remote Wayland application: 120 cases per source backend/renderer, covering every mapped
 key plus modifier/release/rapid-tap checks. The validation record spells out its
 isolated shortcut/keymap configuration and hardware limits.
 

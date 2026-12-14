@@ -80,10 +80,78 @@ measurements; do not infer a limiter defect from its mere presence. A large
 window-update stage includes backend work and sleep, and GL present may block.
 Neither timer isolates CPU from driver wait without the separate CPU evidence.
 
-## Current evidence status
+## Measured investigation result
 
-155 Python tests passed locally on the first implementation. Native build and
-window replay validation are running in CI; this sandbox has no Cargo toolchain.
-No measured Rust benefit, default change, Flutter change or 120 Hz claim is
-justified yet. Capacity conclusions and any optimization decision must follow
-completed evidence, including null/negative outcomes.
+Measurements below are from commit `c4c0369`,
+[CI 49194122834](https://github.com/acjohnson/foss-rdp/actions/runs/49194122834).
+Its new replay/live step, Linux archive capability check and Rust checks passed;
+the overall run failed later in the existing Flutter texture test. This is
+**not** an assertion that the entire run passed. Final validation is linked in
+[PR53](https://github.com/acjohnson/foss-rdp/pull/53). The separate keyboard
+workflow passed all six 120-case source/renderer combinations.
+
+### Controlled prerecorded feed
+
+All 36 replay cases decoded **480/480**, had no decode errors, reached the final
+PTS/marker, conserved consumed + superseded counts, and completed window/GL
+cleanup. Headless framed controls also decoded 480/480 at each offered rate.
+Direct decode was **226.62 RGBA** and **239.91 YUV420** frames per decode-second;
+these exclude JSON, sockets, handoff, windows and checks, not an interactive FPS
+claim. The two-round medians below are observation cadences:
+
+| Renderer | Pacing | 120 offered: decoded / consumed Hz | Consumed in each round (of 480) | Viewer CPU cores | Unpaced feed: decoded / consumed Hz |
+|---|---|---:|---|---:|---:|
+| Software | target | 120.17 / 112.06 | 450, 446 | 0.782 | 180.50 / 118.49 |
+| Software | unpaced | 120.21 / 120.24 | 480, 480 | 1.624 | 183.12 / 183.12 |
+| GL-RGBA | target | 120.19 / 110.72 | 440, 444 | 1.250 | 166.59 / 118.69 |
+| GL-RGBA | unpaced | 120.28 / 120.24 | 480, 480 | 2.206 | 156.47 / 156.26 |
+| GL-YUV | target | 120.14 / 108.92 | 436, 434 | 1.943 | 164.14 / 118.91 |
+| GL-YUV | unpaced | 120.24 / 119.39 | 478, 476 | 2.723 | 152.18 / 149.00 |
+
+Every superseded count is decoded-mailbox replacement, not codec input skipping.
+At 240 offered, target consumption was 118.87/118.98/118.89 Hz for
+software/GL-RGBA/GL-YUV. Unpaced consumption was 185.74/157.93/145.99 Hz.
+The offered 240 Hz was not achieved: sender spans of roughly 2.30–2.86 seconds
+for 480 inputs expose JSON/socket/receiver backpressure, not 240 Hz capacity.
+
+At 120 offered, target full loops averaged 8.40–8.42 ms. Window update including
+pacing averaged 7.88 ms software, 6.39 ms GL-RGBA, 4.65 ms GL-YUV; GL present
+added 1.82/3.65 ms. Unpaced full loops were 1.87/3.27/4.80 ms, with window update
+about 1.37–1.44 ms and GL present 1.74/3.34 ms. Queue residence fell from roughly
+4 ms to 1.00/1.43/2.39 ms. These separate submissions/waits, not physical display.
+Software repacked unchanged frames 85/90 times with target pacing and
+1810/1883 times unpaced, identifying avoidable duplicate work, not proving its
+removal improves live delivery. Timings include the fixture's startup/drain
+iterations; cadence uses first/last observations.
+
+### Qualified live profile remains independently server-limited
+
+Single sequential live sessions, target 120, frozen two-thread/two-slice/no-skip
+7Mbps-request profile; the sources are not identical replay A/B:
+
+| Renderer | Target pacing: decoded / consumed Hz | Unpaced: decoded / consumed Hz | Viewer cores target → unpaced | Server cores target → unpaced |
+|---|---:|---:|---:|---:|
+| Software | 86.56 / 76.87 | 72.11 / 71.56 | 0.587 → 1.119 | 1.669 → 1.557 |
+| GL-RGBA | 75.74 / 72.84 | 67.70 / 65.70 | 0.973 → 1.307 | 1.541 → 1.451 |
+| GL-YUV | 66.33 / 64.15 | 62.10 / 60.83 | 1.477 → 1.643 | 1.403 → 1.359 |
+
+The controlled reference reveals a genuine consumption/pacing loss independent
+of encoding, but simply disabling the limiter is **not** a qualified live
+optimization: CPU rises and live consumption is lower in these runs. The Mesa
+software-GL host does not establish hardware GPU performance or a GL-YUV win.
+Do not use this result to promise 120 Hz or change defaults.
+
+### Decision and follow-up
+
+Keep software rendering and target pacing as defaults. Keep unpaced available
+only as an explicit diagnostic. Include optional native GL in Linux edge
+archives so users can test their actual drivers without rebuilding. Escape now
+forwards to the server; window close/left Ctrl+Alt+Shift+Q quits locally.
+
+The next optimization experiment should independently test event-driven/frame-
+availability-aware window pacing and avoiding unchanged-frame CPU packing,
+while preserving explicit FPS caps, timely input/close/reconnect handling and
+all ordered decode inputs. Compare paired identical access units and CPU/queue
+loss first, then the frozen live reference. Do not change Flutter until a
+useful Rust benefit is demonstrated. This PR supplies instrumentation and
+negative/positive attribution evidence, not that optimization itself.

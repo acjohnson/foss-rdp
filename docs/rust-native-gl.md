@@ -88,6 +88,22 @@ does not establish how a real GPU renderer performs with software decoding.
 The earlier basic shader run (49119641266) likewise did not establish a gain.
 Do not promote the YUV path to the default on this evidence.
 
+## Downloaded Linux edge client (PR 53)
+
+Linux edge packaging now explicitly includes `native-gl`, with software still
+selected by default. Check the downloaded executable's `--help` for compiled
+renderer availability; older archives may lack it. Run:
+
+```sh
+FOSS_RDP_RUST_RENDERER=gl-yuv ./foss-rdp-client SERVER_IP:4891 --max-fps 90
+```
+
+`--features native-gl` is only a **Cargo build** option, not a client runtime
+argument. EGL/GLES and a working X11/Wayland session are still required; the
+feature does not guarantee hardware acceleration. Packaging validates renderer
+availability on the archive's extracted executable. Actual renderer correctness
+remains covered by the separate X11/native-Wayland window tests.
+
 ## Interactive X11 follow-up (PR 47)
 
 Build `cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-client`
