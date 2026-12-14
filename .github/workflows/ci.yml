@@ -173,11 +173,19 @@ jobs:
 
       - name: Build external x264 helper and test live capture to wire
         if: runner.os == 'Linux'
+        shell: bash
         timeout-minutes: 2
         run: |
-          cc -Wall -Wextra -Werror -O2 tools/x264-helper/main.c -o target/x264-helper $(pkg-config --cflags --libs x264)
-          xvfb-run -a -s '-screen 0 3840x2400x24 -extension DAMAGE' python3 scripts/probe-oversized-stream.py \
-            --x264-helper target/x264-helper --output baseline-results/x264-live
+          (
+            set -e
+            cc -Wall -Wextra -Werror -O2 tools/x264-helper/main.c -o target/x264-helper $(pkg-config --cflags --libs x264)
+            xvfb-run -a -s '-screen 0 3840x2400x24 -extension DAMAGE' python3 scripts/probe-oversized-stream.py \
+              --x264-helper target/x264-helper --output baseline-results/x264-live
+          ) 2>&1 | tee /tmp/x264-live.log || {
+            tail -c 4000 baseline-results/x264-live/1920x1200.log >> /tmp/x264-live.log || true
+            scripts/ci-failure-tail.sh /tmp/x264-live.log
+            exit 1
+          }
 
       - name: Compare software encoding of identical prepared 1200p frames
         if: runner.os == 'Linux'
