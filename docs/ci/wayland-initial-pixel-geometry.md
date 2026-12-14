@@ -118,3 +118,10 @@ its ScreenCast backend/frontend processes, waits for their D-Bus names and retai
 both portal logs. Production portal errors include the failed setup phase. These
 are fixture isolation/diagnostic changes, not removal of consent or geometry
 assertions; native and full validation must pass before they are considered proven.
+
+The isolated 24.04 fixture confirmed that ScreenCast `Start` failed with a backend
+`Operation not permitted`. The native Rust matrix is restored to its original
+`ubuntu-latest` runner, where the scaled capture test previously passed. The
+separate offline package producer, preflight and qualification consumers stay on
+24.04. This restores the original native test environment, not a claim that the
+24.04 backend failure is fixed.

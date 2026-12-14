@@ -83,7 +83,7 @@ class PackageArtifactTests(unittest.TestCase):
         self.assertIn('actions/cache@v4', preparation)
         self.assertIn("steps.selection.outputs.any == 'true'", preparation)
         self.assertIn("steps.packages.outputs.cache-hit != 'true'", preparation)
-        self.assertNotIn('ubuntu-latest', text)
+        self.assertNotIn('ubuntu-latest', qualification)
         smoke = text.split('  qualification-package-check:', 1)[1].split('  linux-qualification:', 1)[0]
         self.assertIn('needs: [qualification-packages]', smoke)
         self.assertIn('install --profile audio-pipewire', smoke)
