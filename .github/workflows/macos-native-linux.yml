@@ -29,11 +29,13 @@ jobs:
           cache-on-failure: true
       - name: Test native archive audit helpers
         run: python3 -m unittest discover -s scripts -p 'test_macos_native.py'
+      - name: Provision cached Apple cross-build dependencies
+        uses: ./.github/actions/cached-apt
+        with:
+          profile: apple-macos-native
       - name: Cross-build actual native executables and Darwin test suites
         run: |
           set -o pipefail
-          sudo apt-get update
-          sudo apt-get install -y clang-18 lld-18 llvm-18
           mkdir macos-native-results
           bash scripts/apple/build-macos-native.sh "$GITHUB_WORKSPACE/macos-native-results" 2>&1 | tee macos-native-results/build.log || {
             for log in macos-native-results/*link-*.log; do
@@ -45,7 +47,6 @@ jobs:
           bash scripts/apple/package-macos-native.sh "$GITHUB_WORKSPACE/macos-native-results"
       - name: Build actual Linux capture/encode server for cross-platform acceptance
         run: |
-          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev
           cargo build --locked --release -p foss-rdp-server -p foss-rdp-ffi
       - name: Execute Darwin suites and actual native viewer reconnect/input/pixels
         env:

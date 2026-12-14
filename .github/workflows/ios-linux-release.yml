@@ -47,11 +47,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ios-linux-device-app
+      - name: Provision cached Apple cross-build dependencies
+        uses: ./.github/actions/cached-apt
+        with:
+          profile: apple-ios
       - name: Prepare pinned build-only iOS SDK and actual Rust archive
         run: |
           set -o pipefail
-          sudo apt-get update
-          sudo apt-get install -y clang-18 llvm-18
           bash scripts/apple/prepare-ios-sdk.sh "$GITHUB_WORKSPACE/ios-aot-results" 2>&1 | tee ios-aot-results/sdk.log || {
             scripts/ci-failure-tail.sh ios-aot-results/sdk.log
             exit 1

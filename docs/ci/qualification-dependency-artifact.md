@@ -100,3 +100,20 @@ all three offline profiles successfully. This exercises transfer from the produc
 to another VM (also on cache hits), rather than validating only the producer's own
 state. A bad artifact blocks fan-out instead of producing nine copies of the same
 setup error. No-work selections skip preparation/download/install in both jobs.
+
+## Job-local reuse outside qualification
+
+Desktop build and screenshot capture now install one combined package contract.
+The native macOS, Flutter macOS, and iOS cross-builds each cache their own required
+host dependencies, as does scheduled stability soak. These jobs use the same
+manifest and offline installer via the `cached-apt` composite action, but do not
+wait for qualification dependency preparation or share its audio profiles. They
+retain the original runner OS, APT recommendation policy, and runtime assertions.
+
+On a miss, each job resolves its own profile and installs the verified transaction
+once. On an exact cache hit it verifies and installs offline, without `apt-get
+update` or mirror fallback. Keys include profile, hosted image revision, dpkg
+architecture, and installer hash. The archive is kept outside the checkout to
+avoid recursive SDK cache scans. The action logs the mode and elapsed time for
+cold/warm comparisons; no fixed speedup is assumed. PR caches are scoped to the PR
+merge ref; main and scheduled jobs can populate their own caches after merge.
