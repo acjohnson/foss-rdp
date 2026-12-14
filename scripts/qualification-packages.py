@@ -42,14 +42,20 @@ def check_installed(profile='base'):
             raise ValueError(f'{package}: {status}')
 
 
+def apt_install_args(path, files):
+    # --no-download also prevents APT from staging a file: argument into its
+    # default archive cache. Point it at the already verified archive store.
+    return ['apt-get', '--no-download', '--no-install-recommends',
+            '-o', f'Dir::Cache::archives={path}', '-y', 'install', *files]
+
+
 def install(path, profile):
     verify(path, baseline(), profile)
     files = sorted(str(p) for p in path.glob('*.deb'))
     if files:
         # No mirror fallback: dependencies must be in the published artifact.
         S.run(['sudo', 'env', 'DEBIAN_FRONTEND=noninteractive', 'NEEDRESTART_MODE=a',
-               'unshare', '--net', 'apt-get', '--no-download', '--no-install-recommends',
-               '-y', 'install', *files], check=True)
+               'unshare', '--net', *apt_install_args(path, files)], check=True)
     check_installed(profile)
 
 

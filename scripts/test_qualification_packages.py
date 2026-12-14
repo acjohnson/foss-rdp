@@ -71,3 +71,53 @@ class PackageArtifactTests(unittest.TestCase):
         self.assertIn("steps.selection.outputs.any == 'true'", preparation)
         self.assertIn("steps.packages.outputs.cache-hit != 'true'", preparation)
         self.assertNotIn('ubuntu-latest', text)
+
+
+class RealOfflineAptTests(unittest.TestCase):
+    def test_local_archives_require_explicit_cache_with_no_download(self):
+        # Real APT/dpkg against a disposable root, not mocks or the host package
+        # database. Empty sources and isolated config disable host hooks/network.
+        import os
+        import shutil
+        import subprocess
+        if not all(shutil.which(tool) for tool in ('apt-get', 'dpkg-deb')):
+            self.skipTest('requires Linux APT/dpkg tools')
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            control = root/'pkg/DEBIAN'
+            control.mkdir(parents=True)
+            (control/'control').write_text(
+                'Package: foss-rdp-offline-fixture\nVersion: 1:1.0\nArchitecture: all\n'
+                'Maintainer: Fixture <fixture@example.invalid>\nDescription: Offline archive fixture\n')
+            deb = root/'foss-rdp-offline-fixture_1%3a1.0_all.deb'
+            subprocess.run(['dpkg-deb', '--build', str(root/'pkg'), str(deb)], check=True, capture_output=True)
+            for name in ('root/var/lib/dpkg', 'state', 'logs', 'etc/parts', 'etc/sources', 'empty-cache'):
+                (root/name).mkdir(parents=True, exist_ok=True)
+            status = root/'root/var/lib/dpkg/status'
+            status.write_text('')
+            (root/'etc/sources.list').write_text('')
+            config = root/'apt.conf'
+            config.write_text('\n'.join([
+                f'Dir::State "{root}/state";',
+                f'Dir::State::status "{status}";',
+                f'Dir::Log "{root}/logs";',
+                f'Dir::Etc::parts "{root}/etc/parts";',
+                f'Dir::Etc::main "{root}/etc/empty";',
+                f'Dir::Etc::sourcelist "{root}/etc/sources.list";',
+                f'Dir::Etc::sourceparts "{root}/etc/sources";',
+                'Debug::NoLocking "true";',
+                f'DPkg::Options {{ "--root={root}/root"; "--force-not-root"; "--log={root}/logs/dpkg.log"; }};',
+                'Dpkg::Use-Pty "0";',
+            ]))
+            env = dict(os.environ, APT_CONFIG=str(config))
+            # Original bug: no-download prohibits staging the local archive
+            # into an empty, unrelated APT cache.
+            bad = subprocess.run(artifact.apt_install_args(root/'empty-cache', [str(deb)]),
+                                 env=env, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertNotIn('install ok installed', status.read_text())
+            good = subprocess.run(artifact.apt_install_args(root, [str(deb)]),
+                                  env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertIn('Status: install ok installed', status.read_text())
+            self.assertIn('Version: 1:1.0', status.read_text())

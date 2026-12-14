@@ -69,3 +69,18 @@ files, enforced offline invocation, separate audio profiles, and workflow wiring
 Full CI must verify fresh preparation, local installation and all 35 real steps.
 A later cache-hit run must establish observed reuse; do not infer successful cache
 reuse from the existence of the YAML cache key alone.
+
+## Offline archive handoff regression
+
+The first preparation run downloaded packages successfully but failed its offline
+installation check. APT's `--no-download` also prevents staging local file arguments
+into a different archive cache. Offline consumers now explicitly set
+`Dir::Cache::archives` to the verified bundle directory, rather than relying on
+APT's default archive location. Mirror fallback remains prohibited.
+
+A real APT/dpkg regression (not a mocked subprocess) builds an epoch-versioned
+fixture `.deb`, uses an empty repository list, isolated APT configuration and a
+disposable dpkg root, demonstrates failure with an unrelated empty archive cache,
+and requires successful configuration from the explicit bundle cache. It never
+changes the host package database. The `_apt` unsandboxed-download warning observed
+during preparation was not the fatal installation error.
