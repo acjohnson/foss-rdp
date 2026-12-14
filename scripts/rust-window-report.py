@@ -21,6 +21,7 @@ def summarize(rows):
             raise ValueError('ordered decode/input coverage lost')
         if row['sender']['offered_rate'] != (0 if row['offered_rate'] == 'unpaced' else int(row['offered_rate'])):
             raise ValueError('offered rate mislabeled')
+        if row['successful_fresh_window_updates'] != row['unique_frames']:raise ValueError('polled frame never reached successful window update')
         if row['last_consumed_pts_us'] != (COUNT-1)*8333 or native['polled_frames'] != row['unique_frames'] or row['unique_frames'] < 2 or native['decoded_frames_superseded'] < 0 or native['decoded_frames_superseded']+row['unique_frames'] != COUNT:
             raise ValueError('latest-wins/final-frame accounting mismatch')
         for cadence, samples in [(native['successful_decode_cadence'], COUNT), (row['consumption_cadence'], row['unique_frames'])]:

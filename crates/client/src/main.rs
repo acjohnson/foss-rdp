@@ -342,6 +342,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let mut prev_mouse: Option<(f32, f32)> = None;
     let viewer_start = Instant::now();
     let mut unique_frames = 0u64;
+    let mut successful_fresh_window_updates = 0u64;
     let mut last_consumed_pts = None;
     let mut consumption_cadence = foss_rdp_client::live::metrics::Cadence::default();
     let mut poll_cost = foss_rdp_client::live::metrics::Distribution::default();
@@ -464,6 +465,9 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             window.update();
             window_cost.observe(at.elapsed());
         }
+        if fresh {
+            successful_fresh_window_updates += 1;
+        }
         if progress && last_progress.elapsed() >= std::time::Duration::from_millis(250) {
             let metrics = session.metrics.lock().unwrap_or_else(|e| e.into_inner());
             println!(
@@ -554,7 +558,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let metrics = session.metrics.lock().unwrap_or_else(|e| e.into_inner());
     println!(
         "RUST_VIEWER_TIMING {}",
-        serde_json::json!({"backend":renderer_mode,"window_backend":window_backend,"pacing":pacing.name(),"consumption_cadence":consumption_cadence.json(),"last_consumed_pts_us":last_consumed_pts,"stages":{"mailbox_poll":poll_cost.json(),"rgba_pack":rgba_pack_cost.json(),"window_update_including_pacing":window_cost.json(),"gl_present_submission":present_cost.json(),"loop_including_input":loop_cost.json(),"empty_polls":empty_polls,"stale_repacks":stale_repacks},"elapsed_seconds":viewer_start.elapsed().as_secs_f64(),"unique_frames":unique_frames,"decoded_during_loop":metrics.decoded.saturating_sub(initial_decoded),"upload_submission":update_cost.json(),"native":metrics.json(),"endpoint":"unique frames consumed by window loop; EGL swap submission or minifb update; not physical scanout","gl_cleanup":if renderer_mode=="software" {"not_applicable"}else{"closed_on_owner_before_window"}})
+        serde_json::json!({"backend":renderer_mode,"window_backend":window_backend,"pacing":pacing.name(),"successful_fresh_window_updates":successful_fresh_window_updates,"consumption_cadence":consumption_cadence.json(),"last_consumed_pts_us":last_consumed_pts,"stages":{"mailbox_poll":poll_cost.json(),"rgba_pack":rgba_pack_cost.json(),"window_update_including_pacing":window_cost.json(),"gl_present_submission":present_cost.json(),"loop_including_input":loop_cost.json(),"empty_polls":empty_polls,"stale_repacks":stale_repacks},"elapsed_seconds":viewer_start.elapsed().as_secs_f64(),"unique_frames":unique_frames,"decoded_during_loop":metrics.decoded.saturating_sub(initial_decoded),"upload_submission":update_cost.json(),"native":metrics.json(),"endpoint":"unique frames consumed by window loop; EGL swap submission or minifb update; not physical scanout","gl_cleanup":if renderer_mode=="software" {"not_applicable"}else{"closed_on_owner_before_window"}})
     );
     drop(metrics);
     drop(session);
