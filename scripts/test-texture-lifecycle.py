@@ -16,7 +16,7 @@ def commands(cycles):
         raise ValueError('cycles must be between 1 and 20')
     for cycle in range(cycles):
         # First probe builds the diagnostic entrypoint; all later probes reuse it.
-        yield cycle, 'open-close', [sys.executable, 'scripts/test-client-timing.py', '--texture'] + ([] if cycle == 0 else ['--skip-build'])
+        yield cycle, 'open-close', [sys.executable, 'scripts/test-client-timing.py', '--texture', '--target-fps', '60'] + ([] if cycle == 0 else ['--skip-build'])
         yield cycle, 'refresh-120', [sys.executable, 'scripts/test-client-timing.py', '--texture', '--target-fps', '120', '--skip-build']
         yield cycle, 'restart', [sys.executable, 'scripts/test-client-reconnect.py']
         yield cycle, 'retained', [sys.executable, 'scripts/test-client-reconnect.py', '--retain']

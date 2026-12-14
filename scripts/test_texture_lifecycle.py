@@ -16,6 +16,7 @@ class LifecycleTests(unittest.TestCase):
         rows = list(probe.commands(3))
         self.assertEqual(len(rows), 12)
         self.assertEqual([p for c, p, cmd in rows[:4]], ['open-close', 'refresh-120', 'restart', 'retained'])
+        self.assertEqual(rows[0][2][-2:], ['--target-fps', '60'])
         self.assertNotIn('--skip-build', rows[0][2])
         self.assertIn('--skip-build', rows[4][2])
         for cycles in (0, 21):

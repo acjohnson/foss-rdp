@@ -22,7 +22,8 @@ The `Focused texture lifecycle investigation` workflow is independently runnable
 with workflow_dispatch after landing. This PR also triggers it directly. Three
 cycles each execute the existing real Flutter probes in this order:
 
-1. Open, verify pixels/progress, dispose viewer, check active registrations, and
+1. Open with the existing 60-target / 15-second tiled source, verify pixels/progress,
+   dispose viewer, check active registrations, and
    create/dispose three extra textures.
 2. Repeat with the existing 120-target / 15-second tiled changing source.
 3. Server restart/reconnect, then the same cleanup assertions.
@@ -58,3 +59,17 @@ PR by design. Subsequent manual focused reruns do not require rerunning full CI.
 - Establish a reproduction before a production fix; then add an appropriate
   targeted regression. Broader matched Rust/Flutter user-visible performance
   evaluation comes after this reliability investigation.
+
+## First focused-run finding
+
+Run 49307196599 failed before teardown in the zero-duration startup variant:
+three submitted textures but only two raster acquisitions at the immediate check.
+This is not reproduction of the original post-report failure. The focused harness
+now uses the existing 15-second 60-target variant for open/close (and still the
+120-target variant next); no progress threshold is lowered and the generic probe
+is not changed to silently wait or retry. The lifecycle sequence remains 12 probes.
+
+The accompanying full qualification run also failed setting the default PipeWire
+fixture sink after module creation. Added diagnostic context (pactl stderr and
+available sink names), without changing readiness policy or acceptance checks.
+That separate failure needs evidence before choosing a fixture fix.
