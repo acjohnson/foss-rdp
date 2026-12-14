@@ -176,3 +176,15 @@ resize plus RGB-to-I420 preparation was 19.5–19.8 ms at 3456×2160 and 2.45–
 at 1920×1200 on the sandbox Xeon. This uses the production filtering and
 color-conversion modules but excludes PipeWire, OpenH264, and delivery. It is not
 an end-to-end FPS or latency result.
+
+For the server-side capture-to-wire comparison, build the release server and run:
+
+```sh
+xvfb-run -a -s '-screen 0 3840x2400x24 -extension DAMAGE' python3 scripts/probe-oversized-stream.py
+```
+
+The probe runs both coded sizes sequentially on the same 3840×2400 X11 display,
+with changing synthetic colors and a loopback receiver. It checks frames and
+geometry, not an FPS threshold. Its report separates capture, filtering plus
+conversion, encoding, and receiver cadence; it does not exercise Wayland,
+real desktop content, decoding, or presentation.
