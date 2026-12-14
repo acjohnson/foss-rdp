@@ -25,9 +25,9 @@ jobs:
       - name: Install isolated Linux probe prerequisites
         run: |
           sudo apt-get update
-          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev python3-tk xvfb xdotool imagemagick x11-xserver-utils
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev libwayland-dev python3-tk xvfb xdotool imagemagick x11-xserver-utils
       - name: Build native probe prerequisites
-        run: cargo build --release -p foss-rdp-server -p foss-rdp-ffi
+        run: cargo build --release -p foss-rdp-server -p foss-rdp-ffi -p foss-rdp-client --features foss-rdp-client/native-gl
       - name: Generate local diagnostic shell
         working-directory: flutter
         run: flutter create --platforms=linux .
