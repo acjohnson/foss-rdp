@@ -31,10 +31,12 @@ For each source backend:
    These drivers never generate foss-rdp protocol messages or call the server
    injector directly. Assert receiver keycodes, logical symbols where
    applicable, press/release ordering, modifier masks and rapid complete taps.
-6. Check Escape's documented local-close behavior without forwarding it.
+6. Check Escape press/release forwarding and the separate local quit chord
+   (left Ctrl+Alt+Shift+Q).
 
 The matrix is tied to all **106 mapped minifb Key identities**, not an arbitrary
-small sample. Escape is a local action rather than a remote key. The keypad is
+small sample. Escape is checked as an ordinary remote key, including its logical
+keysym and paired press/release. The keypad is
 checked by physical key identity because its logical symbols depend on NumLock.
 Lock-key cases toggle twice to restore their state. Both sides of each modifier
 are tested with A, including the effective modifier mask observed remotely.

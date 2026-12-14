@@ -479,14 +479,14 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         // Native callbacks preserve every edge, even a complete tap between
         // video frames. Modifier masks reflect each edge, not the final frame.
         for (key, pressed) in key_edges.drain() {
-            if key == Key::Escape && pressed {
-                break 'viewer;
-            }
             let forward = keyboard.edge(
                 key,
                 pressed,
                 state.phase == "connected" && !config.view_only,
             );
+            if pressed && keyboard.quit_requested() {
+                break 'viewer;
+            }
             let shortcut = keyboard.held.contains(&Key::M)
                 && keyboard.held.contains(&Key::LeftCtrl)
                 && keyboard.held.contains(&Key::LeftAlt);

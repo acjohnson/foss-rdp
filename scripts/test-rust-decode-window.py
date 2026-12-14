@@ -96,9 +96,9 @@ def run():
                 for x,y,color in [(100,100,[34,102,170]),(1180,100,[170,68,34]),(100,620,[34,170,102]),(1180,620,[170,34,170]),(640,360,[161,40,80])]:
                     rgb=list(pixels[(y*1280+x)*4:][:3]);assert all(abs(a-b)<=12 for a,b in zip(rgb,color)),(mode,rate,pacing,x,y,rgb,color)
                 S.run(['import','-window','root',str((out/'final.png').resolve())],env=env,check=True,timeout=5)
-                tool(env,'keydown','--window',window,'Escape')
+                tool(env,'keydown','--window',window,'ctrl+alt+shift+q')
                 try:viewer.wait(timeout=8)
-                finally:tool(env,'keyup','Escape')
+                finally:tool(env,'keyup','ctrl+alt+shift+q')
                 assert viewer.returncode==0,(out/'viewer.log').read_text()[-4000:]
                 server.wait(timeout=8);assert server.returncode==0,(out/'feed.log').read_text()[-4000:]
                 row=record(out/'viewer.log','RUST_VIEWER_TIMING');assert row

@@ -221,15 +221,15 @@ def run():
                     wait(lambda: 'reconnecting' in tool('getwindowname', window).stdout)
                 # Hold across UI ticks; a synthetic press+release shorter than
                 # one minifb update can be missed by its is_key_down polling.
-                tool('keydown', '--window', window, 'Escape')
+                tool('keydown', '--window', window, 'ctrl+alt+shift+q')
                 try:
                     cli.wait(timeout=5)
                     assert cli.returncode == 0
                 finally:
                     # The Darwin runner deliberately reuses its native display
-                    # between restart/retained cases. Never leave Escape held
+                    # between restart/retained cases. Never leave quit-chord keys held
                     # for the next actual viewer process.
-                    tool('keyup', 'Escape')
+                    tool('keyup', 'ctrl+alt+shift+q')
                 print('::notice::Rust viewer reconnect accepted ' + json.dumps({'generation': 2, 'rendered_rgb': rgb, 'exit_during_retry': 'not_applicable' if retain else 'pass'}))
             else:
                 cli.wait(timeout=25)

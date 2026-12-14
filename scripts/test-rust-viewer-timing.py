@@ -96,11 +96,11 @@ def run(target_fps=120, usage='camera', threads='auto', output=None, modes=None,
                 rgb = list(resized[offset:offset+3])
                 assert all(abs(a-b) <= 12 for a, b in zip(rgb, color)), ('resize', mode, rgb, color)
             tool(viewer_env, 'windowsize', '--sync', window, '1280', '720')
-            tool(viewer_env, 'keydown', '--window', window, 'Escape')
+            tool(viewer_env, 'keydown', '--window', window, 'ctrl+alt+shift+q')
             try:
                 viewer.wait(timeout=8)
             finally:
-                tool(viewer_env, 'keyup', 'Escape')
+                tool(viewer_env, 'keyup', 'ctrl+alt+shift+q')
             assert viewer.returncode == 0, (out / 'viewer.log').read_text()[-3000:]
             timing = re.search(r'RUST_VIEWER_TIMING (\{[^\n]+\})', (out / 'viewer.log').read_text())
             assert timing, 'missing explicit viewer cleanup/timing report'

@@ -194,7 +194,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // first/last client cadence. No production clock or protocol change.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let start = Instant::now();
-        let mut ticker = tokio::time::interval(Duration::from_nanos(if rate==0 {1} else {1_000_000_000/rate}));
+        let mut ticker = tokio::time::interval(Duration::from_nanos(1_000_000_000u64.checked_div(rate).unwrap_or(1)));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut sent = 0;
         let mut send = Duration::ZERO;
