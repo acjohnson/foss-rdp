@@ -40,7 +40,7 @@ their finite, non-retrying behavior.
   server key/button state after reset, reinjection and Drop.
 - Closing the viewer cancels connection setup, retries, reads and in-flight
   writes by dropping the whole transport; partial framed writes are never
-  resumed. Escape cancels the Rust viewer. OS DNS/native codec calls remain
+  resumed. Left Ctrl+Alt+Shift+Q also cancels the Rust viewer; Escape is a remote key. OS DNS/native codec calls remain
   outside a hard interruption guarantee. Initial connect errors still surface
   normally rather than opening an indefinitely retrying window.
 - Explicit remote Bye/StreamStopped, protocol/version rejection, stream setup
@@ -70,7 +70,7 @@ CI additionally starts **actual production Rust and Flutter viewer windows** on
 an isolated Xvfb display, establishes a session with a production server on
 another display, kills/restarts that server on the same port with a changed
 screen color and verifies new rendered pixels/session generation. The Rust
-window must exit promptly when Escape is pressed during a second outage; the
+window must exit promptly when left Ctrl+Alt+Shift+Q is pressed during a second outage; the
 Flutter probe disposes its production ViewerPage. Synthetic logs and the
 Flutter diagnostics are retained in `client-reconnect-evidence`, excluded from
 release assets. Existing loaded-video, stereo virtual-sink, resource and

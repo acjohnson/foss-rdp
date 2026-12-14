@@ -36,6 +36,13 @@ impl Keyboard {
         self.suppressed = self.held.clone();
     }
 
+    /// Deliberate local quit chord; Escape is always an ordinary remote key.
+    pub fn quit_requested(&self) -> bool {
+        [Key::LeftCtrl, Key::LeftAlt, Key::LeftShift, Key::Q]
+            .iter()
+            .all(|key| self.held.contains(key))
+    }
+
     /// Returns whether this edge belongs on the remote stream. Deduplicates
     /// native repeat presses and pairs suppression of local shortcuts.
     pub fn edge(&mut self, key: Key, pressed: bool, enabled: bool) -> bool {
@@ -49,7 +56,6 @@ impl Keyboard {
         }
         if pressed
             && (!enabled
-                || key == Key::Escape
                 || (key == Key::M
                     && self.held.contains(&Key::LeftCtrl)
                     && self.held.contains(&Key::LeftAlt)))
@@ -99,6 +105,34 @@ mod tests {
             ]
         );
         assert!(callback.drain().is_empty());
+    }
+
+    #[test]
+    fn escape_is_forwarded_and_obeys_repeat_offline_and_reconnect_rules() {
+        let mut keyboard = Keyboard::default();
+        assert!(keyboard.edge(Key::Escape, true, true));
+        assert!(!keyboard.quit_requested());
+        assert!(!keyboard.edge(Key::Escape, true, true));
+        assert!(keyboard.edge(Key::Escape, false, true));
+        assert!(!keyboard.edge(Key::Escape, true, false));
+        assert!(!keyboard.edge(Key::Escape, false, true));
+        keyboard.reset([Key::Escape]);
+        assert!(!keyboard.edge(Key::Escape, false, true));
+        assert!(keyboard.edge(Key::Escape, true, true));
+        assert!(keyboard.edge(Key::Escape, false, true));
+    }
+
+    #[test]
+    fn quit_requires_deliberate_four_key_chord() {
+        let mut keyboard = Keyboard::default();
+        for key in [Key::LeftCtrl, Key::LeftAlt, Key::LeftShift] {
+            keyboard.edge(key, true, true);
+            assert!(!keyboard.quit_requested());
+        }
+        keyboard.edge(Key::Q, true, true);
+        assert!(keyboard.quit_requested());
+        keyboard.edge(Key::Q, false, true);
+        assert!(!keyboard.quit_requested());
     }
 
     #[test]

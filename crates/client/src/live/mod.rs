@@ -520,7 +520,7 @@ async fn run_connected(
                         let at = Instant::now();
                         let encoded=EncodedFrame {codec:CodecId::H264, data,key_frame,pts_us};
                         let frame = if shared.yuv_frames.is_some() {decoder.decode_yuv(&encoded).map(Decoded::Yuv)} else {decoder.decode(&encoded).map(Decoded::Rgba)};
-                        { let mut metrics = shared.metrics.lock().unwrap_or_else(|e| e.into_inner()); metrics.decode.observe(at.elapsed()); if frame.is_ok() {metrics.decoded += 1;} else {metrics.decode_errors += 1;} }
+                        { let mut metrics = shared.metrics.lock().unwrap_or_else(|e| e.into_inner()); metrics.decode.observe(at.elapsed()); if frame.is_ok() {metrics.decoded += 1; metrics.successful_decode_cadence.observe();} else {metrics.decode_errors += 1;} }
                         let frame = frame.map_err(|e| End::Retry(e.to_string()))?;
                         if let Decoded::Rgba(frame)=&frame {frame.sanity_check().map_err(|e| End::Stop(e.to_string()))?;}
                         shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).media_timing.video(pts_us);

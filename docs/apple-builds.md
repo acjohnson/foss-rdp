@@ -59,8 +59,9 @@ production viewer's layer opacity to one fixed actual composed pixels. A
 separate visible-MTK control proves both phases too. The unchanged strict
 production gate sees generation-two RGB `[169,68,32]`; speculative wrapper,
 full-window redraw, forced transaction and event-loop timing changes were removed.
-The test harness releases its synthetic Escape key between actual viewer
-processes rather than leaving it held in the shared native display.
+The test harness now uses the explicit left Ctrl+Alt+Shift+Q local quit chord
+and releases all of its keys between actual viewer processes. Escape is
+forwarded to the server, not used for test cleanup.
 
 The viewer executes its real Metal shader/upload/render path. Shader output
 explicitly uses alpha one for minifb's `0x00RRGGBB` buffers; optional genuine GPU

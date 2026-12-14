@@ -83,7 +83,7 @@ jobs:
               summary = {'source': report['source'], 'renderer': report.get('renderer', 'software'), 'passed': len(report['passed']), 'failures': report['failures']}
               summaries.append(summary)
           assert {(r['source'], r['renderer']) for r in summaries} == {(s, r) for s in ('x11', 'wayland') for r in ('software', 'gl-rgba', 'gl-yuv')}, summaries
-          assert all(r['passed'] == 119 and not r['failures'] for r in summaries), summaries
+          assert all(r['passed'] == 120 and not r['failures'] for r in summaries), summaries
           print('::notice::Keyboard matrix ' + json.dumps(summaries))
           PYREPORT
           exit "$status"

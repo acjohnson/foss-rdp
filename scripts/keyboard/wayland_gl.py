@@ -112,9 +112,14 @@ def run(h):
             source=workload('#aa4422','2')
             fresh=h.wait(lambda:screenshot(prefix+'-reconnected',[170,68,34]),'fresh composited pixels after reconnect')
             control('focus',app)
-            edge(9,1)
-            viewer.wait(timeout=8)
-            edge(9,0)
+            # Explicit local quit; Escape (XKB keycode 9) is remote input.
+            for code in (37,64,50,24):  # left Ctrl, Alt, Shift, Q
+                edge(code,1)
+            try:
+                viewer.wait(timeout=8)
+            finally:
+                for code in (24,50,64,37):
+                    edge(code,0)
             assert viewer.returncode==0, log(prefix+'-viewer')[-2500:]
             match=re.search(r'RUST_VIEWER_TIMING (\{[^\n]+\})',log(prefix+'-viewer'))
             assert match

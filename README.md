@@ -257,7 +257,7 @@ approved separately. For a source checkout, the file is in `scripts/`.
 
 Automated [Forky/Budgie keyboard acceptance](docs/keyboard-testing.md) drives the
 real Rust viewer on X11 and native Wayland through the production server into a
-remote Wayland application: 119 cases per source backend, covering every mapped
+remote Wayland application: 120 cases per source backend/renderer, covering every mapped
 key plus modifier/release/rapid-tap checks. The validation record spells out its
 isolated shortcut/keymap configuration and hardware limits.
 
@@ -440,10 +440,11 @@ Interactive Rust and Flutter viewers share a native reconnect engine. After an
 established connection drops they keep the last image visible, show reconnect
 status, and retry with a 0.5-second exponential backoff capped at 5 seconds.
 A fresh handshake, stream and decoder are created for every recovered session.
-Held/offline input is not replayed. Close the viewer (or press Escape in the
+Held/offline input is not replayed. Close the viewer (or press left Ctrl+Alt+Shift+Q in the
 Rust viewer) to cancel retries. Initial connection errors and explicit remote
 stream-stop/Bye messages remain terminal; headless `--smoke` / `--frames` stay
-finite, non-retrying diagnostics. See [recovery behavior](docs/client-recovery.md).
+finite, non-retrying diagnostics. Escape is forwarded to the remote application
+when connected with input enabled, just like other ordinary keys. See [recovery behavior](docs/client-recovery.md).
 
 ### High-refresh targets (experimental)
 
@@ -459,6 +460,26 @@ For CPU-limited software encoding, `--encoder-preset fast` opts into lower
 OpenH264 complexity; `balanced` remains the default. Fast may trade compression
 quality/efficiency for speed and does not guarantee a target frame rate. See the
 [M4 preset comparison](M4.md#opt-in-software-encoder-effort-control).
+
+The server's software encoder is OpenH264 (CPU), not OpenGL. Its defaults
+remain automatic thread request, single slice, and codec frame skipping enabled;
+the single-slice configuration does not activate the qualified parallel profile.
+Native GL (`gl-rgba` / `gl-yuv`) is a separate opt-in **client rendering** path,
+not a server encoder selection.
+
+Linux edge archives include native GL support (software rendering stays the
+default). Check `./foss-rdp-client --help` for the capabilities compiled into
+**your** binary, especially with older downloads. To select native GL:
+
+```sh
+FOSS_RDP_RUST_RENDERER=gl-yuv ./foss-rdp-client SERVER_IP:4891 --max-fps 90
+# Alternative: FOSS_RDP_RUST_RENDERER=gl-rgba
+```
+
+`--features native-gl` belongs to `cargo build`, not the downloaded executable.
+Native GL needs working EGL/GLES libraries and an X11 or Wayland session;
+including support does not guarantee a hardware GPU driver is active. Windows
+and macOS archives retain their existing renderer paths.
 
 A no-skip parallel opt-in (`--encoder-threads 2 --encoder-slices 2
 --encoder-frame-skip disabled --bitrate 7000000`) passes the controlled

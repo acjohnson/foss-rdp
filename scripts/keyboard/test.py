@@ -260,8 +260,6 @@ def exercise(env, source_driver):
         save()
         time.sleep(.03)
     for name, sym in rows:
-        if name == 'Escape':
-            continue  # local close, tested last
         code = codes.get(int(sym, 16))
         if code is None:
             failures.append({'key': name, 'error': 'absent from US XKB keymap'})
@@ -285,15 +283,18 @@ def exercise(env, source_driver):
     a = codes[0x61]
     case('20-fast-taps', [(a, down) for _ in range(20) for down in (1, 0)])
     save()
-    # Local Escape must close the actual viewer, never reach the remote app.
-    before = len(observed())
-    edge(codes[0xff1b], 1)
+    # Escape was included above as an ordinary remote press/release, with
+    # receiver keycode and logical keysym assertions. Quit is a distinct chord.
+    edge(ctrl, 1)
+    edge(alt, 1)
+    edge(left, 1)
+    edge(codes[0x71], 1)
     viewer = children[-1]
     viewer.wait(timeout=5)
     assert viewer.returncode == 0
-    edge(codes[0xff1b], 0)
-    assert len(observed()) == before, 'local Escape leaked to remote application'
-    results.append({'key': 'Escape', 'result': 'local-close-pass'})
+    for code in [codes[0x71], left, alt, ctrl]:
+        edge(code, 0)
+    results.append({'key': 'Ctrl+Alt+Shift+Q', 'result': 'local-close-pass'})
     save()
     for failure in failures:
         print('KEYBOARD_FAILURE ' + json.dumps(failure), flush=True)

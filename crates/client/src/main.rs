@@ -13,6 +13,7 @@
 mod cli;
 mod input_map;
 mod keyboard;
+mod viewer_pacing;
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -34,6 +35,12 @@ enum ViewFrame {
     Yuv(foss_rdp_core::codec::openh264::Yuv420Frame),
 }
 impl ViewFrame {
+    fn timestamp_us(&self) -> u64 {
+        match self {
+            Self::Rgba(f) => f.timestamp_us,
+            Self::Yuv(f) => f.timestamp_us,
+        }
+    }
     fn dimensions(&self) -> (usize, usize) {
         match self {
             Self::Rgba(f) => (f.width as usize, f.height as usize),
@@ -190,8 +197,12 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         return Err("unknown FOSS_RDP_RUST_RENDERER".into());
     }
     if renderer_mode != "software" && !cfg!(all(target_os = "linux", feature = "native-gl")) {
-        return Err("GL viewer requires Linux and --features native-gl".into());
+        return Err("Native GL rendering requires Linux and a binary built with GL support. Use a GL-enabled Linux release, or build from source with: cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-client. --features is a Cargo build option, not a client runtime option.".into());
     }
+    let pacing = std::env::var("FOSS_RDP_RUST_PACING")
+        .unwrap_or_else(|_| "target".into())
+        .parse::<viewer_pacing::Pacing>()?;
+    let progress = std::env::var("FOSS_RDP_RUST_PROBE_PROGRESS").as_deref() == Ok("1");
     let start_session = LiveSession::start;
     #[cfg(all(target_os = "linux", feature = "native-gl"))]
     let start_session = if renderer_mode == "gl-yuv" {
@@ -311,7 +322,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     };
     println!("RUST_WINDOW_BACKEND {window_backend}");
     let target_fps = config.max_fps.map_or(info.fps, |limit| info.fps.min(limit));
-    window.set_target_fps(target_fps.max(1) as usize);
+    window.set_target_fps(pacing.window_fps(target_fps));
     // minifb's Wayland backend reports scroll in Wayland surface coordinates;
     // its X11 and other desktop backends report wheel ticks with the opposite
     // sign. Use the actual window handle, not WAYLAND_DISPLAY, because minifb
@@ -331,6 +342,18 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let mut prev_mouse: Option<(f32, f32)> = None;
     let viewer_start = Instant::now();
     let mut unique_frames = 0u64;
+    let mut successful_fresh_window_updates = 0u64;
+    let mut last_consumed_pts = None;
+    let mut consumption_cadence = foss_rdp_client::live::metrics::Cadence::default();
+    let mut poll_cost = foss_rdp_client::live::metrics::Distribution::default();
+    let mut rgba_pack_cost = foss_rdp_client::live::metrics::Distribution::default();
+    let mut window_cost = foss_rdp_client::live::metrics::Distribution::default();
+    #[allow(unused_mut)] // GL submission is compiled only on supported Linux builds.
+    let mut present_cost = foss_rdp_client::live::metrics::Distribution::default();
+    let mut loop_cost = foss_rdp_client::live::metrics::Distribution::default();
+    let mut stale_repacks = 0u64;
+    let mut empty_polls = 0u64;
+    let mut last_progress = Instant::now();
     #[cfg(all(target_os = "linux", feature = "native-gl"))]
     let mut previous_surface_size = None;
     let mut update_cost = foss_rdp_client::live::metrics::Distribution::default();
@@ -344,6 +367,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let mut last_phase = String::new();
     let mut audio_shortcut_down = false;
     'viewer: while window.is_open() {
+        let _loop_sample = foss_rdp_client::live::metrics::ScopedObservation::new(&mut loop_cost);
         let state = session
             .status
             .lock()
@@ -353,7 +377,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             let target_fps = config
                 .max_fps
                 .map_or(state.info.fps, |limit| state.info.fps.min(limit));
-            window.set_target_fps(target_fps.max(1) as usize);
+            window.set_target_fps(pacing.window_fps(target_fps));
             window.set_title(&format!("foss-rdp — {} — {}", config.address, state.phase));
             println!("session {} generation {}", state.phase, state.generation);
             key_edges.drain();
@@ -363,6 +387,8 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             last_generation = state.generation;
             last_phase = state.phase.to_owned();
         }
+        let poll_at = Instant::now();
+        let mut fresh = false;
         let polled = if let Some(frames) = &session.yuv_frames {
             frames.poll(std::time::Duration::ZERO).map(ViewFrame::Yuv)
         } else {
@@ -371,8 +397,12 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                 .poll(std::time::Duration::ZERO)
                 .map(ViewFrame::Rgba)
         };
+        poll_cost.observe(poll_at.elapsed());
         match polled {
             Poll::Frame(queued) => {
+                fresh = true;
+                last_consumed_pts = Some(queued.frame.timestamp_us());
+                consumption_cadence.observe();
                 {
                     let mut metrics = session.metrics.lock().unwrap_or_else(|e| e.into_inner());
                     metrics.polled += 1;
@@ -399,15 +429,24 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("session stopped: {error}");
                 break;
             }
-            _ => {}
+            _ => {
+                empty_polls += 1;
+            }
         }
         if renderer_mode == "software" {
             if let Some(frame) = &latest {
+                let at = Instant::now();
                 rgba_to_buffer(&frame.data, &mut buf);
+                rgba_pack_cost.observe(at.elapsed());
+                if !fresh {
+                    stale_repacks += 1;
+                }
             }
+            let at = Instant::now();
             window
                 .update_with_buffer(&buf, w, h)
                 .map_err(|e| format!("window update: {e}"))?;
+            window_cost.observe(at.elapsed());
         } else {
             #[cfg(all(target_os = "linux", feature = "native-gl"))]
             if let Some(gl) = &gl {
@@ -418,21 +457,36 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                     previous_surface_size = Some((surface_w, surface_h));
                 }
                 gl.surface_size(surface_w, surface_h)?;
+                let at = Instant::now();
                 gl.present()?;
+                present_cost.observe(at.elapsed());
             }
+            let at = Instant::now();
             window.update();
+            window_cost.observe(at.elapsed());
+        }
+        if fresh {
+            successful_fresh_window_updates += 1;
+        }
+        if progress && last_progress.elapsed() >= std::time::Duration::from_millis(250) {
+            let metrics = session.metrics.lock().unwrap_or_else(|e| e.into_inner());
+            println!(
+                "RUST_VIEWER_PROGRESS {}",
+                serde_json::json!({"decoded":metrics.decoded,"unique_frames":unique_frames,"last_consumed_pts_us":last_consumed_pts})
+            );
+            last_progress = Instant::now();
         }
         // Native callbacks preserve every edge, even a complete tap between
         // video frames. Modifier masks reflect each edge, not the final frame.
         for (key, pressed) in key_edges.drain() {
-            if key == Key::Escape && pressed {
-                break 'viewer;
-            }
             let forward = keyboard.edge(
                 key,
                 pressed,
                 state.phase == "connected" && !config.view_only,
             );
+            if pressed && keyboard.quit_requested() {
+                break 'viewer;
+            }
             let shortcut = keyboard.held.contains(&Key::M)
                 && keyboard.held.contains(&Key::LeftCtrl)
                 && keyboard.held.contains(&Key::LeftAlt);
@@ -504,7 +558,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let metrics = session.metrics.lock().unwrap_or_else(|e| e.into_inner());
     println!(
         "RUST_VIEWER_TIMING {}",
-        serde_json::json!({"backend":renderer_mode,"window_backend":window_backend,"elapsed_seconds":viewer_start.elapsed().as_secs_f64(),"unique_frames":unique_frames,"decoded_during_loop":metrics.decoded.saturating_sub(initial_decoded),"upload_submission":update_cost.json(),"native":metrics.json(),"endpoint":"unique frames consumed by window loop; EGL swap submission or minifb update; not physical scanout","gl_cleanup":if renderer_mode=="software" {"not_applicable"}else{"closed_on_owner_before_window"}})
+        serde_json::json!({"backend":renderer_mode,"window_backend":window_backend,"pacing":pacing.name(),"successful_fresh_window_updates":successful_fresh_window_updates,"consumption_cadence":consumption_cadence.json(),"last_consumed_pts_us":last_consumed_pts,"stages":{"mailbox_poll":poll_cost.json(),"rgba_pack":rgba_pack_cost.json(),"window_update_including_pacing":window_cost.json(),"gl_present_submission":present_cost.json(),"loop_including_input":loop_cost.json(),"empty_polls":empty_polls,"stale_repacks":stale_repacks},"elapsed_seconds":viewer_start.elapsed().as_secs_f64(),"unique_frames":unique_frames,"decoded_during_loop":metrics.decoded.saturating_sub(initial_decoded),"upload_submission":update_cost.json(),"native":metrics.json(),"endpoint":"unique frames consumed by window loop; EGL swap submission or minifb update; not physical scanout","gl_cleanup":if renderer_mode=="software" {"not_applicable"}else{"closed_on_owner_before_window"}})
     );
     drop(metrics);
     drop(session);

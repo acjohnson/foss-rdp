@@ -197,7 +197,13 @@ jobs:
       - name: Package release binaries
         shell: bash
         run: |
-          cargo build --release -p foss-rdp-server -p foss-rdp-client
+          # Linux edge archives include optional GL renderers; software remains
+          # the runtime default. Do not enable the Linux-only feature on Windows.
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            cargo build --release -p foss-rdp-server -p foss-rdp-client --features foss-rdp-client/native-gl
+          else
+            cargo build --release -p foss-rdp-server -p foss-rdp-client
+          fi
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
           mkdir -p pkg
           if [ "${{ runner.os }}" = "Windows" ]; then
@@ -210,6 +216,31 @@ jobs:
             echo "ASSET_NAME=foss-rdp-${version}-linux-x86_64" >> "$GITHUB_ENV"
             tar czf "foss-rdp-${version}-linux-x86_64.tar.gz" -C pkg .
           fi
+
+      - name: Verify archived Linux renderer availability
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          extracted="$(mktemp -d)"
+          tar xzf "${ASSET_NAME}.tar.gz" -C "$extracted"
+          "$extracted/foss-rdp-client" --help | tee /tmp/archived-client-help.txt
+          grep -F 'Native GL rendering in this binary: available' /tmp/archived-client-help.txt
+          # Exercise feature selection in the archive binary, not a later
+          # desktop-test rebuild. A closed local port must reach connection
+          # setup rather than rejecting GL as uncompiled.
+          for renderer in gl-rgba gl-yuv; do
+            set +e
+            FOSS_RDP_RUST_RENDERER="$renderer" "$extracted/foss-rdp-client" 127.0.0.1:1 --timeout 1 > /tmp/archived-gl.log 2>&1
+            code=$?
+            set -e
+            cat /tmp/archived-gl.log
+            test "$code" -ne 0
+            grep -Ei 'connection refused|ConnectionRefused' /tmp/archived-gl.log
+            if grep -Eq 'requires Linux|built without|unknown FOSS_RDP_RUST_RENDERER' /tmp/archived-gl.log; then
+              exit 1
+            fi
+          done
 
       - name: Archive Windows release binaries
         if: runner.os == 'Windows'
@@ -565,6 +596,26 @@ jobs:
           path: rust-viewer-results/
           if-no-files-found: warn
 
+      - name: Independent Rust decode-to-window controlled replay and qualified live profile
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -o pipefail
+          cargo build --release -p foss-rdp-server --example decode_feed
+          python3 scripts/test-rust-decode-window.py 2>&1 | tee /tmp/rust-decode-window.log || {
+            scripts/ci-failure-tail.sh /tmp/rust-decode-window.log
+            exit 1
+          }
+      - name: Upload Rust decode-to-window evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-decode-window-evidence
+          path: rust-decode-window-results/
+          if-no-files-found: warn
+
       - name: Controlled no-skip parallel byte-budget qualification
         if: runner.os == 'Linux'
         timeout-minutes: 8
@@ -602,7 +653,9 @@ jobs:
             scripts/ci-failure-tail.sh encoder-tuning-results/audit.log
             exit 1
           }
-          python3 scripts/encoder-tuning-report.py encoder-tuning-results
+          # Keep historical measurements in logs/artifacts but reserve the
+          # finite annotation budget for current evidence and late failures.
+          python3 scripts/encoder-tuning-report.py encoder-tuning-results | sed 's/^::notice::/Historical baseline: /'
       - name: Live software encoder baseline and selected candidate at 60/90/120
         if: runner.os == 'Linux'
         timeout-minutes: 5
@@ -625,7 +678,7 @@ jobs:
             scripts/ci-failure-tail.sh encoder-parallelism-results/audit.log
             exit 1
           }
-          python3 scripts/encoder-parallelism-report.py encoder-parallelism-results
+          python3 scripts/encoder-parallelism-report.py encoder-parallelism-results | sed 's/^::notice::/Historical baseline: /'
       - name: Live fixed-slice baseline and selected candidate at 60/90/120
         if: runner.os == 'Linux'
         timeout-minutes: 5
