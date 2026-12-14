@@ -9,22 +9,22 @@ import sys
 CONFIGS = {(u, t) for u in ('camera', 'screen') for t in ('auto', '1', '2')}
 
 
-def compare(rows, configs=CONFIGS, baseline=('camera', 'auto'), fallback=('screen', 'auto')):
+def compare(rows, configs=CONFIGS, baseline=('camera', 'auto'), fallback=('screen', 'auto'), inputs=48):
     table = {}
     for r in rows:
         key = (r['fixture'], r['round'], r['usage'], r['threads'])
         if key in table or r['fixture'] not in ('text', 'tiles') or r['round'] not in range(3) or (r['usage'], r['threads']) not in configs:
             raise ValueError('unexpected/duplicate matrix row')
-        if r['width'] != 1280 or r['height'] != 720 or r['inputs'] != 48 or len(r['samples']) != 48:
+        if r['width'] != 1280 or r['height'] != 720 or r['inputs'] != inputs or len(r['samples']) != inputs:
             raise ValueError('fixture geometry/coverage changed')
-        if [s['index'] for s in r['samples']] != list(range(48)):
+        if [s['index'] for s in r['samples']] != list(range(inputs)):
             raise ValueError('input identities missing')
         emitted = [s for s in r['samples'] if s['emitted']]
-        if len(emitted) != r['emitted'] or r['decoded'] != r['emitted'] or r['skipped'] + r['decoded'] != 48 or r['decoded'] < 6:
+        if len(emitted) != r['emitted'] or r['decoded'] != r['emitted'] or r['skipped'] + r['decoded'] != inputs or r['decoded'] < 6:
             raise ValueError('skipped/decoded accounting mismatch')
         if sum(s['bytes'] for s in emitted) != r['bytes']:
             raise ValueError('byte accounting mismatch')
-        if not any(s['index'] >= 24 and s.get('keyframe') for s in emitted) or sum(s['keyframe'] for s in emitted) != r['keyframes'] or r['keyframes'] < 2:
+        if not any(s['index'] >= inputs//2 and s.get('keyframe') for s in emitted) or sum(s['keyframe'] for s in emitted) != r['keyframes'] or r['keyframes'] < 2:
             raise ValueError('refresh/interframe coverage lost')
         for value in (r['encode_seconds'], r['decode_seconds']):
             if not math.isfinite(value) or value <= 0:

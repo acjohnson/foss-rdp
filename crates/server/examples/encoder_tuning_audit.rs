@@ -110,8 +110,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .unwrap_or_else(|| "encoder-tuning-matrix.json".into());
     let mode = std::env::args().nth(2);
+    let byte_budget = matches!(
+        mode.as_deref(),
+        Some("--byte-budget" | "--byte-budget-short")
+    );
+    let inputs = if mode.as_deref() == Some("--byte-budget") {
+        240
+    } else {
+        INPUTS
+    };
     let skip_audit = mode.as_deref() == Some("--frame-skip");
-    let parallelism = skip_audit || mode.as_deref() == Some("--parallelism");
+    let parallelism = byte_budget || skip_audit || mode.as_deref() == Some("--parallelism");
     let configs: Vec<_> = [EncoderUsage::Camera, EncoderUsage::Screen]
         .into_iter()
         .flat_map(|usage| {
@@ -164,6 +173,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         configs
     };
+    let configs: Vec<(EncoderTuning, u32)> = if byte_budget {
+        let serial = EncoderTuning {
+            frame_skip: EncoderFrameSkip::Disabled,
+            ..EncoderTuning::default()
+        };
+        let parallel = EncoderTuning {
+            threads: EncoderThreads::Two,
+            slices: EncoderSlices::Two,
+            ..serial
+        };
+        vec![
+            (EncoderTuning::default(), 8_000_000),
+            (serial, 8_000_000),
+            (parallel, 8_000_000),
+            (parallel, 7_000_000),
+            (parallel, 6_000_000),
+        ]
+    } else {
+        configs
+            .into_iter()
+            .map(|tuning| (tuning, 8_000_000))
+            .collect()
+    };
     // Linux process CPU accounts for all encoder workers, not just the caller.
     let ticks_per_second: f64 = if parallelism {
         String::from_utf8(
@@ -180,13 +212,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut results = Vec::new();
     for text in [false, true] {
         // Build once, reuse exactly the same pixels/PTS for every configuration.
-        let frames: Vec<_> = (0..INPUTS).map(|i| fixture(text, i)).collect();
+        let frames: Vec<_> = (0..inputs).map(|i| fixture(text, i)).collect();
         for round in 0..3 {
             // Rotate order rather than always giving the baseline a cold host.
             for offset in 0..configs.len() {
-                let tuning = configs[(offset + round * 2) % configs.len()];
+                let (tuning, bitrate) = configs[(offset + round * 2) % configs.len()];
                 let mut encoder =
-                    OpenH264Encoder::with_tuning(120, 8_000_000, EncoderPreset::Balanced, tuning)?;
+                    OpenH264Encoder::with_tuning(120, bitrate, EncoderPreset::Balanced, tuning)?;
                 let mut decoder = OpenH264Decoder::new()?;
                 let mut encode = Duration::ZERO;
                 let mut encode_cpu_ticks = 0u64;
@@ -197,7 +229,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut keyframes = 0usize;
                 let mut refresh_pending = false;
                 for (index, frame) in frames.iter().enumerate() {
-                    if index == INPUTS / 2 {
+                    if index == inputs / 2 {
                         refresh_pending = true;
                     }
                     if refresh_pending {
@@ -259,12 +291,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 if tuning.frame_skip == EncoderFrameSkip::Disabled {
                     assert_eq!(
-                        emitted, INPUTS,
+                        emitted, inputs,
                         "disabled codec skipping must deliver every audit input"
                     );
                 }
-                let report = json!({"fixture":if text {"text"}else{"tiles"},"round":round,"usage":tuning.usage.name(),"threads":tuning.threads.name(),"slices":tuning.slices.name(),"frame_skip":tuning.frame_skip.name(),"vcl_counts":vcl_counts,"encode_process_cpu_seconds":encode_cpu_ticks as f64/ticks_per_second,"width":W,"height":H,"inputs":INPUTS,"emitted":emitted,"decoded":emitted,"skipped":INPUTS-emitted,"bytes":bytes,"keyframes":keyframes,"encode_seconds":encode.as_secs_f64(),"decode_seconds":decode.as_secs_f64(),"decoded_outputs_per_encode_second":emitted as f64/encode.as_secs_f64(),"samples":samples,"endpoint":"validated outputs per encode time; excludes capture/network/quality evaluation; not live fps"});
-                println!("ENCODER_TUNING_ROW fixture={} round={} usage={} threads={} emitted={} skipped={} encode_us_per_input={:.1} bytes={}",if text {"text"}else{"tiles"},round,tuning.usage.name(),tuning.threads.name(),emitted,INPUTS-emitted,encode.as_secs_f64()*1e6/INPUTS as f64,bytes);
+                let report = json!({"bitrate_bps":bitrate,"target_fps":120,"preset":"balanced","rate_control":"quality","fixture":if text {"text"}else{"tiles"},"round":round,"usage":tuning.usage.name(),"threads":tuning.threads.name(),"slices":tuning.slices.name(),"frame_skip":tuning.frame_skip.name(),"vcl_counts":vcl_counts,"encode_process_cpu_seconds":encode_cpu_ticks as f64/ticks_per_second,"width":W,"height":H,"inputs":inputs,"emitted":emitted,"decoded":emitted,"skipped":inputs-emitted,"bytes":bytes,"keyframes":keyframes,"encode_seconds":encode.as_secs_f64(),"decode_seconds":decode.as_secs_f64(),"decoded_outputs_per_encode_second":emitted as f64/encode.as_secs_f64(),"samples":samples,"endpoint":"validated outputs per encode time; excludes capture/network/quality evaluation; not live fps"});
+                println!("ENCODER_TUNING_ROW fixture={} round={} usage={} threads={} emitted={} skipped={} encode_us_per_input={:.1} bytes={}",if text {"text"}else{"tiles"},round,tuning.usage.name(),tuning.threads.name(),emitted,inputs-emitted,encode.as_secs_f64()*1e6/inputs as f64,bytes);
                 results.push(report);
             }
         }

@@ -142,8 +142,15 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 8
         run: |
-          sudo apt-get update
-          sudo apt-get install -y iproute2 python3-tk
+          set -o pipefail
+          (
+            set -e
+            sudo apt-get update
+            sudo apt-get install -y iproute2 python3-tk
+          ) 2>&1 | tee /tmp/network-stability-apt.log || {
+            scripts/ci-failure-tail.sh /tmp/network-stability-apt.log
+            exit 1
+          }
           bash scripts/test-network-stability.sh
 
       - name: Upload M4 stream baseline
@@ -556,6 +563,33 @@ jobs:
         with:
           name: rust-viewer-evidence
           path: rust-viewer-results/
+          if-no-files-found: warn
+
+      - name: Controlled no-skip parallel byte-budget qualification
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          set -o pipefail
+          mkdir -p encoder-byte-budget-results
+          cargo run --release -p foss-rdp-server --example encoder_tuning_audit -- encoder-byte-budget-results/matrix.json --byte-budget 2>&1 | tee encoder-byte-budget-results/audit.log || {
+            scripts/ci-failure-tail.sh encoder-byte-budget-results/audit.log
+            exit 1
+          }
+          cargo run --release -p foss-rdp-server --example encoder_tuning_audit -- encoder-byte-budget-results/matrix-short.json --byte-budget-short 2>&1 | tee encoder-byte-budget-results/audit-short.log || {
+            scripts/ci-failure-tail.sh encoder-byte-budget-results/audit-short.log
+            exit 1
+          }
+          python3 scripts/encoder-byte-budget-report.py encoder-byte-budget-results
+      - name: Live byte-budget controls at 60/90/120
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: python3 scripts/test-encoder-byte-budget-live.py
+      - name: Upload encoder byte-budget evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: encoder-byte-budget-evidence
+          path: encoder-byte-budget-results/
           if-no-files-found: warn
 
       - name: Controlled software encoder usage and thread audit
