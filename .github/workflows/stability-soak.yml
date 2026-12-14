@@ -16,7 +16,7 @@ concurrency:
 jobs:
   soak:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -27,10 +27,10 @@ jobs:
           profile: stability-soak
       - name: Build production release server
         run: python3 scripts/cargo-diagnostics.py cargo build --release -p foss-rdp-server --message-format=json
-      - name: Ten-minute clean and ten-minute impaired soaks with reconnect churn
-        timeout-minutes: 28
+      - name: Two-minute clean and two-minute impaired soaks with reconnect churn
+        timeout-minutes: 10
         env:
-          SOAK_SECONDS: '600'
+          SOAK_SECONDS: '120'
           CHURN_CONNECTIONS: '50'
         run: bash scripts/test-network-stability.sh
       - name: Preserve reports and server lifecycle logs

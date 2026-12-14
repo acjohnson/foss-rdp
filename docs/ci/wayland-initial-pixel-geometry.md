@@ -125,3 +125,14 @@ The isolated 24.04 fixture confirmed that ScreenCast `Start` failed with a backe
 separate offline package producer, preflight and qualification consumers stay on
 24.04. This restores the original native test environment, not a claim that the
 24.04 backend failure is fixed.
+
+### Oversized captures
+
+The server now fits captures to OpenH264's landscape 3840×2160 / portrait
+2160×3840 envelope before encoding. It preserves aspect ratio to even-pixel
+rounding, does not upscale, and uses bilinear filtering only when needed. For
+example, 3840×2400 is announced and encoded as 3456×2160. Capture dimensions and
+logical monitor metadata remain separate: native damage is evaluated at capture
+size, while a later source resize or revocation still ends the stream even if
+that resize would round to the same coded size. This addresses encoder admission,
+not a guarantee of 90 fps at that size.

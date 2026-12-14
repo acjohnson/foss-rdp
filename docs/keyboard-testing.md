@@ -78,7 +78,7 @@ are failures. Local oracle tests explicitly verify this property.
 - Containers share the runner's Linux kernel. This is Forky/Budgie userspace
   acceptance, not Debian-kernel, GPU, physical-keyboard or hardware validation.
 - No longer soak is required: this is a short functional test, independent of
-  the existing ten-minute-per-profile stability jobs.
+  the standalone stability workflow.
 
 ## Reproduce on a Linux Docker host
 
