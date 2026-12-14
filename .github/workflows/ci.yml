@@ -565,6 +565,26 @@ jobs:
           path: rust-viewer-results/
           if-no-files-found: warn
 
+      - name: Independent Rust decode-to-window controlled replay and qualified live profile
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -o pipefail
+          cargo build --release -p foss-rdp-server --example decode_feed
+          python3 scripts/test-rust-decode-window.py 2>&1 | tee /tmp/rust-decode-window.log || {
+            scripts/ci-failure-tail.sh /tmp/rust-decode-window.log
+            exit 1
+          }
+      - name: Upload Rust decode-to-window evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-decode-window-evidence
+          path: rust-decode-window-results/
+          if-no-files-found: warn
+
       - name: Controlled no-skip parallel byte-budget qualification
         if: runner.os == 'Linux'
         timeout-minutes: 8

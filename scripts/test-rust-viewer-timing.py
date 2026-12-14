@@ -23,7 +23,7 @@ def cpu(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
 
 
-def run(target_fps=120, usage='camera', threads='auto', output=None, modes=None, slices="single", frame_skip="enabled", notice=True, bitrate=8_000_000):
+def run(target_fps=120, usage='camera', threads='auto', output=None, modes=None, slices="single", frame_skip="enabled", notice=True, bitrate=8_000_000, pacing="target"):
     root = Path(output) if output is not None else Path('rust-viewer-results')
     root.mkdir(exist_ok=True, parents=True)
     children, files, results = [], [], []
@@ -68,7 +68,7 @@ def run(target_fps=120, usage='camera', threads='auto', output=None, modes=None,
             helpers.wait(lambda: 'workload ready' in (out / 'workload.log').read_text())
             server = launch(['target/release/foss-rdp-server', '--host', '127.0.0.1', '--port', '0', '--capture-backend', 'x11', '--no-input', '--no-audio', '--fps', str(target_fps), '--encoder-usage', usage, '--encoder-threads', threads, '--encoder-slices', slices, '--encoder-frame-skip', frame_skip, '--bitrate', str(bitrate)], out / 'server.log', source_env)
             match = helpers.wait(lambda: re.search(r'listening on 127\.0\.0\.1:(\d+)', (out / 'server.log').read_text()))
-            viewer = launch(['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', match[1], '--view-only'], out / 'viewer.log', dict(viewer_env, FOSS_RDP_RUST_RENDERER=mode))
+            viewer = launch(['target/release/foss-rdp-client', '--host', '127.0.0.1', '--port', match[1], '--view-only'], out / 'viewer.log', dict(viewer_env, FOSS_RDP_RUST_RENDERER=mode, FOSS_RDP_RUST_PACING=pacing))
             window = helpers.wait(lambda: S.run(['xdotool', 'search', '--name', 'foss-rdp.*127.0.0.1:' + match[1]], env=viewer_env, capture_output=True, text=True, timeout=5).stdout.strip().splitlines())[-1]
             tool(viewer_env, 'windowmove', window, '0', '0')
             tool(viewer_env, 'windowfocus', window)
