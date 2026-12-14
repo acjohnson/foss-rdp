@@ -16,12 +16,13 @@ class PackageArtifactTests(unittest.TestCase):
         path = Path(root)/profile
         path.mkdir()
         (path/'fixture.deb').write_bytes(b'fixture')
-        manifest = dict(baseline={'image': 'test', 'version': '1'}, requested=artifact.PROFILES[profile],
+        manifest = dict(baseline={'image': 'test', 'version': '1', 'architecture': 'amd64', 'distribution': {'ID': 'ubuntu', 'VERSION_ID': '24.04'}, 'packages': 'original'}, requested=artifact.PROFILES[profile],
+                        installed={name: '1.0' for name in artifact.PROFILES[profile]},
                         files={'fixture.deb': artifact.digest(path/'fixture.deb')})
         (path/'manifest.json').write_text(json.dumps(manifest))
         return path, manifest
 
-    def test_exact_baseline_and_package_contract_required(self):
+    def test_abi_baseline_and_package_contract_required(self):
         with tempfile.TemporaryDirectory() as td:
             path, manifest = self.fixture(td)
             artifact.verify(path, manifest['baseline'])
@@ -40,7 +41,7 @@ class PackageArtifactTests(unittest.TestCase):
     def test_install_cannot_download_or_use_network_and_checks_installed_state(self):
         with tempfile.TemporaryDirectory() as td:
             path, manifest = self.fixture(td)
-            with patch.object(artifact, 'baseline', return_value=manifest['baseline']), patch.object(artifact.S, 'run') as run, patch.object(artifact, 'check_installed') as check:
+            with patch.object(artifact, 'baseline', return_value=manifest['baseline']), patch.object(artifact.S, 'run') as run, patch.object(artifact, 'check_installed', return_value=manifest['installed']) as check:
                 artifact.install(path, 'base')
                 command = run.call_args.args[0]
                 self.assertIn('unshare', command)
@@ -121,3 +122,37 @@ class RealOfflineAptTests(unittest.TestCase):
             self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
             self.assertIn('Status: install ok installed', status.read_text())
             self.assertIn('Version: 1:1.0', status.read_text())
+
+
+class ConsumerCompatibilityTests(unittest.TestCase):
+    fixture = PackageArtifactTests.fixture
+
+    def test_unrelated_inventory_and_image_revision_drift_are_not_abi_failures(self):
+        with tempfile.TemporaryDirectory() as td:
+            path, manifest = self.fixture(td)
+            current = dict(manifest['baseline'], packages='different-unrelated-tools', version='new-revision')
+            artifact.verify(path, current)
+
+    def test_architecture_and_distribution_mismatch_are_rejected_with_details(self):
+        for key, value in [('architecture', 'arm64'), ('distribution', {'ID': 'ubuntu', 'VERSION_ID': '26.04'})]:
+            with tempfile.TemporaryDirectory() as td:
+                path, manifest = self.fixture(td)
+                with self.assertRaisesRegex(ValueError, key+' mismatch: prepared='):
+                    artifact.verify(path, dict(manifest['baseline'], **{key:value}))
+
+    def test_required_version_drift_still_fails_after_offline_install(self):
+        with tempfile.TemporaryDirectory() as td:
+            path, manifest = self.fixture(td)
+            versions = dict(manifest['installed'])
+            versions[artifact.PACKAGES[0]] = 'wrong-version'
+            with patch.object(artifact, 'baseline', return_value=manifest['baseline']), patch.object(artifact.S, 'run'), patch.object(artifact, 'check_installed', return_value=versions):
+                with self.assertRaisesRegex(ValueError, 'installed package version mismatch'):
+                    artifact.install(path, 'base')
+
+    def test_incomplete_version_contract_is_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            path, manifest = self.fixture(td)
+            del manifest['installed']
+            (path/'manifest.json').write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, 'installed-version contract'):
+                artifact.verify(path, manifest['baseline'])

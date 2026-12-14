@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import subprocess as S
 
@@ -16,7 +17,9 @@ PROFILES = {'base': PACKAGES, 'audio-pulse': ['pulseaudio', 'pulseaudio-utils'],
 
 
 def baseline():
-    return dict(image=os.environ['ImageOS'], version=os.environ['ImageVersion'],
+    release = platform.freedesktop_os_release()
+    return dict(distribution={key: release[key] for key in ('ID', 'VERSION_ID')},
+                image=os.environ['ImageOS'], version=os.environ['ImageVersion'],
                 architecture=S.check_output(['dpkg', '--print-architecture'], text=True).strip(),
                 packages=hashlib.sha256(S.check_output(['dpkg-query', '-W', '-f=${Package}=${Version}\\n'])).hexdigest())
 
@@ -25,21 +28,39 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def verify(path, current, profile='base'):
+def verify(path, current, profile='base', preparing=False):
     manifest = json.loads((path/'manifest.json').read_text())
-    if manifest['baseline'] != current or manifest['requested'] != PROFILES[profile]:
-        raise ValueError('dependency artifact does not match exact runner baseline/package contract')
+    recorded = manifest['baseline']
+    # Hosted image revisions and unrelated tools can differ across VMs. They
+    # are provenance, not the ABI contract. Required package versions and APT's
+    # offline dependency solver validate the actual consumer environment.
+    for key in ('image', 'architecture', 'distribution'):
+        if key not in recorded or key not in current or recorded[key] != current[key]:
+            raise ValueError(f'dependency artifact {key} mismatch: prepared={recorded.get(key)!r}; consumer={current.get(key)!r}')
+    if manifest['requested'] != PROFILES[profile]:
+        raise ValueError(f'dependency artifact package contract mismatch for {profile}')
+    if not preparing:
+        installed = manifest.get('installed', {})
+        if set(installed) != set(PROFILES[profile]) or any(not isinstance(v, str) or not v for v in installed.values()):
+            raise ValueError('dependency artifact missing required installed-version contract')
     files = {p.name:digest(p) for p in path.glob('*.deb')}
     if files != manifest['files']:
         raise ValueError('dependency artifact checksum/file inventory mismatch')
+    print('Dependency provenance: prepared image revision='+str(recorded.get('version'))+
+          '; consumer image revision='+str(current.get('version'))+
+          '; identical initial package inventory='+str(recorded.get('packages') == current.get('packages')), flush=True)
     return manifest
 
 
 def check_installed(profile='base'):
+    versions = {}
     for package in PROFILES[profile]:
-        status = S.check_output(['dpkg-query', '-W', '-f=${Status}', package], text=True)
+        output = S.check_output(['dpkg-query', '-W', '-f=${Status}\t${Version}', package], text=True)
+        status, version = output.split('\t', 1)
         if status != 'install ok installed':
             raise ValueError(f'{package}: {status}')
+        versions[package] = version
+    return versions
 
 
 def apt_install_args(path, files):
@@ -49,14 +70,19 @@ def apt_install_args(path, files):
             '-o', f'Dir::Cache::archives={path}', '-y', 'install', *files]
 
 
-def install(path, profile):
-    verify(path, baseline(), profile)
+def install(path, profile, preparing=False):
+    manifest = verify(path, baseline(), profile, preparing=preparing)
     files = sorted(str(p) for p in path.glob('*.deb'))
     if files:
         # No mirror fallback: dependencies must be in the published artifact.
         S.run(['sudo', 'env', 'DEBIAN_FRONTEND=noninteractive', 'NEEDRESTART_MODE=a',
                'unshare', '--net', *apt_install_args(path, files)], check=True)
-    check_installed(profile)
+    installed = check_installed(profile)
+    if not preparing and installed != manifest['installed']:
+        differences = {name: dict(expected=manifest['installed'][name], actual=installed.get(name))
+                       for name in PROFILES[profile] if installed.get(name) != manifest['installed'][name]}
+        raise ValueError(f'offline installed package version mismatch: {differences}')
+    return installed
 
 
 def main():
@@ -86,7 +112,8 @@ def main():
                             files={p.name:digest(p) for p in path.glob('*.deb')})
             (path/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
             # Validate offline installation now, not only in benchmark runners.
-            install(path, profile)
+            manifest['installed'] = install(path, profile, preparing=True)
+            (path/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
             # APT creates a private _apt-owned directory. It must be empty on
             # success; remove it so artifact/cache globbing needs no privilege.
             if (path/'partial').exists():

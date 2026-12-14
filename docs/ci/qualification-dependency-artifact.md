@@ -36,10 +36,20 @@ caches; an evicted bundle is rebuilt, never silently approximated.
 ## Consumption
 
 Active qualification runners download the same artifact. Before installing,
-`qualification-packages.py` requires an exact baseline and checksum/file-inventory
-match. Missing/corrupt files, mismatched images, changed package requests or missing
-installed requirements fail closed. A baseline mismatch requires regeneration,
-not relaxing verification or fetching extra packages on the test runner.
+`qualification-packages.py` requires the same distribution/release, hosted image
+family and architecture, plus an exact checksum/file inventory and package-request
+contract. After offline installation, every requested package version must equal
+the version recorded by successful preparation. APT must satisfy dependencies from
+local archives and already installed packages; missing dependencies cannot trigger
+a network fallback. Missing/corrupt files, incompatible distributions or wrong
+required versions fail closed with specific diagnostic context.
+
+The complete initial dpkg fingerprint and exact image revision are retained as
+provenance and printed during verification, not required to be identical. Hosted
+VMs with additional unrelated tools can still satisfy the same dependency contract.
+The initial whole-system equality gate was over-constrained and rejected several
+consumers after preparation passed. Regression tests now distinguish unrelated
+inventory drift from architecture/distribution and required-version mismatches.
 
 APT consumes local `.deb` files with **`--no-download` inside an isolated network
 namespace (`unshare --net`)**. It cannot fall back to a mirror. Local installation
@@ -64,7 +74,7 @@ and renderer provisioning. Other build jobs' dependency installation is not yet
 migrated. It does not introduce Docker privileges or change graphics/audio test
 isolation; the tests still run directly on hosted VMs.
 
-Local tests cover exact baseline/package matching, checksum changes/missing/extra
+Local tests cover compatible OS/architecture and exact required-version matching, checksum changes/missing/extra
 files, enforced offline invocation, separate audio profiles, and workflow wiring.
 Full CI must verify fresh preparation, local installation and all 35 real steps.
 A later cache-hit run must establish observed reuse; do not infer successful cache

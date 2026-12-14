@@ -121,6 +121,7 @@ grep -Eq '^Virtual keyboard: [1-9][0-9]* advertised; max version [1-9][0-9]*$' <
 grep -Eq '^Virtual pointer: [1-9][0-9]* advertised; max version ([2-9]|[1-9][0-9]+)$' <<<"$DIAGNOSTIC"
 
 TEST_LOG="$XDG_RUNTIME_DIR/wayland-test.log"
+TEST_PHASE=normal-server-lifecycle
 set +e
 timeout --signal=TERM --kill-after=5s 180s env \
     CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
@@ -143,6 +144,7 @@ if [[ "$TEST_STATUS" -eq 0 ]]; then
     TEST_STATUS=$?
 fi
 if [[ "$TEST_STATUS" -eq 0 ]]; then
+    TEST_PHASE=scaled-capture-and-server-lifecycle
     # Logical output becomes 640x360 while PipeWire pixels remain 1280x720.
     # Establish geometry from the actual frame before advertising a stream.
     export SWAYSOCK="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'sway-ipc.*.sock' -print -quit)"
@@ -275,6 +277,20 @@ ZENITY
 fi
 set -e
 if [[ "$TEST_STATUS" -ne 0 ]]; then
+    # One annotation contains useful context before per-line errors exhaust
+    # GitHub's annotation budget. This does not retry or bypass any assertion.
+    CONTEXT="$(
+        echo "Headless phase: $TEST_PHASE; exit status: $TEST_STATUS"
+        tail -c 7000 "$TEST_LOG"
+        for log in sway pipewire wireplumber; do
+            echo "--- $log ---"
+            tail -c 1500 "$XDG_RUNTIME_DIR/$log.log" 2>/dev/null || true
+        done
+    )"
+    CONTEXT=${CONTEXT//'%'/'%25'}
+    CONTEXT=${CONTEXT//$'\r'/'%0D'}
+    CONTEXT=${CONTEXT//$'\n'/'%0A'}
+    printf '::error title=Headless Wayland context::%s\n' "$CONTEXT"
     echo "::error::Headless cargo test exited with status $TEST_STATUS"
     # Keep the failing Rust assertion visible even if verbose wev output
     # pushes it out of the final log tail.
