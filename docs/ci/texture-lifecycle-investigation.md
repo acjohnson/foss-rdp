@@ -19,7 +19,8 @@ No assertion, threshold, runtime horizon or production lifecycle code is changed
 ## Reproduce without the entire qualification suite
 
 The `Focused texture lifecycle investigation` workflow is independently runnable
-with workflow_dispatch after landing. This PR also triggers it directly. Three
+with workflow_dispatch. PRs changing the probe, focused harness or focused
+workflow also trigger it directly. Three
 cycles each execute the existing real Flutter probes in this order:
 
 1. Open with the existing 60-target / 15-second tiled source, verify pixels/progress,
@@ -48,12 +49,13 @@ issue is resolved. A failing run's last flushed marker and return status determi
 the next investigation (Dart stack, disposal ordering, or native backtrace).
 
 The focused workflow publishes no release assets and does not alter the required
-full-suite gate. Workflow/harness changes still select full qualification on this
-PR by design. Subsequent manual focused reruns do not require rerunning full CI.
+full-suite gate. Workflow/harness changes select full qualification by design. Subsequent manual focused reruns do not require rerunning full CI.
 
 ## Follow-up
 
-- Verify main build/inventory/edge publication after PR57.
+- PR57 main build/inventory/edge publication was verified successful at merge
+  `570a23c`, with heavy qualification intentionally skipped and eight release
+  assets present. Verify the corresponding post-merge checks for PR58 separately.
 - Validate actual selective skipping on a genuine narrowly scoped subsequent PR,
   rather than weakening CI/harness impact rules for this investigation.
 - Establish a reproduction before a production fix; then add an appropriate
@@ -73,3 +75,39 @@ The accompanying full qualification run also failed setting the default PipeWire
 fixture sink after module creation. Added diagnostic context (pactl stderr and
 available sink names), without changing readiness policy or acceptance checks.
 That separate failure needs evidence before choosing a fixture fix.
+
+## Validated PR58 results
+
+PR58 merged as `976788f`. Its final tested head was `e20542e`.
+
+| Validation | Result |
+|---|---|
+| [Full CI 49311236449](https://github.com/acjohnson/foss-rdp/actions/runs/49311236449) | Success; all 35 original qualification steps executed exactly once and passed; platform checks and release inventory passed |
+| [Focused run 49311236454, attempt 1](https://github.com/acjohnson/foss-rdp/actions/runs/49311236454/attempts/1) | Success; 12 probes; job elapsed 5m55s |
+| [Same focused workflow, attempt 2](https://github.com/acjohnson/foss-rdp/actions/runs/49311236454/attempts/2) | Success; 12 probes; job elapsed 4m44s; full CI was not rerun for this repetition |
+| Local Python suite | 184 tests passed, including bounded repetition, fail-on-first-error, timeout, and evidence-retention tests |
+
+Across the two completed focused runs, **24 lifecycle probes passed**. These counts
+refer to the four existing probe cases repeated three times per run, not 24
+independent stress configurations or proof that every teardown interleaving was
+covered. The high-refresh cases retain their sequential headless decoder reference.
+
+During setup, the 15-second probe exposed a missing Rust reference-client build
+prerequisite in the standalone workflow. That prerequisite was added before these
+successful runs; the existing probe checks were not removed or bypassed.
+
+Neither the original post-report texture failure nor the separate PipeWire fixture
+failure was reproduced in the final full CI run. **Both remain unexplained; no
+production lifecycle fix or audio readiness fix is claimed.** The new tooling is
+for collecting better evidence if either recurs. Do not treat a timing report as
+successful cleanup without the process exit status and final lifecycle checks.
+
+## Documentation-only selection validation
+
+Updating this Markdown record is a narrowly scoped qualification-selection case:
+it changes no probe, fixture, threshold, executable example, workflow, or dependency
+map. The expected result is zero of the 35 qualification steps selected, with SDK/
+build setup skipped, explicit per-runner skip ledgers accepted, and the ordinary
+build checks and release inventory still required. This expectation is not itself
+execution evidence; verify the actual PR job outcomes before declaring the
+no-work path validated. CI/harness changes must continue to require full coverage.

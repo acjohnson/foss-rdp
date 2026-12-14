@@ -142,3 +142,10 @@ class SelectiveQualification(unittest.TestCase):
                     with self.assertRaises(ValueError):gate.validate(report,bad,shard)
             self.assertEqual(counts,sum(v['outcome']=='success' for v in full_states.values()))
         with self.assertRaises(KeyError):gate.validate(report,states,'unknown')
+
+    def test_skipped_selected_step_reports_upstream_setup_cancellation(self):
+        report,states=fixture(['Cargo.lock'])
+        states['install_prerequisites']=dict(outcome='cancelled',conclusion='cancelled')
+        states['q_14']=dict(outcome='skipped',conclusion='skipped')
+        with self.assertRaisesRegex(ValueError,'install_prerequisites=cancelled/cancelled'):
+            gate.validate(report,states)

@@ -7,7 +7,8 @@ set -euo pipefail
 
 export XDG_RUNTIME_DIR="$(mktemp -d "/tmp/foss-rdp-runtime-${UID}.XXXXXX")"
 chmod 700 "$XDG_RUNTIME_DIR"
-export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
+export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=sway
 export WLR_BACKENDS=headless
 export WLR_LIBINPUT_NO_DEVICES=1
@@ -35,13 +36,15 @@ PIPEWIRE_PID=
 WIREPLUMBER_PID=
 SWAY_PID=
 WEV_PID=
+PORTAL_PID=
+PORTAL_WLR_PID=
 cleanup() {
-    for pid in "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+    for pid in "$PORTAL_PID" "$PORTAL_WLR_PID" "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
         if [[ -n "$pid" ]]; then
             kill "$pid" 2>/dev/null || true
         fi
     done
-    for pid in "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+    for pid in "$PORTAL_PID" "$PORTAL_WLR_PID" "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
         if [[ -n "$pid" ]]; then
             wait "$pid" 2>/dev/null || true
         fi
@@ -108,7 +111,16 @@ if [[ -z "$WAYLAND_SOCKET" ]]; then
     exit 1
 fi
 export WAYLAND_DISPLAY="${WAYLAND_SOCKET##*/}"
-dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR
+dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_SESSION_TYPE
+
+# Own portal processes in this private session instead of inheriting host
+# configuration/autostart state. Keep their diagnostics for older LTS backends.
+/usr/libexec/xdg-desktop-portal-wlr -l DEBUG >"$XDG_RUNTIME_DIR/portal-wlr.log" 2>&1 &
+PORTAL_WLR_PID=$!
+gdbus wait --session --timeout 10 org.freedesktop.impl.portal.desktop.wlr
+/usr/libexec/xdg-desktop-portal -v >"$XDG_RUNTIME_DIR/portal.log" 2>&1 &
+PORTAL_PID=$!
+gdbus wait --session --timeout 10 org.freedesktop.portal.Desktop
 
 # Exercise the same read-only diagnostic included in Linux release archives.
 # The test expects these globals on the isolated headless Sway compositor; it
@@ -121,6 +133,7 @@ grep -Eq '^Virtual keyboard: [1-9][0-9]* advertised; max version [1-9][0-9]*$' <
 grep -Eq '^Virtual pointer: [1-9][0-9]* advertised; max version ([2-9]|[1-9][0-9]+)$' <<<"$DIAGNOSTIC"
 
 TEST_LOG="$XDG_RUNTIME_DIR/wayland-test.log"
+TEST_PHASE=normal-server-lifecycle
 set +e
 timeout --signal=TERM --kill-after=5s 180s env \
     CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
@@ -141,6 +154,36 @@ if [[ "$TEST_STATUS" -eq 0 ]]; then
         portal_screencast_returns_a_valid_frame -- --ignored --nocapture \
         >>"$TEST_LOG" 2>&1
     TEST_STATUS=$?
+fi
+if [[ "$TEST_STATUS" -eq 0 ]]; then
+    TEST_PHASE=scaled-capture-and-server-lifecycle
+    # Logical output becomes 640x360 while PipeWire pixels remain 1280x720.
+    # Establish geometry from the actual frame before advertising a stream.
+    export SWAYSOCK="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'sway-ipc.*.sock' -print -quit)"
+    swaymsg 'output * scale 2' >>"$TEST_LOG" 2>&1
+    TEST_STATUS=$?
+    if [[ "$TEST_STATUS" -eq 0 ]]; then
+        swaymsg -t get_outputs -r | python3 -c 'import json,sys; outputs=json.load(sys.stdin); assert len(outputs)==1 and outputs[0]["scale"]==2' >>"$TEST_LOG" 2>&1
+        TEST_STATUS=$?
+    fi
+    if [[ "$TEST_STATUS" -eq 0 ]]; then
+        timeout --signal=TERM --kill-after=5s 180s env \
+            CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+            FOSS_RDP_RUN_WAYLAND_TESTS=1 FOSS_RDP_EXPECT_CAPTURE_PIXELS=1280x720 \
+            cargo test -j3 -p foss-rdp-core portal_screencast_returns_a_valid_frame \
+            -- --ignored --nocapture >>"$TEST_LOG" 2>&1
+        TEST_STATUS=$?
+    fi
+    if [[ "$TEST_STATUS" -eq 0 ]]; then
+        timeout --signal=TERM --kill-after=5s 180s env \
+            CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+            cargo test -j3 -p foss-rdp-server server_stream_lifecycle_with_desktop \
+            -- --ignored --nocapture >>"$TEST_LOG" 2>&1
+        TEST_STATUS=$?
+    fi
+    swaymsg 'output * scale 1' >>"$TEST_LOG" 2>&1
+    RESTORE_STATUS=$?
+    if [[ "$TEST_STATUS" -eq 0 ]]; then TEST_STATUS=$RESTORE_STATUS; fi
 fi
 if [[ "$TEST_STATUS" -eq 0 ]]; then
     timeout --signal=TERM --kill-after=5s 60s env \
@@ -246,6 +289,20 @@ ZENITY
 fi
 set -e
 if [[ "$TEST_STATUS" -ne 0 ]]; then
+    # One annotation contains useful context before per-line errors exhaust
+    # GitHub's annotation budget. This does not retry or bypass any assertion.
+    CONTEXT="$(
+        echo "Headless phase: $TEST_PHASE; exit status: $TEST_STATUS"
+        tail -c 7000 "$TEST_LOG"
+        for log in sway pipewire wireplumber portal portal-wlr; do
+            echo "--- $log ---"
+            tail -c 1500 "$XDG_RUNTIME_DIR/$log.log" 2>/dev/null || true
+        done
+    )"
+    CONTEXT=${CONTEXT//'%'/'%25'}
+    CONTEXT=${CONTEXT//$'\r'/'%0D'}
+    CONTEXT=${CONTEXT//$'\n'/'%0A'}
+    printf '::error title=Headless Wayland context::%s\n' "$CONTEXT"
     echo "::error::Headless cargo test exited with status $TEST_STATUS"
     # Keep the failing Rust assertion visible even if verbose wev output
     # pushes it out of the final log tail.
@@ -268,7 +325,8 @@ if [[ "$TEST_STATUS" -ne 0 ]]; then
         echo "::endgroup::"
     fi
     for log in "$XDG_RUNTIME_DIR/sway.log" "$XDG_RUNTIME_DIR/pipewire.log" \
-        "$XDG_RUNTIME_DIR/wireplumber.log"; do
+        "$XDG_RUNTIME_DIR/wireplumber.log" "$XDG_RUNTIME_DIR/portal.log" \
+        "$XDG_RUNTIME_DIR/portal-wlr.log"; do
         if [[ -s "$log" ]]; then
             echo "::group::${log##*/} (last 40 lines)"
             tail -n 40 "$log"

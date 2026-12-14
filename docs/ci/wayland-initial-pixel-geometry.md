@@ -1,0 +1,127 @@
+# Wayland initial pixel geometry
+
+## Failure
+
+A reported server session advertised 1920x1200 from portal source metadata, then
+received its first PipeWire buffer at 3840x2400. The stream loop correctly refuses
+unexpected geometry changes, but incorrectly treated this initial logical-versus-
+pixel negotiation as a mid-stream resize. Both Flutter and Rust disconnected
+before any video was encoded. Encoder flags and client rendering do not control
+this initialization ordering.
+
+## Fix
+
+`open_capture` now waits for and validates an actual PipeWire frame before exposing
+the capture object to server setup. Its dimensions are therefore buffer pixels
+before `StreamStarted` is constructed. The latest frame remains in the shared slot,
+so a static desktop does not need another damage notification to supply its first
+encoded keyframe. Initialization uses the existing bounded first-frame wait;
+failure drops the capture owner, stopping its worker and closing the portal.
+
+Portal monitor metadata is unchanged: source position, logical size and mapping
+ID continue to identify the authorized output and input coordinate space. Do not
+replace those values with buffer pixel dimensions or assume every compositor's
+metadata uses the same units.
+
+The production server's later geometry-change/revocation checks are **unchanged**.
+A genuine resize or permission loss must still stop streaming/cancel input and
+require fresh authorization. This is not general dynamic-resolution support.
+
+## Regression coverage
+
+- Unit contract: logical 1920x1200 versus buffer 3840x2400, matching dimensions,
+  and missing initial source-size metadata resolve from validated frame pixels.
+- Invalid first-frame geometry and permission loss still fail initialization.
+- Existing stream-loop tests continue to assert geometry/revocation cancellation,
+  capture drop, and refusal to encode changed/unauthorized pixels, online/offline.
+- The real headless ScreenCast test asserts advertised capture dimensions equal
+  actual PipeWire frame dimensions.
+- Server lifecycle test asserts `StreamStarted` dimensions equal the decoded first
+  keyframe, including independent first keyframes on repeated starts.
+- Headless Sway tests retain the original 1x controls and additionally set scale
+  2, verify compositor scale, expect 1280x720 buffer pixels, and rerun real portal
+  capture plus server lifecycle before restoring scale 1 for input controls.
+
+These tests exercise the supported headless portal backend; a successful run is
+not a claim of runtime coverage on every GNOME/KDE portal version. The reported
+real scaled desktop should be retested with the resulting server binary.
+
+## Validation status
+
+Local Python suite: 184 tests pass. Rust sources formatted and shell syntax checked.
+Native build/unit tests, scaled headless capture, server lifecycle and the full
+qualification suite require CI validation; do not label the fix runtime-validated
+before those results are available. Previous docs-only CI success was at an earlier
+head and does not validate this production change.
+
+## Initial full-CI infrastructure failure
+
+At head `b58d7ec`, Linux native format/Clippy/tests and the normal/scaled headless
+Wayland controls passed. Full qualification was blocked by the encoder-tuning
+runner's **package setup**, not an encoder measurement: its install step ran from
+15:58:30 to 16:18:37 UTC until the 20-minute job deadline cancelled it. The selected
+q_14 audit never started; the execution ledger correctly rejected its skipped
+outcome. No evidence from that run establishes a package-manager root cause beyond
+the observed setup stall.
+
+Qualification setup now uses hard external deadlines (60s update, 120s install,
+10s termination grace each), bounded 15s network operations, no automatic network
+retries, a 30s dpkg-lock wait, and a four-minute step safeguard. Graphics dependencies
+are included in that bounded setup rather than a separate bootstrap download.
+Failures retain log context as annotations and remain fatal. The 20-minute job
+ceiling is not raised, benchmarks are not shortened, and the result gate reports
+upstream failed/cancelled step IDs when selected steps were skipped.
+
+Local regression tests simulate update/install timeouts and verify propagation,
+no hidden retries, deadline options, and setup-cancellation diagnostic context.
+Fresh full CI is still required; the earlier native success does not make the
+cancelled qualification matrix a passing run.
+
+### Package-footprint follow-up
+
+The 120s install bound exposed another issue: some qualification runners were
+still downloading a transaction with 33 upgrades and 144 new packages (66.5 MB)
+when terminated. That is not evidence that the encoder test failed. The previous
+budget was too tight for that observed dependency workload.
+
+The main CI workflow now pins Ubuntu 24.04 rather than a moving `ubuntu-latest`
+(the failing logs used the resolute repositories). Native artifact producer and
+consumer jobs stay on the same baseline to avoid introducing a newer-glibc library
+into an older test VM. This is a standard hosted VM, not a custom container image.
+
+Qualification installs omit recommended extras and request GTK development packages
+only in the Flutter runner; native-only runners retain their actual graphics,
+PipeWire and X11 test prerequisites. The current install ceiling is 240s, with
+60s for update, 10s termination grace each, and a six-minute step safeguard.
+Network/lock bounds, no automatic retries, fatal setup failures, all test bodies,
+and the 20-minute job ceiling remain unchanged. This supersedes the initial 120s
+install/four-minute step budget above; actual setup durations must still be
+validated on the pinned image rather than assumed.
+
+### Superseding mitigation: prepared dependency artifact
+
+The install-budget approach above is replaced by the
+[offline dependency artifact](qualification-dependency-artifact.md). Live package
+resolution/download is performed once in an isolated preparation job and cached
+against the exact image/contract. Qualification and internal audio setup consume
+checksummed local transactions with network disabled; they no longer compete for
+mirror downloads. Earlier time-budget descriptions are investigation history,
+not the current dependency delivery mechanism.
+
+### LTS portal fixture investigation
+
+The offline dependency producer and fresh-consumer preflight passed at `e8975a2`.
+A separate headless Ubuntu 24.04 test still failed during normal (1x) server setup
+with a portal request rejection, before any PipeWire capture. The fixture now uses
+an isolated XDG configuration, explicitly exports its Wayland session type, owns
+its ScreenCast backend/frontend processes, waits for their D-Bus names and retains
+both portal logs. Production portal errors include the failed setup phase. These
+are fixture isolation/diagnostic changes, not removal of consent or geometry
+assertions; native and full validation must pass before they are considered proven.
+
+The isolated 24.04 fixture confirmed that ScreenCast `Start` failed with a backend
+`Operation not permitted`. The native Rust matrix is restored to its original
+`ubuntu-latest` runner, where the scaled capture test previously passed. The
+separate offline package producer, preflight and qualification consumers stay on
+24.04. This restores the original native test environment, not a claim that the
+24.04 backend failure is fixed.

@@ -36,7 +36,13 @@ def validate(report, results, shard=None):
         expected = 'success' if owners[step['name']] in selected and index in assigned else 'skipped'
         actual = results.get(key,{})
         if actual.get('outcome') != expected or actual.get('conclusion') != expected:
-            raise ValueError(f'{key} {step["name"]}: expected {expected}; got {actual.get("outcome")}/{actual.get("conclusion")}')
+            upstream = ', '.join(
+                f'{name}={value.get("outcome")}/{value.get("conclusion")}'
+                for name, value in results.items()
+                if isinstance(value, dict) and value.get('outcome') in ('failure', 'cancelled')
+            )
+            raise ValueError(f'{key} {step["name"]}: expected {expected}; got {actual.get("outcome")}/{actual.get("conclusion")}; '
+                             f'upstream unsuccessful steps: {upstream or "none reported"}')
         observations.append(dict(step=step['name'],family=owners[step['name']],result=expected))
     return observations
 
