@@ -12,8 +12,13 @@ for role in ("client", "server"):
     draw.line((512, 718, 512, 816), fill="#51e0c0", width=44)
     draw.rounded_rectangle((346, 800, 678, 844), radius=22, fill="#51e0c0")
     if role == "client":
-        draw.line((350, 530, 650, 360), fill="white", width=48)
-        draw.line((494, 360, 650, 360, 650, 516), fill="white", width=48)
+        # Single, symmetric right-facing silhouette. A broad shaft and head
+        # remain distinct at 16px, unlike the old skewed outline arrow.
+        draw.polygon(
+            [(320, 405), (520, 405), (520, 305), (714, 454),
+             (520, 603), (520, 503), (320, 503)],
+            fill="#eef9ff",
+        )
     else:
         for y in (340, 455, 570):
             draw.rounded_rectangle((300, y, 724, y + 58), radius=22, fill="#eef9ff")

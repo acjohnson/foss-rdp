@@ -1,7 +1,7 @@
 # foss-rdp icons
 
 Original project artwork, licensed under the repository's MIT license.
-Deep navy display, mint outline, and a white outgoing arrow (client) or stacked
+Deep navy display, mint outline, and a filled, right-facing white arrow (client) or stacked
 services (server). Full-bleed square artwork accommodates OS-controlled masks.
 
 Regenerate PNG, Windows ICO, Apple ICNS, and X11 ARGB assets with:
