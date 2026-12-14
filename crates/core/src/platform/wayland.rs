@@ -77,7 +77,7 @@ fn portal_runtime() -> Result<&'static Runtime, String> {
 /// Open a portal ScreenCast session, including the OS consent flow.
 pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
     let runtime = portal_runtime().map_err(failed)?;
-    let (node_id, fd, size, monitor, session, watch) = runtime.block_on(async {
+    let (node_id, fd, _portal_size, monitor, session, watch) = runtime.block_on(async {
         let mut phase = "connecting to ScreenCast portal";
         tokio::time::timeout(Duration::from_secs(30), async {
             let portal = Screencast::new().await.map_err(failed)?;
@@ -169,7 +169,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
             )));
         }
     }
-    Ok(Box::new(WaylandCapture {
+    let mut capture = WaylandCapture {
         shared,
         worker: Some(worker),
         stop,
@@ -177,9 +177,25 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
         session,
         monitor,
         watch,
-        width: size.0.max(0) as u32,
-        height: size.1.max(0) as u32,
-    }))
+        // Portal source size can be logical desktop coordinates (e.g. 1920x1200
+        // for a 3840x2400 buffer). Never advertise it as encoded pixel geometry.
+        width: 0,
+        height: 0,
+    };
+    let (width, height) = initial_pixel_dimensions(&mut capture)?;
+    capture.width = width;
+    capture.height = height;
+    Ok(Box::new(capture))
+}
+
+/// Resolve the initial pixel contract before StreamStarted is constructed.
+/// The backend keeps this frame in its shared slot, so the streaming loop can
+/// still encode a first keyframe without waiting for further desktop damage.
+/// Errors drop the owning capture, stopping the worker and closing the portal.
+fn initial_pixel_dimensions(capture: &mut dyn Capture) -> Result<(u32, u32), CaptureError> {
+    let frame = capture.capture()?;
+    frame.sanity_check()?;
+    Ok((frame.width, frame.height))
 }
 
 fn run_pipewire(
@@ -849,6 +865,69 @@ mod tests {
         ));
     }
 
+    struct InitialFrameCapture {
+        portal_size: (u32, u32),
+        frame_size: (u32, u32),
+        denied: bool,
+    }
+    impl Capture for InitialFrameCapture {
+        fn backend_name(&self) -> &'static str {
+            "initial-frame-contract"
+        }
+        fn dimensions(&self) -> (u32, u32) {
+            self.portal_size
+        }
+        fn capture(&mut self) -> Result<Frame, CaptureError> {
+            if self.denied {
+                return Err(CaptureError::PermissionDenied(
+                    "revoked during setup".into(),
+                ));
+            }
+            let (width, height) = self.frame_size;
+            Ok(Frame {
+                width,
+                height,
+                stride: width as usize * 4,
+                data: vec![0; width as usize * height as usize * 4],
+                format: PixelFormat::Bgra8,
+                timestamp_us: 0,
+            })
+        }
+    }
+
+    #[test]
+    fn initial_geometry_uses_buffer_pixels_not_portal_logical_size() {
+        for (portal_size, frame_size) in [
+            ((1920, 1200), (3840, 2400)),
+            ((1920, 1200), (1920, 1200)),
+            ((0, 0), (64, 32)),
+        ] {
+            let mut capture = InitialFrameCapture {
+                portal_size,
+                frame_size,
+                denied: false,
+            };
+            assert_eq!(initial_pixel_dimensions(&mut capture).unwrap(), frame_size);
+            // Pixel initialization must not reinterpret portal input coordinates.
+            assert_eq!(capture.dimensions(), portal_size);
+        }
+    }
+
+    #[test]
+    fn initial_geometry_rejects_permission_loss_and_invalid_frames() {
+        let mut capture = InitialFrameCapture {
+            portal_size: (1920, 1200),
+            frame_size: (0, 0),
+            denied: false,
+        };
+        assert!(initial_pixel_dimensions(&mut capture).is_err());
+        capture.denied = true;
+        assert!(matches!(
+            initial_pixel_dimensions(&mut capture),
+            Err(CaptureError::PermissionDenied(_))
+        ));
+    }
+
     /// End-to-end headless ScreenCast/PipeWire check. The wlroots portal can
     /// select its configured output without a chooser; other backends may
     /// require pre-authorized ScreenCast permissions.
@@ -865,6 +944,7 @@ mod tests {
         }
         eprintln!("Wayland ScreenCast test: opening portal capture");
         let mut capture = open_capture().expect("open portal capture");
+        let advertised_pixels = capture.dimensions();
         let monitor = capture.wayland_monitor().expect("single monitor metadata");
         assert!(monitor.size.is_some(), "portal must report monitor size");
         assert!(
@@ -879,6 +959,10 @@ mod tests {
         eprintln!("Wayland ScreenCast test: capturing first PipeWire frame");
         let frame = capture.capture().expect("capture PipeWire frame");
         frame.sanity_check().expect("frame geometry");
+        assert_eq!(advertised_pixels, (frame.width, frame.height));
+        if let Ok(expected) = std::env::var("FOSS_RDP_EXPECT_CAPTURE_PIXELS") {
+            assert_eq!(format!("{}x{}", frame.width, frame.height), expected);
+        }
         assert!(frame.width > 0 && frame.height > 0);
         assert_eq!(frame.format, PixelFormat::Bgra8);
         assert_eq!(frame.stride, frame.width as usize * 4);

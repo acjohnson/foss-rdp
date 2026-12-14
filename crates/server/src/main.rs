@@ -1563,10 +1563,15 @@ mod tests {
                     .await
                     .unwrap();
                 let started = client.recv_message::<ServerMessage>().await.unwrap();
-                assert!(
-                    matches!(started, Some(ServerMessage::StreamStarted { fps: 11, .. })),
-                    "{started:?}"
-                );
+                let Some(ServerMessage::StreamStarted {
+                    width,
+                    height,
+                    fps: 11,
+                    ..
+                }) = started
+                else {
+                    panic!("expected initialized stream geometry: {started:?}");
+                };
                 let frame = client.recv_message::<ServerMessage>().await.unwrap();
                 let Some(ServerMessage::VideoFrame {
                     data,
@@ -1591,6 +1596,7 @@ mod tests {
                     })
                     .unwrap();
                 decoded.sanity_check().unwrap();
+                assert_eq!((width, height), (decoded.width, decoded.height));
                 // Headless compositors may send no damage after the first
                 // frame. Ensure a static desktop outlives the old 15s timeout.
                 if attempt == 0 && std::env::var_os("WAYLAND_DISPLAY").is_some() {

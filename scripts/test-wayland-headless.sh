@@ -143,6 +143,35 @@ if [[ "$TEST_STATUS" -eq 0 ]]; then
     TEST_STATUS=$?
 fi
 if [[ "$TEST_STATUS" -eq 0 ]]; then
+    # Logical output becomes 640x360 while PipeWire pixels remain 1280x720.
+    # Establish geometry from the actual frame before advertising a stream.
+    export SWAYSOCK="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'sway-ipc.*.sock' -print -quit)"
+    swaymsg 'output * scale 2' >>"$TEST_LOG" 2>&1
+    TEST_STATUS=$?
+    if [[ "$TEST_STATUS" -eq 0 ]]; then
+        swaymsg -t get_outputs -r | python3 -c 'import json,sys; outputs=json.load(sys.stdin); assert len(outputs)==1 and outputs[0]["scale"]==2' >>"$TEST_LOG" 2>&1
+        TEST_STATUS=$?
+    fi
+    if [[ "$TEST_STATUS" -eq 0 ]]; then
+        timeout --signal=TERM --kill-after=5s 180s env \
+            CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+            FOSS_RDP_RUN_WAYLAND_TESTS=1 FOSS_RDP_EXPECT_CAPTURE_PIXELS=1280x720 \
+            cargo test -j3 -p foss-rdp-core portal_screencast_returns_a_valid_frame \
+            -- --ignored --nocapture >>"$TEST_LOG" 2>&1
+        TEST_STATUS=$?
+    fi
+    if [[ "$TEST_STATUS" -eq 0 ]]; then
+        timeout --signal=TERM --kill-after=5s 180s env \
+            CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+            cargo test -j3 -p foss-rdp-server server_stream_lifecycle_with_desktop \
+            -- --ignored --nocapture >>"$TEST_LOG" 2>&1
+        TEST_STATUS=$?
+    fi
+    swaymsg 'output * scale 1' >>"$TEST_LOG" 2>&1
+    RESTORE_STATUS=$?
+    if [[ "$TEST_STATUS" -eq 0 ]]; then TEST_STATUS=$RESTORE_STATUS; fi
+fi
+if [[ "$TEST_STATUS" -eq 0 ]]; then
     timeout --signal=TERM --kill-after=5s 60s env \
         CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
         FOSS_RDP_RUN_WAYLAND_INPUT_PROBE_TESTS=1 cargo test -j3 -p foss-rdp-core \
