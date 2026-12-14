@@ -117,3 +117,9 @@ architecture, and installer hash. The archive is kept outside the checkout to
 avoid recursive SDK cache scans. The action logs the mode and elapsed time for
 cold/warm comparisons; no fixed speedup is assumed. PR caches are scoped to the PR
 merge ref; main and scheduled jobs can populate their own caches after merge.
+
+The standalone stability workflow now soaks for two minutes each on clean and
+impaired loopback, retaining 50 reconnect churn cycles per profile, resource
+checks and reports. Four minutes is the time spent in the two soak windows, not
+the entire step: setup, churn, teardown and reporting are additional. The step
+has a ten-minute ceiling; other qualification and stability tests are unchanged.
