@@ -84,6 +84,16 @@ class ShadowTests(unittest.TestCase):
         self.assertNotIn('docs/```',text)
         self.assertIn('All 35 steps still execute',text)
 
+    def test_publisher_explicit_status_guard_survives_skipped_qualification_ancestor(self):
+        ci=(ROOT/'.github/workflows/ci.yml').read_text()
+        publisher=ci.split('  publish:\n',1)[1]
+        condition=next(line.strip() for line in publisher.splitlines() if line.strip().startswith('if:'))
+        self.assertIn('!cancelled()',condition)
+        self.assertIn("needs.release-layout.result == 'success'",condition)
+        self.assertIn("github.event_name == 'push'",condition)
+        self.assertIn("github.ref == 'refs/heads/main'",condition)
+        self.assertIn('needs: [release-layout]',publisher)
+
     def test_workflow_addition_cannot_enable_skips_and_evidence_is_not_release_asset(self):
         ci=(ROOT/'.github/workflows/ci.yml').read_text()
         self.assertIn('fetch-depth: 0',ci)

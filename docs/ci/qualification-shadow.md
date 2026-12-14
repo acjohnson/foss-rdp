@@ -107,9 +107,23 @@ all existing artifact/build/smoke gates.
 
 Main merge commit: `c24773e`. Validation run:
 [CI 49216189541](https://github.com/acjohnson/foss-rdp/actions/runs/49216189541).
-Linux desktop packaging passed in **2m18s** (05:00:16–05:02:34 UTC in the run),
+Linux desktop packaging passed in **2m18s** (05:00:16–05:02:34 UTC in the job API),
 versus the reported pre-split 30m56s job. This is **packaging-job** duration,
-not whole-release latency. At implementation time, remaining main jobs and
-publication were still running. Final skip/inventory/publication results are
-recorded in the follow-up PR description after completion; do not infer success
-from packaging alone. No speculative publisher or ruleset change is included.
+not whole-release latency. The main workflow completed successfully in about
+**7m57s**, including the intended qualification skip and successful release
+inventory. However, **Publish edge release was unexpectedly skipped** too.
+The edge tag remained at `9c52221` (PR54), not PR55's `c24773e`.
+
+The publisher previously used only the main-push event/ref condition, leaving
+GitHub's implicit `success()` handling in effect across a deliberately skipped
+qualification ancestor. This PR adds an explicit status predicate:
+`!cancelled() && needs.release-layout.result == 'success'` alongside the unchanged
+main-push restriction. It overrides skip propagation without allowing failed,
+cancelled or skipped inventory to publish. A static regression requires all
+four guards. No release credentials, assets, tag commands or permissions change.
+
+The PR event intentionally cannot exercise real publication. After merge,
+observe inventory success, the publisher actually running, and edge tag/assets
+pointing to the new main commit. Do not call edge publication validated until
+those conditions hold. This PR does not force-publish the old run or bypass
+branch protections; it records and corrects the main-path defect explicitly.
