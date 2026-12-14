@@ -92,7 +92,7 @@ impl FrameScale {
         {
             let top = &frame.data[y.first * frame.stride..][..frame.stride];
             let bottom = &frame.data[y.second * frame.stride..][..frame.stride];
-            for (pixel, x) in row.chunks_exact_mut(4).zip(&self.columns) {
+            for (pixel, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(&self.columns) {
                 let a = &top[x.first * 4..][..4];
                 let b = &top[x.second * 4..][..4];
                 let c = &bottom[x.first * 4..][..4];
