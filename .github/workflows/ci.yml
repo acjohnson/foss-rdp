@@ -770,10 +770,10 @@ jobs:
         with:
           key: flutter-desktop
       - name: Install qualification prerequisites
+        id: install_prerequisites
         if: steps.shard.outputs.active == 'true'
-        run: |
-          sudo apt-get update
-          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev python3-tk xvfb xdotool imagemagick x11-xserver-utils
+        timeout-minutes: 4
+        run: bash scripts/install-ci-packages.sh libgtk-3-dev libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev python3-tk xvfb xdotool imagemagick x11-xserver-utils libegl1-mesa-dev libgles2-mesa-dev libwayland-dev
       - name: Generate qualification Linux shell
         if: steps.shard.outputs.active == 'true' && matrix.shard == 'flutter-pipeline'
         working-directory: flutter
@@ -799,7 +799,6 @@ jobs:
       - name: Build isolated runner prerequisites (not benchmark measurements)
         if: steps.shard.outputs.active == 'true' && matrix.shard != 'audio'
         run: |
-          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev libwayland-dev
           cargo build --release -p foss-rdp-server -p foss-rdp-client --features foss-rdp-client/native-gl
           if [ "${{ matrix.shard }}" = decode-window ] || [ "${{ matrix.shard }}" = frame-aware ]; then
             cargo build --release -p foss-rdp-server --example decode_feed

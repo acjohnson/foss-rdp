@@ -53,3 +53,26 @@ Native build/unit tests, scaled headless capture, server lifecycle and the full
 qualification suite require CI validation; do not label the fix runtime-validated
 before those results are available. Previous docs-only CI success was at an earlier
 head and does not validate this production change.
+
+## Initial full-CI infrastructure failure
+
+At head `b58d7ec`, Linux native format/Clippy/tests and the normal/scaled headless
+Wayland controls passed. Full qualification was blocked by the encoder-tuning
+runner's **package setup**, not an encoder measurement: its install step ran from
+15:58:30 to 16:18:37 UTC until the 20-minute job deadline cancelled it. The selected
+q_14 audit never started; the execution ledger correctly rejected its skipped
+outcome. No evidence from that run establishes a package-manager root cause beyond
+the observed setup stall.
+
+Qualification setup now uses hard external deadlines (60s update, 120s install,
+10s termination grace each), bounded 15s network operations, no automatic network
+retries, a 30s dpkg-lock wait, and a four-minute step safeguard. Graphics dependencies
+are included in that bounded setup rather than a separate bootstrap download.
+Failures retain log context as annotations and remain fatal. The 20-minute job
+ceiling is not raised, benchmarks are not shortened, and the result gate reports
+upstream failed/cancelled step IDs when selected steps were skipped.
+
+Local regression tests simulate update/install timeouts and verify propagation,
+no hidden retries, deadline options, and setup-cancellation diagnostic context.
+Fresh full CI is still required; the earlier native success does not make the
+cancelled qualification matrix a passing run.
