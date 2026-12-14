@@ -732,12 +732,51 @@ jobs:
           QUALIFICATION_STEPS: ${{ toJSON(steps) }}
         run: python3 scripts/qualification-results.py
 
+  qualification-packages:
+    name: Prepare qualification dependency artifact
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select qualification families
+        id: selection
+        env:
+          SHADOW_FORCE_FULL: ${{ inputs.shadow_force_full }}
+        run: python3 scripts/qualification-shadow.py --activate
+      - name: Identify exact runner image
+        if: steps.selection.outputs.any == 'true'
+        id: image
+        run: echo "version=${ImageOS}-${ImageVersion}-$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        if: steps.selection.outputs.any == 'true'
+        id: packages
+        with:
+          path: |
+            qualification-packages/**/*.deb
+            qualification-packages/**/manifest.json
+          key: qualification-packages-v2-${{ steps.image.outputs.version }}-${{ hashFiles('scripts/qualification-packages.py') }}
+      - name: Resolve and download packages (only on a cache miss)
+        if: steps.selection.outputs.any == 'true' && steps.packages.outputs.cache-hit != 'true'
+        run: python3 scripts/qualification-packages.py prepare
+      - name: Publish immutable dependency transaction
+        if: steps.selection.outputs.any == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualification-dependency-packages
+          path: |
+            qualification-packages/**/*.deb
+            qualification-packages/**/manifest.json
+          if-no-files-found: error
+
   # Preserve historical bodies and within-runner order; comparisons stay sequential.
   # PRs select by impact; manual/scheduled validation always runs the full suite.
   linux-qualification:
     name: Linux qualification (${{ matrix.shard }})
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    needs: [flutter-desktop]
+    needs: [flutter-desktop, qualification-packages]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -769,16 +808,15 @@ jobs:
         if: steps.shard.outputs.active == 'true'
         with:
           key: flutter-desktop
-      - name: Install qualification prerequisites
+      - uses: actions/download-artifact@v4
+        if: steps.shard.outputs.active == 'true'
+        with:
+          name: qualification-dependency-packages
+          path: qualification-packages
+      - name: Install qualification prerequisites offline
         id: install_prerequisites
         if: steps.shard.outputs.active == 'true'
-        timeout-minutes: 6
-        run: |
-          packages=(libglu1-mesa libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev python3-tk xvfb xdotool imagemagick x11-xserver-utils libegl1-mesa-dev libgles2-mesa-dev libwayland-dev)
-          if [ "${{ matrix.shard }}" = flutter-pipeline ]; then
-            packages+=(libgtk-3-dev)
-          fi
-          bash scripts/install-ci-packages.sh "${packages[@]}"
+        run: python3 scripts/qualification-packages.py install
       - name: Generate qualification Linux shell
         if: steps.shard.outputs.active == 'true' && matrix.shard == 'flutter-pipeline'
         working-directory: flutter
@@ -821,7 +859,7 @@ jobs:
         run: |
           cargo build --release -p foss-rdp-server
           set +e
-          timeout -k 10s 300s sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o DPkg::Lock::Timeout=60 install -y pulseaudio pulseaudio-utils > /tmp/linux-audio-install.log 2>&1
+          python3 scripts/qualification-packages.py install --profile audio-pulse > /tmp/linux-audio-install.log 2>&1
           code=$?
           set -e
           if [ "$code" -ne 0 ]; then
@@ -848,7 +886,7 @@ jobs:
         timeout-minutes: 8
         run: |
           set +e
-          timeout -k 10s 300s sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o DPkg::Lock::Timeout=60 install -y pipewire-pulse wireplumber > /tmp/pipewire-audio-install.log 2>&1
+          python3 scripts/qualification-packages.py install --profile audio-pipewire > /tmp/pipewire-audio-install.log 2>&1
           code=$?
           set -e
           if [ "$code" -ne 0 ]; then
@@ -883,7 +921,7 @@ jobs:
           FOSS_RDP_TEST_FRONTENDS: rust
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
-          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev libwayland-dev
+          python3 scripts/qualification-packages.py check
           cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-client
           cargo build --release -p foss-rdp-server
           for backend in gl-rgba gl-yuv; do

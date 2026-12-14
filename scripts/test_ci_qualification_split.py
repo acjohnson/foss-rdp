@@ -37,6 +37,18 @@ class QualificationSplit(unittest.TestCase):
             block = block.replace(f'        id: q_{index:02}\n','')
             original = "        if: always() && runner.os == 'Linux'" if upload else "        if: runner.os == 'Linux'"
             block = block.replace(expected, original)
+            # Only dependency provisioning moved into the offline artifact;
+            # runtime assertions/controls and all other original bytes stay fixed.
+            installs = {
+                1: 'timeout -k 10s 300s sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o DPkg::Lock::Timeout=60 install -y pulseaudio pulseaudio-utils',
+                2: 'timeout -k 10s 300s sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o DPkg::Lock::Timeout=60 install -y pipewire-pulse wireplumber',
+                4: 'sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev libwayland-dev',
+            }
+            if index in installs:
+                replacement = {1: 'install --profile audio-pulse', 2: 'install --profile audio-pipewire', 4: 'check'}[index]
+                offline = 'python3 scripts/qualification-packages.py ' + replacement
+                self.assertEqual(block.count(offline), 1)
+                block = block.replace(offline, installs[index])
             self.assertEqual(hashlib.sha256(block.encode()).hexdigest(), entry['sha256'], entry['name'])
             self.assertNotIn('- name: '+entry['name']+'\n', job(ci, 'flutter-desktop'))
             positions.append(target.index('- name: '+entry['name']+'\n'))
@@ -47,7 +59,7 @@ class QualificationSplit(unittest.TestCase):
         ci = (ROOT/'.github/workflows/ci.yml').read_text()
         qualification = job(ci, 'linux-qualification')
         self.assertIn("if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'", qualification)
-        self.assertIn('needs: [flutter-desktop]', qualification)
+        self.assertIn('needs: [flutter-desktop, qualification-packages]', qualification)
         release = job(ci, 'release-layout')
         self.assertIn('needs: [qualification-contract, linux-qualification, rust,', release)
         self.assertIn('if: always() && !cancelled()', release)

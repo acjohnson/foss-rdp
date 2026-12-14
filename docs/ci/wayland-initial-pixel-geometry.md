@@ -97,3 +97,13 @@ Network/lock bounds, no automatic retries, fatal setup failures, all test bodies
 and the 20-minute job ceiling remain unchanged. This supersedes the initial 120s
 install/four-minute step budget above; actual setup durations must still be
 validated on the pinned image rather than assumed.
+
+### Superseding mitigation: prepared dependency artifact
+
+The install-budget approach above is replaced by the
+[offline dependency artifact](qualification-dependency-artifact.md). Live package
+resolution/download is performed once in an isolated preparation job and cached
+against the exact image/contract. Qualification and internal audio setup consume
+checksummed local transactions with network disabled; they no longer compete for
+mirror downloads. Earlier time-budget descriptions are investigation history,
+not the current dependency delivery mechanism.

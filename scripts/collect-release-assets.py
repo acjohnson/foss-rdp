@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 import re
 
-EVIDENCE = {'resolved-cargo-lock', 'm4-stream-baseline', 'macos-linux-release-evidence',
+EVIDENCE = {'qualification-dependency-packages', 'resolved-cargo-lock', 'm4-stream-baseline', 'macos-linux-release-evidence',
             'ios-linux-release-evidence', 'macos-native-linux-evidence', 'client-screenshots', 'client-timing-evidence',
             'linux-audio-evidence', 'client-reconnect-evidence', 'android-build-diagnostics', 'rust-gl-reference', 'rust-viewer-evidence', 'encoder-tuning-evidence', 'encoder-parallelism-evidence', 'encoder-frame-skip-evidence', 'encoder-byte-budget-evidence', 'rust-decode-window-evidence', 'rust-frame-aware-evidence', 'qualification-shadow-evidence'}
 EVIDENCE |= {'qualification-shadow-evidence-' + name for name in (

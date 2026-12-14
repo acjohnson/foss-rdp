@@ -1,0 +1,71 @@
+# Offline qualification dependency artifact
+
+Qualification runners must not resolve or download OS packages from live mirrors.
+The previous per-runner APT/time-budget approach is superseded by a prepared,
+checksummed dependency artifact.
+
+## Preparation and reuse
+
+A separate `qualification-packages` job runs on the same Ubuntu 24.04 hosted image
+as the native artifact producer and qualification consumers. It selects using the
+same whole-PR planner; a no-work selection does not download/prepare dependencies.
+
+On a cache miss it resolves and downloads an APT transaction once, records SHA256
+checksums, package requests, image/version/architecture and a hash of the complete
+installed dpkg baseline, and **actually installs that transaction offline** to
+verify it. It then prepares and validates the next audio transaction against the
+resulting state. The three profiles are:
+
+1. Base: graphics, Flutter GTK, X11 tooling, PipeWire development dependencies.
+2. Audio PulseAudio: the original first audio acceptance daemon/tools.
+3. Audio PipeWire-Pulse: the original second daemon configuration.
+
+Audio profiles remain sequential because PulseAudio and PipeWire-Pulse package
+sets may conflict. Do not flatten them into an unverified simultaneous install.
+The preparation runner is disposable and runs no benchmark comparisons.
+
+Cache keys include exact hosted-image version/architecture and the preparation
+script hash (which includes package requests). No broad restore keys permit a
+nearby image or old contract. Changes to the runner image or package contract
+therefore rebuild the bundle. Cached files are published as the workflow's
+`qualification-dependency-packages` artifact. A first build still depends on
+mirrors, but that dependency is isolated to one preparation job, not nine test
+runners. Subsequent cache hits bypass mirror access entirely. GitHub may evict
+caches; an evicted bundle is rebuilt, never silently approximated.
+
+## Consumption
+
+Active qualification runners download the same artifact. Before installing,
+`qualification-packages.py` requires an exact baseline and checksum/file-inventory
+match. Missing/corrupt files, mismatched images, changed package requests or missing
+installed requirements fail closed. A baseline mismatch requires regeneration,
+not relaxing verification or fetching extra packages on the test runner.
+
+APT consumes local `.deb` files with **`--no-download` inside an isolated network
+namespace (`unshare --net`)**. It cannot fall back to a mirror. Local installation
+still configures system packages; this is a portable package artifact rather than
+a full VM snapshot, and no claim of zero installation CPU time is made. Existing
+job ceilings remain emergency safeguards, not the dependency distribution design.
+
+The audio test setup lines now apply their prepared profiles offline; the renderer
+setup line verifies the prepared package contract. Every original measurement,
+fixture, threshold, horizon, repetition and test assertion remains intact. SHA256
+preservation tests normalize only those three specifically reviewed provisioning
+substitutions in addition to existing IDs/conditions.
+
+The dependency artifact is explicitly excluded from release inventory. Failures in
+preparation prevent the qualification matrix from succeeding; inventory still
+requires the complete matrix. No package failure is accepted as a benchmark pass.
+
+## Scope and validation
+
+This change covers the nine qualification runners, including their internal audio
+and renderer provisioning. Other build jobs' dependency installation is not yet
+migrated. It does not introduce Docker privileges or change graphics/audio test
+isolation; the tests still run directly on hosted VMs.
+
+Local tests cover exact baseline/package matching, checksum changes/missing/extra
+files, enforced offline invocation, separate audio profiles, and workflow wiring.
+Full CI must verify fresh preparation, local installation and all 35 real steps.
+A later cache-hit run must establish observed reuse; do not infer successful cache
+reuse from the existence of the YAML cache key alone.
