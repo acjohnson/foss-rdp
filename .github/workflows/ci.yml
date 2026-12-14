@@ -179,7 +179,8 @@ jobs:
           (
             set -e
             cc -Wall -Wextra -Werror -O2 tools/x264-helper/main.c -o target/x264-helper $(pkg-config --cflags --libs x264)
-            xvfb-run -a -s '-screen 0 3840x2400x24 -extension DAMAGE' python3 scripts/probe-oversized-stream.py \
+            # Keep Xvfb alive when the first capture releases its last X client.
+            xvfb-run -a -s '-noreset -screen 0 3840x2400x24 -extension DAMAGE' python3 scripts/probe-oversized-stream.py \
               --x264-helper target/x264-helper --output baseline-results/x264-live
           ) 2>&1 | tee /tmp/x264-live.log || {
             tail -c 4000 baseline-results/x264-live/1920x1200.log >> /tmp/x264-live.log || true
