@@ -122,11 +122,38 @@ impl EncoderSlices {
         }
     }
 }
+/// Codec-internal rate-control skips, independent of unchanged capture or
+/// stale-frame congestion dropping. Enabled preserves the legacy default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EncoderFrameSkip {
+    #[default]
+    Enabled,
+    Disabled,
+}
+impl std::str::FromStr for EncoderFrameSkip {
+    type Err = &'static str;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "enabled" => Ok(Self::Enabled),
+            "disabled" => Ok(Self::Disabled),
+            _ => Err("encoder frame skip must be enabled or disabled"),
+        }
+    }
+}
+impl EncoderFrameSkip {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Enabled => "enabled",
+            Self::Disabled => "disabled",
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EncoderTuning {
     pub usage: EncoderUsage,
     pub threads: EncoderThreads,
     pub slices: EncoderSlices,
+    pub frame_skip: EncoderFrameSkip,
 }
 
 /// Software H.264 encoder (OpenH264).
@@ -169,6 +196,7 @@ impl OpenH264Encoder {
                 EncoderUsage::Screen => UsageType::ScreenContentRealTime,
             })
             .num_threads(tuning.threads.count())
+            .skip_frames(tuning.frame_skip == EncoderFrameSkip::Enabled)
             .complexity(match preset {
                 EncoderPreset::Balanced => Complexity::Medium,
                 EncoderPreset::Fast => Complexity::Low,
@@ -378,6 +406,58 @@ mod tests {
     }
 
     #[test]
+    fn disabled_codec_skipping_delivers_each_input_and_refresh() {
+        assert_eq!(EncoderFrameSkip::default(), EncoderFrameSkip::Enabled);
+        for skip in [EncoderFrameSkip::Enabled, EncoderFrameSkip::Disabled] {
+            assert_eq!(skip.name().parse::<EncoderFrameSkip>().unwrap(), skip);
+        }
+        for bad in ["0", "false", "off", "", "auto"] {
+            assert!(bad.parse::<EncoderFrameSkip>().is_err());
+        }
+        for (threads, slices) in [
+            (EncoderThreads::Auto, EncoderSlices::Single),
+            (EncoderThreads::Two, EncoderSlices::Two),
+        ] {
+            let mut encoder = OpenH264Encoder::with_tuning(
+                120,
+                100_000,
+                EncoderPreset::Balanced,
+                EncoderTuning {
+                    threads,
+                    slices,
+                    frame_skip: EncoderFrameSkip::Disabled,
+                    ..EncoderTuning::default()
+                },
+            )
+            .unwrap();
+            let mut decoder = OpenH264Decoder::new().unwrap();
+            for i in 0..12 {
+                let mut frame = solid_frame(i * 17, i * 13, i * 11, u64::from(i) * 8333);
+                frame.width = 320;
+                frame.height = 192;
+                frame.stride = 1280;
+                frame.data = [i * 17, i * 13, i * 11, 255].repeat(320 * 192);
+                if i == 6 {
+                    encoder.force_keyframe();
+                }
+                let encoded = encoder
+                    .encode(&frame)
+                    .unwrap()
+                    .expect("no codec-internal skip");
+                let decoded = decoder.decode(&encoded).unwrap();
+                assert_eq!(
+                    (decoded.width, decoded.height, decoded.timestamp_us),
+                    (320, 192, frame.timestamp_us)
+                );
+                if i == 6 {
+                    assert!(encoded.key_frame);
+                    OpenH264Decoder::new().unwrap().decode(&encoded).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn fixed_slices_decode_refresh_and_reconfigure_geometry() {
         for slices in [EncoderSlices::Two, EncoderSlices::Four] {
             assert_eq!(slices.name().parse::<EncoderSlices>().unwrap(), slices);
@@ -434,7 +514,8 @@ mod tests {
             EncoderTuning {
                 usage: EncoderUsage::Camera,
                 threads: EncoderThreads::Auto,
-                slices: EncoderSlices::Single
+                slices: EncoderSlices::Single,
+                frame_skip: EncoderFrameSkip::Enabled
             }
         );
         assert!("other".parse::<EncoderUsage>().is_err());

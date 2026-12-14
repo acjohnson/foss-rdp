@@ -16,6 +16,7 @@ OPTIONS:
       --fps N                 Frames per second, 1–240 (default 30)
       --encoder-preset NAME   balanced (default) or fast; fast trades compression for CPU
       --encoder-usage NAME    camera (default) or screen; experimental software tuning
+      --encoder-frame-skip X  enabled (default) or disabled; codec skips only
       --encoder-slices N      single (default), 2 or 4 fixed slices; experimental
       --encoder-threads N     auto (default), 1, 2 or 4 requested threads
       --bitrate BPS           H.264 bitrate in bits/sec (default 8000000)
@@ -98,6 +99,11 @@ const SPECS: &[OptionSpec] = &[
     },
     OptionSpec {
         name: "encoder-usage",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "encoder-frame-skip",
         short: None,
         takes_value: true,
     },
@@ -213,6 +219,11 @@ where
         _ => return Err("--encoder-preset must be balanced or fast".into()),
     };
     let encoder_tuning = foss_rdp_core::codec::openh264::EncoderTuning {
+        frame_skip: args
+            .value("encoder-frame-skip")
+            .unwrap_or("enabled")
+            .parse()
+            .map_err(|e| format!("--{e}"))?,
         slices: args
             .value("encoder-slices")
             .unwrap_or("single")
@@ -491,6 +502,20 @@ mod tests {
         for value in ["0", "3", "-1", "65536", "no"] {
             assert!(config(&["--encoder-threads", value], &[]).is_err());
         }
+        for skip in ["enabled", "disabled"] {
+            assert_eq!(
+                config(&["--encoder-frame-skip", skip], &[])
+                    .unwrap()
+                    .encoder_tuning
+                    .frame_skip
+                    .name(),
+                skip
+            );
+        }
+        for skip in ["false", "0", "off", "", "auto"] {
+            assert!(config(&["--encoder-frame-skip", skip], &[]).is_err());
+        }
+        assert!(config(&["--encoder-frame-skip"], &[]).is_err());
         for slices in ["single", "2", "4"] {
             assert_eq!(
                 config(&["--encoder-slices", slices], &[])

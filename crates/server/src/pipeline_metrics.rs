@@ -66,25 +66,54 @@ pub struct PipelineMetrics {
     pub native_skipped: u64,
     pub unchanged_skipped: u64,
     pub encoded: u64,
+    pub encoded_bytes: u64,
     pub keyframes: u64,
 }
-impl Drop for PipelineMetrics {
-    fn drop(&mut self) {
-        tracing::info!(
-            "M4_PIPELINE_JSON {}",
-            json!({"schema_version": 1,
+impl PipelineMetrics {
+    pub fn json(&self) -> Value {
+        json!({"schema_version": 1,
             "capture_attempts": self.attempts, "native_damage_skipped": self.native_skipped,
             "unchanged_skipped": self.unchanged_skipped, "encoded_frames": self.encoded,
+            "encoded_bytes": self.encoded_bytes, "codec_skipped": self.encode.count.saturating_sub(self.encoded),
             "keyframes": self.keyframes, "capture_or_damage_poll": self.capture.json(),
             "pixel_compare": self.compare.json(), "encode": self.encode.json(),
             "queue_reservation_wait": self.admission.json()})
-        );
+    }
+}
+impl Drop for PipelineMetrics {
+    fn drop(&mut self) {
+        tracing::info!("M4_PIPELINE_JSON {}", self.json());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codec_skips_and_payload_bytes_are_separate_from_capture_suppression() {
+        let mut metrics = PipelineMetrics {
+            attempts: 8,
+            native_skipped: 3,
+            unchanged_skipped: 2,
+            encoded: 2,
+            encoded_bytes: 1234,
+            capture: Histogram::default(),
+            compare: Histogram::default(),
+            encode: Histogram::default(),
+            admission: Histogram::default(),
+            keyframes: 0,
+        };
+        for _ in 0..3 {
+            metrics.encode.observe(Duration::from_micros(100));
+        }
+        let row = metrics.json();
+        assert_eq!(row["encode"]["samples"], 3);
+        assert_eq!(row["codec_skipped"], 1);
+        assert_eq!(row["encoded_frames"], 2);
+        assert_eq!(row["encoded_bytes"], 1234);
+        assert_eq!(row["native_damage_skipped"], 3);
+        assert_eq!(row["unchanged_skipped"], 2);
+    }
     #[test]
     fn histogram_is_bounded_and_empty_is_not_zero_latency() {
         let mut h = Histogram::default();
