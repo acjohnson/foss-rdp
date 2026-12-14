@@ -28,7 +28,12 @@ def record(path, prefix):
     return json.loads(matches[-1]) if matches else None
 
 
-def run():
+def run(root=None, pacings=None, rates=None, modes=None, max_fps=120, skip_live=False):
+    global ROOT
+    if root is not None: ROOT = Path(root)
+    if pacings is not None: reporter.PACINGS = tuple(pacings)
+    if rates is not None: reporter.RATES = tuple(rates)
+    if modes is not None: reporter.MODES = tuple(modes)
     ROOT.mkdir(exist_ok=True)
     corpus = ROOT/'corpus.json'
     S.run([FEED,'make',str(corpus)],check=True,timeout=40)
@@ -83,7 +88,7 @@ def run():
                 server=launch([FEED,'serve',str(corpus),rate],out/'feed.log')
                 port=helpers.wait(lambda:re.search(r'DECODE_FEED_READY (\d+)',(out/'feed.log').read_text()))[1]
                 viewer_env=dict(env,FOSS_RDP_RUST_RENDERER=mode,FOSS_RDP_RUST_PACING=pacing,FOSS_RDP_RUST_PROBE_PROGRESS='1')
-                viewer=launch(['target/release/foss-rdp-client','--host','127.0.0.1','--port',port,'--view-only'],out/'viewer.log',viewer_env)
+                viewer=launch(['target/release/foss-rdp-client','--host','127.0.0.1','--port',port,'--view-only','--max-fps',str(max_fps)],out/'viewer.log',viewer_env)
                 before=live.cpu(viewer.pid);started=time.monotonic()
                 window=helpers.wait(lambda:S.run(['xdotool','search','--name','foss-rdp.*127.0.0.1:'+port],env=env,capture_output=True,text=True,timeout=5).stdout.strip().splitlines())[-1]
                 tool(env,'windowmove',window,'0','0');tool(env,'windowfocus',window)
@@ -96,13 +101,23 @@ def run():
                 for x,y,color in [(100,100,[34,102,170]),(1180,100,[170,68,34]),(100,620,[34,170,102]),(1180,620,[170,34,170]),(640,360,[161,40,80])]:
                     rgb=list(pixels[(y*1280+x)*4:][:3]);assert all(abs(a-b)<=12 for a,b in zip(rgb,color)),(mode,rate,pacing,x,y,rgb,color)
                 S.run(['import','-window','root',str((out/'final.png').resolve())],env=env,check=True,timeout=5)
+                if pacing == 'frame-aware' and mode != 'software':
+                    # No new access units: retained texture must survive resize.
+                    tool(env,'windowsize','--sync',window,'960','540')
+                    time.sleep(.2)
+                    resized=S.run(['import','-window','root','-depth','8','rgba:-'],env=env,capture_output=True,check=True,timeout=5).stdout
+                    for x,y,color in [(100,100,[34,102,170]),(1180,100,[170,68,34]),(640,360,[161,40,80])]:
+                        at=((y*3//4)*1280+x*3//4)*4
+                        assert all(abs(a-b)<=12 for a,b in zip(resized[at:at+3],color)),('idle-resize',mode)
+                    tool(env,'windowsize','--sync',window,'1280','720')
+                quit_started=time.monotonic()
                 tool(env,'keydown','--window',window,'ctrl+alt+shift+q')
                 try:viewer.wait(timeout=8)
                 finally:tool(env,'keyup','ctrl+alt+shift+q')
                 assert viewer.returncode==0,(out/'viewer.log').read_text()[-4000:]
                 server.wait(timeout=8);assert server.returncode==0,(out/'feed.log').read_text()[-4000:]
                 row=record(out/'viewer.log','RUST_VIEWER_TIMING');assert row
-                row.update(round=round_,offered_rate=rate,corpus_sha256=digest,sender=sender,viewer_cpu_seconds=cpu_seconds,cpu_sample_seconds=cpu_elapsed)
+                row.update(viewer_max_fps=max_fps,quit_seconds=time.monotonic()-quit_started,round=round_,offered_rate=rate,corpus_sha256=digest,sender=sender,viewer_cpu_seconds=cpu_seconds,cpu_sample_seconds=cpu_elapsed)
                 rows.append(row);(out/'report.json').write_text(json.dumps(row,indent=2)+'\n')
                 assert hashlib.sha256(corpus.read_bytes()).hexdigest()==digest
         result=reporter.summarize(rows)
@@ -111,7 +126,7 @@ def run():
         # Independent live check with the byte-budget-qualified profile, not a
         # server tuning experiment and not an identical-frame replay.
         live_rows=[]
-        for pacing in reporter.PACINGS:
+        for pacing in (() if skip_live else reporter.PACINGS):
             group=live.run(120,'camera','2',ROOT/'live'/pacing,list(reporter.MODES),'2','disabled',notice=False,bitrate=7_000_000,pacing=pacing)
             live_rows.extend(group)
             print('::notice::Rust decode-window live '+json.dumps([dict(backend=r['backend'],pacing=r['pacing'],decoded_hz=r['decoded_during_loop_hz'],consumed_hz=r['unique_frame_consumption_hz'],viewer_cpu=r['viewer_cpu_core_equivalents'],server_cpu=r['server_cpu_core_equivalents'],window_us=r['stages']['window_update_including_pacing']['mean_us'],pack_us=r['stages']['rgba_pack']['mean_us']) for r in group]))

@@ -27,10 +27,16 @@ def summarize(rows):
         for cadence, samples in [(native['successful_decode_cadence'], COUNT), (row['consumption_cadence'], row['unique_frames'])]:
             if cadence['samples'] != samples or not math.isfinite(cadence['interval_hz']) or cadence['interval_hz'] <= 0 or not math.isclose(cadence['interval_hz'], (samples-1)/cadence['span_seconds'], rel_tol=1e-8):
                 raise ValueError('invalid first/last cadence')
+        if row['pacing'] == 'frame-aware' and row['consumption_cadence']['interval_hz'] > row.get('viewer_max_fps',120)*1.03:
+            raise ValueError('frame-aware consumption exceeded requested cap')
         for name in ('mailbox_poll', 'rgba_pack', 'window_update_including_pacing', 'gl_present_submission', 'loop_including_input'):
             d = row['stages'][name]
             if d['samples'] < 0 or (d['samples'] and (not math.isfinite(d['mean_us']) or d['mean_us'] < 0)):
                 raise ValueError('invalid stage measurement')
+        if row['pacing'] in ('target-cached', 'frame-aware') and row['stages']['stale_repacks'] != 0:
+            raise ValueError('cached path repacked unchanged pixels')
+        if row['backend'] == 'software' and row['pacing'] in ('target-cached', 'frame-aware') and row['stages']['rgba_pack']['samples'] != row['unique_frames']:
+            raise ValueError('fresh software pixels not packed exactly once')
         if row['stages']['window_update_including_pacing']['samples'] < row['unique_frames']:
             raise ValueError('missing window stage observations')
         if row['gl_cleanup'] != ('not_applicable' if row['backend'] == 'software' else 'closed_on_owner_before_window'):

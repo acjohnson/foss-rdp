@@ -616,6 +616,38 @@ jobs:
           path: rust-decode-window-results/
           if-no-files-found: warn
 
+      - name: Rust frame-aware pacing and cache-only controls
+        if: runner.os == 'Linux'
+        timeout-minutes: 12
+        run: |
+          set -o pipefail
+          python3 -u scripts/test-rust-frame-aware.py 2>&1 | tee /tmp/rust-frame-aware.log || {
+            scripts/ci-failure-tail.sh /tmp/rust-frame-aware.log
+            exit 1
+          }
+      - name: Frame-aware Rust reconnect, resize, input and teardown
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        env:
+          FOSS_RDP_TEST_FRONTENDS: rust
+          FOSS_RDP_RUST_PACING: frame-aware
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -o pipefail
+          for backend in software gl-rgba gl-yuv; do
+            FOSS_RDP_RUST_RENDERER=$backend python3 scripts/test-client-reconnect.py | sed 's/^::notice::/Frame-aware functional: /'
+            FOSS_RDP_RUST_RENDERER=$backend python3 scripts/test-client-reconnect.py --retain | sed 's/^::notice::/Frame-aware functional: /'
+            mkdir -p rust-frame-aware-results/reconnect/$backend
+            cp -r client-reconnect-results/restart client-reconnect-results/retained rust-frame-aware-results/reconnect/$backend/
+          done
+      - name: Upload Rust frame-aware evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-frame-aware-evidence
+          path: rust-frame-aware-results/
+          if-no-files-found: warn
+
       - name: Controlled no-skip parallel byte-budget qualification
         if: runner.os == 'Linux'
         timeout-minutes: 8
@@ -630,11 +662,13 @@ jobs:
             scripts/ci-failure-tail.sh encoder-byte-budget-results/audit-short.log
             exit 1
           }
-          python3 scripts/encoder-byte-budget-report.py encoder-byte-budget-results
+          python3 scripts/encoder-byte-budget-report.py encoder-byte-budget-results | sed 's/^::notice::/Historical baseline: /'
       - name: Live byte-budget controls at 60/90/120
         if: runner.os == 'Linux'
         timeout-minutes: 6
-        run: python3 scripts/test-encoder-byte-budget-live.py
+        run: |
+          set -o pipefail
+          python3 scripts/test-encoder-byte-budget-live.py | sed 's/^::notice::/Historical baseline: /'
       - name: Upload encoder byte-budget evidence
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
@@ -659,7 +693,9 @@ jobs:
       - name: Live software encoder baseline and selected candidate at 60/90/120
         if: runner.os == 'Linux'
         timeout-minutes: 5
-        run: python3 scripts/test-encoder-tuning-live.py
+        run: |
+          set -o pipefail
+          python3 scripts/test-encoder-tuning-live.py | sed 's/^::notice::/Historical baseline: /'
       - name: Upload software encoder tuning evidence
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
@@ -682,7 +718,9 @@ jobs:
       - name: Live fixed-slice baseline and selected candidate at 60/90/120
         if: runner.os == 'Linux'
         timeout-minutes: 5
-        run: python3 scripts/test-encoder-parallelism-live.py
+        run: |
+          set -o pipefail
+          python3 scripts/test-encoder-parallelism-live.py | sed 's/^::notice::/Historical baseline: /'
       - name: Upload encoder parallelism evidence
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
@@ -701,11 +739,13 @@ jobs:
             scripts/ci-failure-tail.sh encoder-frame-skip-results/audit.log
             exit 1
           }
-          python3 scripts/encoder-frame-skip-report.py encoder-frame-skip-results
+          python3 scripts/encoder-frame-skip-report.py encoder-frame-skip-results | sed 's/^::notice::/Historical baseline: /'
       - name: Live frame-skip serial and parallel controls at 60/90/120
         if: runner.os == 'Linux'
         timeout-minutes: 6
-        run: python3 scripts/test-encoder-frame-skip-live.py
+        run: |
+          set -o pipefail
+          python3 scripts/test-encoder-frame-skip-live.py | sed 's/^::notice::/Historical baseline: /'
       - name: Upload encoder frame-skip evidence
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4

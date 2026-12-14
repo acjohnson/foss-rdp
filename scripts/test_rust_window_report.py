@@ -43,3 +43,27 @@ class WindowReportTests(unittest.TestCase):
         for mutate in (lambda r:r[0]['consumption_cadence'].update(interval_hz=float('nan')),lambda r:r[0]['consumption_cadence'].update(interval_hz=200),lambda r:r[0]['sender'].update(offered_rate=60),lambda r:r[0]['stages']['window_update_including_pacing'].update(samples=0),lambda r:r[0].update(viewer_cpu_seconds=0)):
             rows=fixture();mutate(rows)
             with self.assertRaises(ValueError):report.summarize(rows)
+
+    def test_cache_controls_validate_duplicate_work_and_fresh_pack_coverage(self):
+        original = report.PACINGS
+        try:
+            report.PACINGS = ('target', 'target-cached', 'frame-aware')
+            rows = fixture()
+            for row in rows:
+                if row['pacing'] != 'target':
+                    row['stages']['stale_repacks'] = 0
+                    if row['backend'] == 'software':
+                        row['stages']['rgba_pack']['samples'] = row['unique_frames']
+            report.summarize(rows)
+            cached = next(r for r in rows if r['pacing'] == 'target-cached')
+            cached['stages']['stale_repacks'] = 1
+            with self.assertRaises(ValueError): report.summarize(rows)
+            cached['stages']['stale_repacks'] = 0
+            cached['stages']['rgba_pack']['samples'] -= 1
+            with self.assertRaises(ValueError): report.summarize(rows)
+            cached['stages']['rgba_pack']['samples'] += 1
+            frame_aware = next(r for r in rows if r['pacing'] == 'frame-aware')
+            frame_aware['viewer_max_fps'] = 60
+            with self.assertRaises(ValueError): report.summarize(rows)
+        finally:
+            report.PACINGS = original
