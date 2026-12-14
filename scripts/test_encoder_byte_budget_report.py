@@ -1,5 +1,6 @@
 import copy
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 
@@ -47,6 +48,20 @@ class ByteBudgetTests(unittest.TestCase):
                 r['bytes'] = 9600
                 for sample in r['samples']:sample['bytes'] = 200
         self.assertFalse(report.compare_horizons(long, short)['selection']['recommendable'])
+
+    def test_profile_notices_fit_github_annotation_limit(self):
+        long, short = fixture(), fixture(48)
+        for rows in (long, short):
+            for r in rows:
+                if r['threads'] == '2':
+                    for sample in r['samples']:
+                        for metric in ('rgb_mae', 'edge_gradient_mae', 'ink_rgb_mae'):sample[metric] = 100
+        profiles = report.notice_profiles(report.compare_horizons(long, short))
+        self.assertEqual(len(profiles), 5)
+        for profile in profiles:
+            self.assertLess(len(json.dumps(profile, separators=(',', ':'))), 3800)
+        bad = next(p for p in profiles if p['threads'] == '2')
+        self.assertTrue(bad['horizons']['long']['gates']['against_current_default']['unique_reasons'])
 
     def test_no_candidate_passes_is_explicit_diagnostic(self):
         rows = fixture()

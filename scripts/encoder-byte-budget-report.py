@@ -78,11 +78,29 @@ def compare_horizons(long_rows, short_rows):
     return dict(selection=select(summaries), configurations=summaries, short=short, long=long, endpoint='both 48/240 input horizons, both fixtures and serial references must pass; Quality-mode bitrate is not a hard cap; no default switch')
 
 
+def notice_profiles(result):
+    profiles = []
+    for config in result['configurations']:
+        item = {k:config[k] for k in ('threads', 'slices', 'frame_skip', 'bitrate_bps', 'quality_coverage_bytes_pass', 'worst_reference_fixture_ratio')}
+        item['horizons'] = {}
+        for horizon in ('short', 'long'):
+            c = next(c for c in result[horizon]['configurations'] if identity(c) == identity(config))
+            gates = {}
+            for name, gate in c['gates'].items():
+                # De-duplicate round labels for concise notices only; raw full
+                # comparisons retain every round and common-input quality mean.
+                reasons = sorted({r.split('/')[0]+': '+r.split(': ', 1)[1] for r in gate['reasons']})
+                gates[name] = dict(eligible=gate['eligible'], ratio=gate['ratio'], unique_reasons=reasons)
+            item['horizons'][horizon] = dict(measurements=c['measurements'], gates=gates)
+        profiles.append(item)
+    return profiles
+
+
 if __name__ == '__main__':
     root = Path(sys.argv[1])
     result = compare_horizons(json.loads((root/'matrix.json').read_text()), json.loads((root/'matrix-short.json').read_text()))
     (root/'comparison.json').write_text(json.dumps(result, indent=2)+'\n')
     (root/'selection.json').write_text(json.dumps(result['selection'], indent=2)+'\n')
-    for horizon in ('short', 'long'):
-        print('::notice::Encoder byte-budget '+horizon+' matrix '+json.dumps(result[horizon]['configurations']))
+    for profile in notice_profiles(result):
+        print('::notice::Encoder byte-budget profile '+json.dumps(profile, separators=(',', ':')))
     print('::notice::Encoder byte-budget selection '+json.dumps(result['selection']))

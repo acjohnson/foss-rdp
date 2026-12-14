@@ -460,6 +460,13 @@ OpenH264 complexity; `balanced` remains the default. Fast may trade compression
 quality/efficiency for speed and does not guarantee a target frame rate. See the
 [M4 preset comparison](M4.md#opt-in-software-encoder-effort-control).
 
+A no-skip parallel opt-in (`--encoder-threads 2 --encoder-slices 2
+--encoder-frame-skip disabled --bitrate 7000000`) passes the controlled
+short/long fixture quality and relative-byte gates while retaining encoder
+parallelism gains. It is not the default, a hard7Mbit/s network cap, or a120fps
+claim; decode and window-consumption rates remain distinct. See the
+[byte-budget qualification and reproduction](docs/software-encoder-byte-budget.md).
+
 An **opt-in Linux native texture prototype** can be built with
 `--dart-define=FOSS_RDP_NATIVE_TEXTURE=true`. It bypasses Dart pixel copies and
 per-frame UI-image creation but still uploads CPU pixels through Flutter. It is
