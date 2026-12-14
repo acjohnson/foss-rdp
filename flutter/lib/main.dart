@@ -16,6 +16,11 @@ import 'pointer_buttons.dart';
 import 'pointer_position.dart';
 import 'remote_scroll_region.dart';
 
+const buildVersion = String.fromEnvironment(
+  'FOSS_RDP_BUILD_VERSION',
+  defaultValue: 'development (unversioned)',
+);
+
 void main() => runApp(const FossRdpApp());
 
 class FossRdpApp extends StatelessWidget {
@@ -142,6 +147,8 @@ class _ConnectPageState extends State<ConnectPage> {
                         color: colors.onSurfaceVariant,
                       ),
                     ),
+                    const SizedBox(height: 8),
+                    const SelectableText('foss-rdp $buildVersion'),
                     const SizedBox(height: 28),
                     TextFormField(
                       controller: _hostController,

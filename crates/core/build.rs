@@ -1,4 +1,40 @@
+use std::path::Path;
+use std::process::Command;
+
+fn git(args: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(args).output().ok()?;
+    output.status.success().then_some(())?;
+    Some(String::from_utf8(output.stdout).ok()?.trim().to_owned())
+}
+
+fn stamp_build() {
+    println!("cargo:rerun-if-env-changed=GITHUB_ACTIONS");
+    // Track a detached HEAD and the ref it may point to (including worktrees).
+    let reference = git(&["symbolic-ref", "-q", "HEAD"]);
+    for name in [Some("HEAD"), Some("packed-refs"), reference.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(path) = git(&["rev-parse", "--path-format=absolute", "--git-path", name])
+            .filter(|path| Path::new(path).exists())
+        {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    let commit = git(&["rev-parse", "--verify", "HEAD"]);
+    assert!(
+        commit.is_some() || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true"),
+        "GitHub release builds must have a readable source commit"
+    );
+    let short = commit
+        .as_deref()
+        .and_then(|sha| sha.get(..12))
+        .unwrap_or("unknown");
+    println!("cargo:rustc-env=FOSS_RDP_BUILD_COMMIT={short}");
+}
+
 fn main() {
+    stamp_build();
     println!("cargo:rerun-if-changed=src/render/native_gl.c");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
         && std::env::var_os("CARGO_FEATURE_NATIVE_GL").is_some()

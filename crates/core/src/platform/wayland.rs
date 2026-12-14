@@ -74,6 +74,38 @@ fn portal_runtime() -> Result<&'static Runtime, String> {
         .map_err(Clone::clone)
 }
 
+// zbus proxy destruction may enqueue removal of a D-Bus match rule by
+// spawning a Tokio task. Keep the runtime entered through actual field drop,
+// not just through Session::close(), even on synchronous capture threads.
+struct PortalResource<T> {
+    runtime: &'static Runtime,
+    resource: Option<T>,
+}
+
+impl<T> PortalResource<T> {
+    fn new(runtime: &'static Runtime, resource: T) -> Self {
+        Self {
+            runtime,
+            resource: Some(resource),
+        }
+    }
+}
+
+impl<T> std::ops::Deref for PortalResource<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.resource.as_ref().expect("portal resource is live")
+    }
+}
+
+impl<T> Drop for PortalResource<T> {
+    fn drop(&mut self) {
+        let _entered = self.runtime.enter();
+        drop(self.resource.take());
+    }
+}
+
 /// Open a portal ScreenCast session, including the OS consent flow.
 pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
     let runtime = portal_runtime().map_err(failed)?;
@@ -139,6 +171,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
         .map_err(|_| CaptureError::Failed(format!("portal timed out while {phase}")))?
     })?;
 
+    let session = PortalResource::new(runtime, session);
     let shared = Arc::new((Mutex::new(None), Condvar::new()));
     let worker_shared = Arc::clone(&shared);
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
@@ -505,7 +538,7 @@ struct WaylandCapture {
     stop: Arc<std::sync::atomic::AtomicBool>,
     runtime: &'static Runtime,
     watch: PortalWatch,
-    session: Arc<ashpd::desktop::Session<Screencast>>,
+    session: PortalResource<Arc<ashpd::desktop::Session<Screencast>>>,
     monitor: Option<WaylandMonitor>,
     width: u32,
     height: u32,
@@ -635,8 +668,8 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
     })?;
     Ok(Box::new(PortalInput {
         runtime,
-        portal,
-        session,
+        portal: PortalResource::new(runtime, portal),
+        session: PortalResource::new(runtime, session),
         stream_id,
         width,
         height,
@@ -647,8 +680,9 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
 
 struct PortalInput {
     runtime: &'static Runtime,
-    portal: ashpd::desktop::remote_desktop::RemoteDesktop,
-    session: Arc<ashpd::desktop::Session<ashpd::desktop::remote_desktop::RemoteDesktop>>,
+    portal: PortalResource<ashpd::desktop::remote_desktop::RemoteDesktop>,
+    session:
+        PortalResource<Arc<ashpd::desktop::Session<ashpd::desktop::remote_desktop::RemoteDesktop>>>,
     stream_id: u32,
     width: f64,
     height: f64,
@@ -838,6 +872,23 @@ fn input_failed(error: impl std::fmt::Display) -> InputError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn portal_resource_drops_with_tokio_entered_on_sync_thread() {
+        struct NeedsRuntime;
+        impl Drop for NeedsRuntime {
+            fn drop(&mut self) {
+                std::mem::drop(tokio::spawn(async {}));
+            }
+        }
+
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        drop(super::PortalResource::new(
+            super::portal_runtime().unwrap(),
+            NeedsRuntime,
+        ));
+        assert!(tokio::runtime::Handle::try_current().is_err());
+    }
+
     use super::*;
 
     #[test]
