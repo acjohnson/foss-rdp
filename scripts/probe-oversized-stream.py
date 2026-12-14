@@ -17,18 +17,23 @@ def load(name):
     return module
 
 
-def run(server, output):
+def run(server, output, x264_helper=None):
     measure = load('measure-stream')
     pipeline = load('pipeline-report')
     output.mkdir(parents=True, exist_ok=True)
     results = []
-    for cap, expected in [(None, (3456, 2160)), ('1920x1200', (1920, 1200))]:
+    sizes = [(None, (3456, 2160)), ('1920x1200', (1920, 1200))]
+    for cap, expected in sizes[-1:] if x264_helper else sizes:
         name = cap or 'codec-limit'
         log_path = output / f'{name}.log'
         command = [str(server.resolve()), '--host', '127.0.0.1', '--port', '0',
                    '--capture-backend', 'x11', '--no-input', '--no-audio', '--fps', '60',
-                   '--encoder-threads', '2', '--encoder-slices', '2',
-                   '--encoder-frame-skip', 'disabled', '--bitrate', '7000000']
+                   '--bitrate', '7000000']
+        if x264_helper:
+            command += ['--encoder', 'x264', '--x264-helper', str(x264_helper.resolve())]
+        else:
+            command += ['--encoder-threads', '2', '--encoder-slices', '2',
+                        '--encoder-frame-skip', 'disabled']
         if cap:
             command += ['--max-video-size', cap]
         stop = threading.Event()
@@ -67,6 +72,11 @@ def run(server, output):
                 actual = (delivery['stream']['width'], delivery['stream']['height'])
                 if actual != expected or stages['source_size'] != [3840, 2400] or delivery['video_frames'] < 2:
                     raise RuntimeError(f'expected live resized stream {expected}, got {delivery}, {stages}')
+                if x264_helper:
+                    reconnect = measure.measure_connection('127.0.0.1', port, 0, 2, 0.5, 10)
+                    if not delivery['first_frame_key'] or not reconnect['first_frame_key']:
+                        raise RuntimeError('x264 must start and reconnect with a keyframe')
+                    delivery['reconnect'] = reconnect
                 if stages['scale_and_convert']['samples'] < 2:
                     raise RuntimeError(f'expected fused I420 preparation: {stages}')
             finally:
@@ -98,5 +108,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', type=Path, default=Path('target/release/foss-rdp-server'))
     parser.add_argument('--output', type=Path, default=Path('baseline-results/oversized'))
+    parser.add_argument('--x264-helper', type=Path)
     args = parser.parse_args()
-    run(args.server, args.output)
+    run(args.server, args.output, args.x264_helper)

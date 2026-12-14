@@ -11,6 +11,7 @@ mod frame_policy;
 mod frame_scale;
 mod pipeline_metrics;
 mod resumption;
+mod x264;
 
 use std::env;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -627,6 +628,7 @@ async fn start_stream_with_capture(
     let fps = config.fps;
     let bitrate = config.bitrate;
     let cap = config.max_video_size;
+    let x264 = config.x264.clone();
     let encoder_preset = config.encoder_preset;
     let encoder_tuning = config.encoder_tuning;
 
@@ -652,9 +654,20 @@ async fn start_stream_with_capture(
             let (source_width, source_height) = capture.dimensions();
             let scale = frame_scale::FrameScale::new((source_width, source_height), cap)?;
             let (width, height) = scale.output();
-            let encoder =
-                OpenH264Encoder::with_tuning(fps, bitrate, encoder_preset, encoder_tuning)
-                    .map_err(|e| e.to_string())?;
+            let encoder = match x264.as_deref() {
+                Some((helper, profile)) => StreamEncoder::X264(x264::X264::new(
+                    helper,
+                    profile,
+                    (width, height),
+                    fps,
+                    bitrate,
+                )?),
+                None => StreamEncoder::OpenH264(
+                    OpenH264Encoder::with_tuning(fps, bitrate, encoder_preset, encoder_tuning)
+                        .map(Box::new)
+                        .map_err(|e| e.to_string())?,
+                ),
+            };
             if (width, height) != (source_width, source_height) {
                 info!(
                     source_width,
@@ -677,7 +690,11 @@ async fn start_stream_with_capture(
             };
             enqueue_stream(&tx, stream_info.clone(), &stop_task)
                 .map_err(|_| "connection closed".to_string())?;
-            info!(%session_id, "stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={} slices={} frame_skip={}",encoder_tuning.usage.name(),encoder_tuning.threads.name(),encoder_tuning.slices.name(),encoder_tuning.frame_skip.name());
+            if let Some((_, profile)) = x264.as_deref() {
+                info!(%session_id, encoder="x264", profile, frame_skip="disabled", "stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps");
+            } else {
+                info!(%session_id, "stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={} slices={} frame_skip={}",encoder_tuning.usage.name(),encoder_tuning.threads.name(),encoder_tuning.slices.name(),encoder_tuning.frame_skip.name());
+            }
             Ok((
                 capture,
                 StreamVideo {
@@ -900,8 +917,13 @@ async fn stop_stream(job: &mut Option<StreamJob>) {
 ///
 /// Paced to a fixed frame rate; when the loop falls behind it resets the
 /// schedule instead of bursting (no catch-up stampede after a stall).
+enum StreamEncoder {
+    OpenH264(Box<OpenH264Encoder>),
+    X264(x264::X264),
+}
+
 struct StreamVideo {
-    encoder: OpenH264Encoder,
+    encoder: StreamEncoder,
     scale: frame_scale::FrameScale,
     session_id: String,
 }
@@ -997,14 +1019,25 @@ fn stream_loop(
                 return Ok(None);
             }
             if force_refresh || refresh_due {
-                video.encoder.force_keyframe();
+                match &mut video.encoder {
+                    StreamEncoder::OpenH264(encoder) => encoder.force_keyframe(),
+                    StreamEncoder::X264(encoder) => encoder.force_keyframe(),
+                }
             }
             let encode_at = Instant::now();
-            let input = video.scale.prepare(&frame).map_err(|e| e.to_string())?;
+            let input = match video.encoder {
+                StreamEncoder::OpenH264(_) => video.scale.prepare(&frame),
+                StreamEncoder::X264(_) => video.scale.prepare_planar(&frame).map(Some),
+            }
+            .map_err(|e| e.to_string())?;
             let codec_at = Instant::now();
-            let result = match input {
-                Some(planar) => video.encoder.encode_prepared(planar, pts_us),
-                None => video.encoder.encode(&frame),
+            let result = match (&mut video.encoder, input) {
+                (StreamEncoder::OpenH264(encoder), Some(planar)) => {
+                    encoder.encode_prepared(planar, pts_us)
+                }
+                (StreamEncoder::OpenH264(encoder), None) => encoder.encode(&frame),
+                (StreamEncoder::X264(encoder), Some(planar)) => encoder.encode(planar, pts_us),
+                (StreamEncoder::X264(_), None) => unreachable!("x264 always prepares I420"),
             }
             .map_err(|e| e.to_string())?;
             let finished = Instant::now();
@@ -1217,7 +1250,9 @@ mod tests {
                         drops: drops.clone(),
                     }),
                     StreamVideo {
-                        encoder: OpenH264Encoder::new(30, 1_000_000).unwrap(),
+                        encoder: StreamEncoder::OpenH264(Box::new(
+                            OpenH264Encoder::new(30, 1_000_000).unwrap(),
+                        )),
                         scale: frame_scale::FrameScale::new((16, 16), None).unwrap(),
                         session_id: "lifecycle-test".into(),
                     },

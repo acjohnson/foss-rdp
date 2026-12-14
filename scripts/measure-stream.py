@@ -137,6 +137,7 @@ def measure_connection(host, port, display, duration, ping_interval, timeout):
         encoded_bytes = 0
         video_wire_bytes = 0
         first_frame_ms = None
+        first_frame_key = None
         while time.monotonic() < deadline:
             now = time.monotonic()
             if outstanding is None and now >= next_ping:
@@ -158,6 +159,7 @@ def measure_connection(host, port, display, duration, ping_interval, timeout):
                 last_frame_at = now
                 if first_frame_at is None:
                     first_frame_at = now
+                    first_frame_key = message.get("key_frame") is True
                     first_frame_ms = (now - request_at) * 1000
             elif kind == "pong":
                 if outstanding is not None and message.get("seq") == outstanding[0]:
@@ -191,6 +193,7 @@ def measure_connection(host, port, display, duration, ping_interval, timeout):
             "stream": {"width": width, "height": height, "target_fps": fps, "codec": "h264"},
             "handshake_ms": round(handshake_ms, 3),
             "stream_start_ms": round((stream_at - request_at) * 1000, 3),
+            "first_frame_key": first_frame_key,
             "first_frame_ms": round(first_frame_ms, 3) if first_frame_ms is not None else None,
             "measurement_seconds": round(elapsed, 3),
             "video_frames": frame_count,

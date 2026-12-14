@@ -221,6 +221,11 @@ impl PreparedI420 {
         Self(YUVBuffer::new(width, height))
     }
 
+    /// Tight Y, U and V planes, in wire order for the external encoder.
+    pub fn planes(&self) -> [&[u8]; 3] {
+        [self.0.y(), self.0.u(), self.0.v()]
+    }
+
     pub fn write_rgb_rows(
         &mut self,
         first_row: usize,

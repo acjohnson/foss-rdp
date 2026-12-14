@@ -14,7 +14,9 @@ OPTIONS:
   -a, --addr HOST:PORT        Listen address
       --address HOST:PORT     Listen address
       --fps N                 Frames per second, 1–240 (default 30)
-      --encoder-preset NAME   balanced (default) or fast; fast trades compression for CPU
+      --encoder NAME          openh264 (default) or x264
+      --x264-helper PATH      path to the separately built x264 helper (required for x264)
+      --encoder-preset NAME   OpenH264: balanced (default), fast; x264: ultrafast (default), superfast
       --encoder-usage NAME    camera (default) or screen; experimental software tuning
       --encoder-frame-skip X  enabled (default) or disabled; codec skips only
       --encoder-slices N      single (default), 2 or 4 fixed slices; experimental
@@ -94,6 +96,16 @@ const SPECS: &[OptionSpec] = &[
         takes_value: true,
     },
     OptionSpec {
+        name: "encoder",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "x264-helper",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
         name: "encoder-preset",
         short: None,
         takes_value: true,
@@ -167,6 +179,7 @@ pub struct Config {
     pub bitrate: u32,
     pub max_video_size: Option<(u32, u32)>,
     pub encoder_tuning: foss_rdp_core::codec::openh264::EncoderTuning,
+    pub x264: Option<Box<(std::path::PathBuf, &'static str)>>,
     pub encoder_preset: foss_rdp_core::codec::openh264::EncoderPreset,
     pub name: String,
     pub display: Option<u32>,
@@ -220,10 +233,44 @@ where
     if !(1..=240).contains(&fps) {
         return Err("--fps must be between 1 and 240".into());
     }
-    let encoder_preset = match args.value("encoder-preset").unwrap_or("balanced") {
-        "balanced" => foss_rdp_core::codec::openh264::EncoderPreset::Balanced,
-        "fast" => foss_rdp_core::codec::openh264::EncoderPreset::Fast,
-        _ => return Err("--encoder-preset must be balanced or fast".into()),
+    use foss_rdp_core::codec::openh264::EncoderPreset;
+    let (encoder_preset, x264) = match args.value("encoder").unwrap_or("openh264") {
+        "openh264" => {
+            if args.value("x264-helper").is_some() {
+                return Err("--x264-helper requires --encoder x264".into());
+            }
+            let profile = match args.value("encoder-preset").unwrap_or("balanced") {
+                "balanced" => EncoderPreset::Balanced,
+                "fast" => EncoderPreset::Fast,
+                _ => return Err("OpenH264 --encoder-preset must be balanced or fast".into()),
+            };
+            (profile, None)
+        }
+        "x264" => {
+            let profile = match args.value("encoder-preset").unwrap_or("ultrafast") {
+                "ultrafast" => "ultrafast",
+                "superfast" => "superfast",
+                _ => return Err("x264 --encoder-preset must be ultrafast or superfast".into()),
+            };
+            let helper = args
+                .value("x264-helper")
+                .ok_or("--encoder x264 requires --x264-helper PATH")?;
+            for flag in [
+                "encoder-usage",
+                "encoder-threads",
+                "encoder-slices",
+                "encoder-frame-skip",
+            ] {
+                if args.value(flag).is_some() {
+                    return Err(format!("--{flag} only applies to OpenH264"));
+                }
+            }
+            (
+                EncoderPreset::Balanced,
+                Some(Box::new((helper.into(), profile))),
+            )
+        }
+        _ => return Err("--encoder must be openh264 or x264".into()),
     };
     let encoder_tuning = foss_rdp_core::codec::openh264::EncoderTuning {
         frame_skip: args
@@ -333,6 +380,7 @@ where
         fps,
         bitrate,
         max_video_size,
+        x264,
         encoder_preset,
         encoder_tuning,
         name,
@@ -572,6 +620,27 @@ mod tests {
         assert!(config(&["--encoder-slices"], &[]).is_err());
         assert!(config(&["--encoder-usage", "other"], &[]).is_err());
         assert!(config(&["--encoder-usage"], &[]).is_err());
+    }
+
+    #[test]
+    fn x264_profiles_require_a_helper_and_reject_openh264_options() {
+        let base = ["--encoder", "x264", "--x264-helper", "./x264-helper"];
+        assert_eq!(config(&base, &[]).unwrap().x264.unwrap().1, "ultrafast");
+        assert!(config(&["--encoder", "x264"], &[]).is_err());
+        for extra in [["--encoder-preset", "balanced"], ["--encoder-threads", "2"]] {
+            assert!(config(&[base.as_slice(), &extra].concat(), &[]).is_err());
+        }
+        assert_eq!(
+            config(
+                &[base.as_slice(), &["--encoder-preset", "superfast"]].concat(),
+                &[]
+            )
+            .unwrap()
+            .x264
+            .unwrap()
+            .1,
+            "superfast"
+        );
     }
 
     #[test]
