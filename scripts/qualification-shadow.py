@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conservative PR-wide impact report. NEVER controls workflow execution."""
+"""Conservative PR-wide qualification planner; shadow or explicit selective mode."""
 import argparse
 import json
 import os
@@ -9,10 +9,12 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT/'docs/ci/qualification-families.json'
+FAMILY_NAMES = {'audio','rust-viewer','decode-window','frame-aware','encoder','flutter-pipeline'}
 
 
 def families():
     config = json.loads(CONFIG.read_text())
+    if set(config) != FAMILY_NAMES: raise ValueError('unexpected family IDs')
     moved = json.loads((ROOT/'docs/ci/linux-qualification-move.json').read_text())
     steps = [s for f in config.values() for s in f['steps']]
     if len(steps) != len(set(steps)) or set(steps) != {s['name'] for s in moved['steps']}:
@@ -37,7 +39,7 @@ def classify(path):
         return {'encoder','decode-window','frame-aware','flutter-pipeline'}, 'video codec affects encode and downstream decode/window controls'
     if path == 'crates/core/src/audio.rs' or path.startswith('crates/core/src/audio/'):
         return {'audio','flutter-pipeline'}, 'audio implementation and session/viewer integration'
-    if path in ('crates/client/src/main.rs','crates/client/src/viewer_pacing.rs','crates/client/src/keyboard.rs','crates/client/src/input_map.rs'):
+    if path in ('crates/client/src/viewer_pacing.rs','crates/client/src/keyboard.rs','crates/client/src/input_map.rs'):
         return {'rust-viewer','decode-window','frame-aware','flutter-pipeline'}, 'Rust viewer/input/pacing and shared frontend integration'
     if path.startswith('flutter/lib/') or path.startswith('flutter/linux/'):
         return {'flutter-pipeline'}, 'Flutter viewer/native shell integration'
@@ -94,9 +96,23 @@ def plan(paths, fallback=None):
                 families={k:dict(would_run=k in selected, reason=('direct impact or conservative full fallback' if k in direct else 'prerequisite of selected family' if k in selected else 'no mapped impact (shadow only; still executes)'), requires=v['requires'],steps=v['steps']) for k,v in config.items()})
 
 
+def activate(report, output):
+    if set(report['families']) != FAMILY_NAMES: raise ValueError('unexpected family IDs')
+    report['mode'] = 'selective'
+    report['execution_policy'] = 'Selected families run in full; all unselected steps must be intentionally skipped.'
+    for value in report['families'].values():
+        if type(value['would_run']) is not bool: raise ValueError('selection must be boolean')
+        value['reason'] = value['reason'].replace(' (shadow only; still executes)', '')
+    with open(output,'a') as f:
+        for key,value in report['families'].items():
+            f.write(key+'='+str(value['would_run']).lower()+'\n')
+        f.write('any='+str(any(v['would_run'] for v in report['families'].values())).lower()+'\n')
+
+
 def markdown(report):
-    text = ['## Linux qualification impact — SHADOW ONLY',
-            '**All 35 steps still execute. No test skips are enabled.**','',
+    active = report['mode'] == 'selective'
+    text = ['## Linux qualification impact — '+('SELECTIVE' if active else 'SHADOW ONLY'),
+            ('**Selected families execute completely; unselected steps are intentionally skipped.**' if active else '**All 35 steps still execute. No test skips are enabled.**'),'',
             '| Family | Hypothetical decision | Reason |','|---|---|---|']
     for key, value in report['families'].items():
         text.append(f"| {key} | {'run' if value['would_run'] else 'skip'} | {value['reason']} |")
@@ -111,6 +127,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', default='qualification-shadow-results')
     parser.add_argument('--force-full', action='store_true')
+    parser.add_argument('--activate', action='store_true', help='emit family decisions for reviewed workflow gates')
     args = parser.parse_args()
     paths, merge_base, fallback = [], None, None
     try:
@@ -125,14 +142,16 @@ def main():
         fallback = 'diff unavailable or uncertain: '+type(error).__name__+'; full suite'
     report = plan(paths, fallback)
     report['merge_base'] = merge_base
+    if args.activate:
+        activate(report, os.environ['GITHUB_OUTPUT'])
     out = Path(args.output); out.mkdir(parents=True,exist_ok=True)
     (out/'report.json').write_text(json.dumps(report,indent=2,ensure_ascii=True)+'\n')
     summary = markdown(report)
     (out/'summary.md').write_text(summary)
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write(summary)
-    # Never echo paths as Actions commands or emit GITHUB_OUTPUT values.
-    print('Qualification shadow report written; ALL 35 steps remain enabled.')
+    # Never echo paths as Actions commands. Outputs contain fixed family names/booleans only.
+    print('Qualification plan written; mode: '+report['mode'])
 
 
 if __name__ == '__main__': main()

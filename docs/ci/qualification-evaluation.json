@@ -1,0 +1,154 @@
+[
+  {
+    "paths": [
+      "docs/guide.md"
+    ],
+    "selected": [],
+    "skipped_steps": 35
+  },
+  {
+    "paths": [
+      "flutter/lib/main.dart"
+    ],
+    "selected": [
+      "flutter-pipeline",
+      "rust-viewer"
+    ],
+    "skipped_steps": 21
+  },
+  {
+    "paths": [
+      "crates/core/src/audio/rate.rs"
+    ],
+    "selected": [
+      "audio",
+      "flutter-pipeline",
+      "rust-viewer"
+    ],
+    "skipped_steps": 17
+  },
+  {
+    "paths": [
+      "crates/client/src/viewer_pacing.rs"
+    ],
+    "selected": [
+      "decode-window",
+      "flutter-pipeline",
+      "frame-aware",
+      "rust-viewer"
+    ],
+    "skipped_steps": 16
+  },
+  {
+    "paths": [
+      "crates/core/src/codec/openh264.rs"
+    ],
+    "selected": [
+      "decode-window",
+      "encoder",
+      "flutter-pipeline",
+      "frame-aware",
+      "rust-viewer"
+    ],
+    "skipped_steps": 4
+  },
+  {
+    "paths": [
+      "crates/client/src/main.rs"
+    ],
+    "selected": [
+      "audio",
+      "decode-window",
+      "encoder",
+      "flutter-pipeline",
+      "frame-aware",
+      "rust-viewer"
+    ],
+    "skipped_steps": 0
+  },
+  {
+    "paths": [
+      "crates/client/src/live/mailbox.rs"
+    ],
+    "selected": [
+      "audio",
+      "decode-window",
+      "encoder",
+      "flutter-pipeline",
+      "frame-aware",
+      "rust-viewer"
+    ],
+    "skipped_steps": 0
+  },
+  {
+    "paths": [
+      "Cargo.lock"
+    ],
+    "selected": [
+      "audio",
+      "decode-window",
+      "encoder",
+      "flutter-pipeline",
+      "frame-aware",
+      "rust-viewer"
+    ],
+    "skipped_steps": 0
+  },
+  {
+    "paths": [
+      ".github/workflows/ci.yml"
+    ],
+    "selected": [
+      "audio",
+      "decode-window",
+      "encoder",
+      "flutter-pipeline",
+      "frame-aware",
+      "rust-viewer"
+    ],
+    "skipped_steps": 0
+  },
+  {
+    "paths": [
+      "docs/ci/qualification-families.json"
+    ],
+    "selected": [
+      "audio",
+      "decode-window",
+      "encoder",
+      "flutter-pipeline",
+      "frame-aware",
+      "rust-viewer"
+    ],
+    "skipped_steps": 0
+  },
+  {
+    "paths": [
+      "README.md",
+      "crates/protocol/src/messages.rs"
+    ],
+    "selected": [
+      "audio",
+      "decode-window",
+      "encoder",
+      "flutter-pipeline",
+      "frame-aware",
+      "rust-viewer"
+    ],
+    "skipped_steps": 0
+  },
+  {
+    "paths": [
+      "new-unclassified-file"
+    ],
+    "selected": [
+      "audio",
+      "decode-window",
+      "encoder",
+      "flutter-pipeline",
+      "frame-aware",
+      "rust-viewer"
+    ],
+    "skipped_steps": 0
+  }
+]

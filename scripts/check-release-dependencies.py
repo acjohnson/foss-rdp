@@ -3,7 +3,7 @@
 import json
 import os
 
-BUILDS = {'rust', 'flutter', 'flutter-android', 'flutter-desktop',
+BUILDS = {'qualification-contract', 'rust', 'flutter', 'flutter-android', 'flutter-desktop',
           'macos-linux-release', 'ios-linux-release', 'macos-native-linux'}
 QUALIFICATION = 'linux-qualification'
 
@@ -11,7 +11,7 @@ QUALIFICATION = 'linux-qualification'
 def validate(event, ref, needs):
     if set(needs) != BUILDS | {QUALIFICATION}:
         raise ValueError('unexpected/missing release dependencies')
-    if event not in ('push', 'pull_request', 'workflow_dispatch'):
+    if event not in ('push', 'pull_request', 'workflow_dispatch', 'schedule'):
         raise ValueError('unsupported release validation event')
     if event == 'push' and ref != 'refs/heads/main':
         raise ValueError('release push must be main')

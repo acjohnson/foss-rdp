@@ -94,12 +94,14 @@ class ShadowTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'",condition)
         self.assertIn('needs: [release-layout]',publisher)
 
-    def test_workflow_addition_cannot_enable_skips_and_evidence_is_not_release_asset(self):
+    def test_activated_workflow_and_evidence_is_not_release_asset(self):
         ci=(ROOT/'.github/workflows/ci.yml').read_text()
         self.assertIn('fetch-depth: 0',ci)
         self.assertIn('run: python3 scripts/qualification-shadow.py',ci)
         self.assertNotIn('needs.shadow',ci)
         self.assertNotIn('steps.shadow',ci)
-        self.assertNotIn('GITHUB_OUTPUT',(ROOT/'scripts/qualification-shadow.py').read_text().replace('# Never echo paths as Actions commands or emit GITHUB_OUTPUT values.',''))
+        self.assertIn('run: python3 scripts/qualification-shadow.py --activate',ci)
+        self.assertIn('run: python3 scripts/qualification-results.py',ci)
+        self.assertIn("- cron: '23 7 * * 1'",ci)
         collector=(ROOT/'scripts/collect-release-assets.py').read_text()
         self.assertIn("'qualification-shadow-evidence'",collector)

@@ -1,4 +1,4 @@
-"""Audit the structural move without YAML dependencies or relaxing acceptance."""
+"""Audit preserved test bodies and reviewed selection metadata without YAML dependencies."""
 import hashlib
 import importlib.util
 import json
@@ -24,8 +24,17 @@ class QualificationSplit(unittest.TestCase):
                   for b in re.split(r'(?m)(?=^      - name: )', target)
                   if b.startswith('      - name: ')}
         positions = []
-        for entry in manifest['steps']:
+        owners = {name:key for key,value in json.loads((ROOT/'docs/ci/qualification-families.json').read_text()).items() for name in value['steps']}
+        for index, entry in enumerate(manifest['steps']):
             block = blocks[entry['name']]
+            self.assertIn(f'        id: q_{index:02}\n', block)
+            upload = entry['name'].startswith('Upload ')
+            gate = 'always()' if upload else 'success()'
+            expected = f"        if: {gate} && steps.selection.outputs.{owners[entry['name']]} == 'true'"
+            self.assertIn(expected, block)
+            block = block.replace(f'        id: q_{index:02}\n','')
+            original = "        if: always() && runner.os == 'Linux'" if upload else "        if: runner.os == 'Linux'"
+            block = block.replace(expected, original)
             self.assertEqual(hashlib.sha256(block.encode()).hexdigest(), entry['sha256'], entry['name'])
             self.assertNotIn('- name: '+entry['name']+'\n', job(ci, 'flutter-desktop'))
             positions.append(target.index('- name: '+entry['name']+'\n'))
@@ -38,14 +47,14 @@ class QualificationSplit(unittest.TestCase):
         self.assertIn("if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'", qualification)
         self.assertIn('needs: [flutter-desktop]', qualification)
         release = job(ci, 'release-layout')
-        self.assertIn('needs: [linux-qualification, rust,', release)
+        self.assertIn('needs: [qualification-contract, linux-qualification, rust,', release)
         self.assertIn('if: always() && !cancelled()', release)
         self.assertIn('python3 scripts/check-release-dependencies.py', release)
         self.assertIn('needs: [release-layout]', job(ci, 'publish'))
         self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", job(ci, 'publish'))
 
     def test_fail_closed_status_matrix(self):
-        for event, ref in [('pull_request','refs/pull/55/merge'), ('workflow_dispatch','refs/heads/main'), ('push','refs/heads/main')]:
+        for event, ref in [('pull_request','refs/pull/55/merge'), ('workflow_dispatch','refs/heads/main'), ('schedule','refs/heads/main'), ('push','refs/heads/main')]:
             results = {name:dict(result='success') for name in deps.BUILDS | {deps.QUALIFICATION}}
             if event == 'push': results[deps.QUALIFICATION]['result'] = 'skipped'
             deps.validate(event, ref, results)
@@ -56,4 +65,4 @@ class QualificationSplit(unittest.TestCase):
                     with self.assertRaises(ValueError): deps.validate(event, ref, changed)
             with self.assertRaises(ValueError): deps.validate(event, ref, {})
         with self.assertRaises(ValueError): deps.validate('push','refs/heads/other', results)
-        with self.assertRaises(ValueError): deps.validate('schedule','refs/heads/main', results)
+        with self.assertRaises(ValueError): deps.validate('unknown','refs/heads/main', results)
