@@ -188,3 +188,30 @@ with changing synthetic colors and a loopback receiver. It checks frames and
 geometry, not an FPS threshold. Its report separates capture, filtering plus
 conversion, encoding, and receiver cadence; it does not exercise Wayland,
 real desktop content, decoding, or presentation.
+
+### Sharing capture pixels and isolating software encode
+
+The server keeps a shared immutable reference to the latest PipeWire frame
+rather than cloning its pixel buffer on each observation. PipeWire's copy into
+process-owned storage still happens before the producer can recycle its buffer.
+A previous allocation can only be reused when no consumer or comparison history
+holds it. An observation has its own timestamp so periodic refresh still works
+on a static desktop. Only a publication that already produced encoded output can
+bypass the visible-pixel comparison by identity. New publications still go
+through the comparison, even if PipeWire repeated the same pixels. Geometry
+checks, revocation, forced reconnect refresh, and codec frame-skip tuning are
+unchanged. `same_publication_skipped` is a subset of `unchanged_skipped`.
+
+The separate 1200p software codec probe prebuilds the same I420 frames for all
+profiles. It compares balanced/fast, two/four threads at two slices, and two/four
+slices at two threads, with frame skipping disabled. Profiles run sequentially
+and in reverse order on the second pass. It decodes every output, checks a
+forced refresh with a new decoder, and reports encode-only timing, payload
+bytes and sampled RGB error for moving text and color tiles. It has no fps
+threshold and excludes capture, scaling, transport, and decode from encode
+latency. It does not adjust OpenH264 defaults, prove 60 fps on real Wayland, or
+require installing GPU drivers.
+
+```sh
+cargo run --release -p foss-rdp-server --example prepared_encoder_probe -- prepared-encoder.json
+```

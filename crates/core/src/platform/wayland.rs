@@ -17,7 +17,9 @@ use pipewire as pw;
 use pw::{properties::properties, spa};
 use tokio::runtime::Runtime;
 
-use crate::capture::{now_us, Capture, CaptureError, Frame, PixelFormat, WaylandMonitor};
+use crate::capture::{
+    now_us, Capture, CaptureError, Frame, PixelFormat, SharedFrame, WaylandMonitor,
+};
 use crate::input::{InputError, InputInjector};
 use foss_rdp_protocol::InputEvent;
 use futures_util::StreamExt;
@@ -228,15 +230,17 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
 /// still encode a first keyframe without waiting for further desktop damage.
 /// Errors drop the owning capture, stopping the worker and closing the portal.
 fn initial_pixel_dimensions(capture: &mut dyn Capture) -> Result<(u32, u32), CaptureError> {
-    let frame = capture.capture()?;
-    frame.sanity_check()?;
-    Ok((frame.width, frame.height))
+    let frame = capture
+        .capture_shared_if_changed(true)?
+        .ok_or_else(|| failed("forced initial capture returned no frame"))?;
+    frame.pixels.sanity_check()?;
+    Ok((frame.pixels.width, frame.pixels.height))
 }
 
 fn run_pipewire(
     node_id: u32,
     fd: OwnedFd,
-    shared: Arc<(Mutex<Option<Frame>>, Condvar)>,
+    shared: Arc<(Mutex<Option<Arc<Frame>>>, Condvar)>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
@@ -252,6 +256,7 @@ fn run_pipewire(
     let user_data = PipeWireData {
         format: Default::default(),
         shared: listener_shared,
+        recycled: Vec::new(),
     };
     let stream = pw::stream::StreamBox::new(
         &core,
@@ -324,7 +329,10 @@ fn run_pipewire(
                     let Some(bytes) = bytes.get(chunk_offset..chunk_end) else {
                         return;
                     };
-                    bytes.to_vec()
+                    let mut pixels = std::mem::take(&mut data.recycled);
+                    pixels.clear();
+                    pixels.extend_from_slice(bytes);
+                    pixels
                 }
                 spa::buffer::DataType::MemFd => {
                     if diagnostic {
@@ -341,7 +349,8 @@ fn run_pipewire(
                     else {
                         return;
                     };
-                    let mut bytes = vec![0; chunk_size];
+                    let mut bytes = std::mem::take(&mut data.recycled);
+                    bytes.resize(chunk_size, 0);
                     let mut read = 0usize;
                     while read < bytes.len() {
                         let Some(offset) = i64::try_from(read)
@@ -417,8 +426,14 @@ fn run_pipewire(
             };
             let (lock, ready) = &*data.shared;
             if let Ok(mut slot) = lock.lock() {
-                *slot = Some(frame);
+                let previous = slot.replace(Arc::new(frame));
                 ready.notify_all();
+                drop(slot);
+                if let Some(previous) = previous.and_then(|frame| Arc::try_unwrap(frame).ok()) {
+                    // Reuse only a uniquely owned allocation. A consumer or
+                    // the comparison history may still hold the preceding frame.
+                    data.recycled = previous.data;
+                }
             }
         })
         .register()
@@ -560,12 +575,13 @@ fn normalize_capture_pixels(
 }
 
 struct PipeWireData {
+    recycled: Vec<u8>,
     format: spa::param::video::VideoInfoRaw,
-    shared: Arc<(Mutex<Option<Frame>>, Condvar)>,
+    shared: Arc<(Mutex<Option<Arc<Frame>>>, Condvar)>,
 }
 
 struct WaylandCapture {
-    shared: Arc<(Mutex<Option<Frame>>, Condvar)>,
+    shared: Arc<(Mutex<Option<Arc<Frame>>>, Condvar)>,
     worker: Option<JoinHandle<()>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     runtime: &'static Runtime,
@@ -590,6 +606,18 @@ impl Capture for WaylandCapture {
     }
 
     fn capture(&mut self) -> Result<Frame, CaptureError> {
+        let shared = self
+            .capture_shared_if_changed(true)?
+            .ok_or_else(|| failed("forced capture returned no frame"))?;
+        let mut frame = (*shared.pixels).clone();
+        frame.timestamp_us = shared.timestamp_us;
+        Ok(frame)
+    }
+
+    fn capture_shared_if_changed(
+        &mut self,
+        _force: bool,
+    ) -> Result<Option<SharedFrame>, CaptureError> {
         if self.watch.closed() {
             return Err(failed("screen-sharing permission revoked"));
         }
@@ -611,18 +639,27 @@ impl Capture for WaylandCapture {
                 ));
             }
         }
-        // PipeWire can send only damaged frames. Keep the most recent one so
-        // a static desktop remains streamable without timing out. Refresh the
-        // timestamp for each capture, including repeats of unchanged frames.
-        let mut next = frame
-            .as_ref()
-            .cloned()
-            .ok_or(CaptureError::Failed("PipeWire frame disappeared".into()))?;
-        next.timestamp_us = now_us();
+        let next = Arc::clone(
+            frame
+                .as_ref()
+                .ok_or_else(|| failed("PipeWire frame disappeared"))?,
+        );
+        drop(frame);
+        if self.watch.closed() {
+            return Err(failed("screen-sharing permission revoked"));
+        }
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            return Err(failed("PipeWire worker stopped"));
+        }
         self.width = next.width;
         self.height = next.height;
         next.sanity_check()?;
-        Ok(next)
+        // Static desktop refreshes reuse pixels but still get an observation
+        // timestamp, just as they did before sharing the allocation.
+        Ok(Some(SharedFrame {
+            pixels: next,
+            timestamp_us: now_us(),
+        }))
     }
 }
 

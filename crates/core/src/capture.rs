@@ -57,6 +57,22 @@ impl Frame {
     }
 }
 
+/// A capture observation: immutable pixels can be reused across observations,
+/// but each observation can carry its own presentation timestamp.
+pub struct SharedFrame {
+    pub pixels: std::sync::Arc<Frame>,
+    pub timestamp_us: u64,
+}
+
+impl From<Frame> for SharedFrame {
+    fn from(frame: Frame) -> Self {
+        Self {
+            timestamp_us: frame.timestamp_us,
+            pixels: std::sync::Arc::new(frame),
+        }
+    }
+}
+
 /// Capture-confirmed output identity (Wayland portal or native macOS display).
 /// Every field is optional in the portal specification. Consumers must fail
 /// closed when the available metadata does not uniquely identify an output.
@@ -99,6 +115,16 @@ pub trait Capture: Send {
     /// Backends without reliable damage notifications retain full capture.
     fn capture_if_changed(&mut self, _force: bool) -> Result<Option<Frame>, CaptureError> {
         self.capture().map(Some)
+    }
+
+    /// Observe pixels without copying them when the backend shares ownership.
+    /// Preserve the existing native damage decision on other backends.
+    fn capture_shared_if_changed(
+        &mut self,
+        force: bool,
+    ) -> Result<Option<SharedFrame>, CaptureError> {
+        self.capture_if_changed(force)
+            .map(|frame| frame.map(Into::into))
     }
 }
 

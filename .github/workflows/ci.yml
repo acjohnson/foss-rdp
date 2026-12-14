@@ -171,6 +171,17 @@ jobs:
           }
           bash scripts/test-network-stability.sh
 
+      - name: Compare software encoding of identical prepared 1200p frames
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          cargo run --release -p foss-rdp-server --example prepared_encoder_probe -- \
+            baseline-results/prepared-encoder/report.json 2>&1 | tee /tmp/prepared-encoder.log || {
+            scripts/ci-failure-tail.sh /tmp/prepared-encoder.log
+            exit 1
+          }
+
       - name: Upload M4 stream baseline
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4

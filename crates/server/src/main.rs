@@ -935,8 +935,12 @@ fn stream_loop(
         let Some(tx) = tx else {
             // Keep observing capture revocation/geometry during the grace
             // period, but do not encode, queue, or replay offline frames.
-            match capture.capture_if_changed(true) {
-                Ok(Some(frame)) if (frame.width, frame.height) != initial_dimensions => break,
+            match capture.capture_shared_if_changed(true) {
+                Ok(Some(frame))
+                    if (frame.pixels.width, frame.pixels.height) != initial_dimensions =>
+                {
+                    break
+                }
                 Err(_) => break,
                 _ => {}
             }
@@ -961,7 +965,8 @@ fn stream_loop(
         };
         let now = origin.elapsed();
         let t0 = Instant::now();
-        let captured = capture.capture_if_changed(force_refresh || policy.refresh_due(now));
+        let refresh_due = policy.refresh_due(now);
+        let captured = capture.capture_shared_if_changed(force_refresh || refresh_due);
         metrics.capture.observe(t0.elapsed());
         metrics.attempts += 1;
         let outcome: Result<Option<(u64, foss_rdp_core::codec::EncodedFrame)>, String> = (|| {
@@ -972,8 +977,15 @@ fn stream_loop(
             if stop.load(Ordering::Acquire) {
                 return Ok(None);
             }
+            let pts_us = frame.timestamp_us;
+            let frame = frame.pixels;
             if (frame.width, frame.height) != initial_dimensions {
                 return Err("capture geometry changed; fresh authorization required".into());
+            }
+            if !force_refresh && !refresh_due && policy.same_publication(&frame) {
+                metrics.same_publication_skipped += 1;
+                metrics.unchanged_skipped += 1;
+                return Ok(None);
             }
             let compare_at = Instant::now();
             let needed = policy
@@ -984,14 +996,14 @@ fn stream_loop(
                 metrics.unchanged_skipped += 1;
                 return Ok(None);
             }
-            if force_refresh || policy.refresh_due(now) {
+            if force_refresh || refresh_due {
                 video.encoder.force_keyframe();
             }
             let encode_at = Instant::now();
             let input = video.scale.prepare(&frame).map_err(|e| e.to_string())?;
             let codec_at = Instant::now();
             let result = match input {
-                Some(planar) => video.encoder.encode_prepared(planar, frame.timestamp_us),
+                Some(planar) => video.encoder.encode_prepared(planar, pts_us),
                 None => video.encoder.encode(&frame),
             }
             .map_err(|e| e.to_string())?;
@@ -1004,7 +1016,6 @@ fn stream_loop(
             let Some(encoded) = result else {
                 return Ok(None);
             };
-            let pts_us = frame.timestamp_us;
             policy.encoded(frame, now, encoded.key_frame);
             metrics.encoded += 1;
             metrics.encoded_bytes += encoded.data.len() as u64;

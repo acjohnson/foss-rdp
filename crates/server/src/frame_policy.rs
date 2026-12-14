@@ -1,9 +1,10 @@
 //! Visible-pixel equality fallback; timestamps and row padding are not damage.
 use foss_rdp_core::capture::{CaptureError, Frame};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub struct FramePolicy {
-    previous: Option<Frame>,
+    previous: Option<Arc<Frame>>,
     last_key: Option<Duration>,
 }
 
@@ -18,6 +19,12 @@ impl FramePolicy {
     pub fn refresh_due(&self, now: Duration) -> bool {
         self.last_key
             .is_none_or(|last| now.saturating_sub(last) >= Duration::from_secs(1))
+    }
+
+    pub fn same_publication(&self, frame: &Arc<Frame>) -> bool {
+        self.previous
+            .as_ref()
+            .is_some_and(|previous| Arc::ptr_eq(previous, frame))
     }
 
     pub fn needs_encode(&self, frame: &Frame, now: Duration) -> Result<bool, CaptureError> {
@@ -41,7 +48,7 @@ impl FramePolicy {
     }
 
     // Commit only an actual encoder output, never a buffered/failed attempt.
-    pub fn encoded(&mut self, frame: Frame, now: Duration, key: bool) {
+    pub fn encoded(&mut self, frame: Arc<Frame>, now: Duration, key: bool) {
         self.previous = Some(frame);
         if key {
             self.last_key = Some(now);
@@ -68,7 +75,7 @@ mod tests {
     fn first_refresh_and_reconnect_are_never_suppressed() {
         let mut policy = FramePolicy::new();
         assert!(policy.needs_encode(&frame(), Duration::ZERO).unwrap());
-        policy.encoded(frame(), Duration::ZERO, true);
+        policy.encoded(Arc::new(frame()), Duration::ZERO, true);
         assert!(!policy
             .needs_encode(&frame(), Duration::from_millis(999))
             .unwrap());
@@ -83,7 +90,7 @@ mod tests {
     #[test]
     fn timestamps_and_padding_do_not_trigger_encoding_but_pixels_do() {
         let mut policy = FramePolicy::new();
-        policy.encoded(frame(), Duration::ZERO, true);
+        policy.encoded(Arc::new(frame()), Duration::ZERO, true);
         let mut next = frame();
         next.timestamp_us = 999;
         next.data[8] = 1;
@@ -99,7 +106,7 @@ mod tests {
     #[test]
     fn invalid_geometry_is_rejected_and_changes_encode() {
         let mut policy = FramePolicy::new();
-        policy.encoded(frame(), Duration::ZERO, true);
+        policy.encoded(Arc::new(frame()), Duration::ZERO, true);
         let mut next = frame();
         next.stride = 1;
         assert!(policy.needs_encode(&next, Duration::ZERO).is_err());
@@ -109,10 +116,25 @@ mod tests {
     }
 
     #[test]
+    fn identity_is_only_the_last_emitted_publication() {
+        let mut policy = FramePolicy::new();
+        let first = Arc::new(frame());
+        let identical_pixels = Arc::new(frame());
+        assert!(!policy.same_publication(&first));
+        policy.encoded(Arc::clone(&first), Duration::ZERO, true);
+        assert!(policy.same_publication(&first));
+        assert!(!policy.same_publication(&identical_pixels));
+        assert!(!policy
+            .needs_encode(&identical_pixels, Duration::from_millis(1))
+            .unwrap());
+        assert!(policy.refresh_due(Duration::from_secs(1)));
+    }
+
+    #[test]
     fn deltas_do_not_postpone_periodic_keyframes() {
         let mut policy = FramePolicy::new();
-        policy.encoded(frame(), Duration::ZERO, true);
-        policy.encoded(frame(), Duration::from_millis(900), false);
+        policy.encoded(Arc::new(frame()), Duration::ZERO, true);
+        policy.encoded(Arc::new(frame()), Duration::from_millis(900), false);
         assert!(policy.refresh_due(Duration::from_secs(1)));
     }
 }
