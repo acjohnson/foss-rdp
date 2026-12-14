@@ -59,3 +59,5 @@ Thumbs.db
 /encoder-parallelism-results/
 
 /encoder-frame-skip-results/
+
+/encoder-byte-budget-results/
