@@ -1,0 +1,31 @@
+name: Cached offline APT packages
+description: Prepare or restore a verified package transaction for this hosted image
+inputs:
+  profile:
+    description: Named package contract in scripts/qualification-packages.py
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Identify hosted image
+      id: image
+      shell: bash
+      run: |
+        set -u
+        echo "version=${ImageOS:?}-${ImageVersion:?}-$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
+    - name: Restore exact package archive cache
+      id: packages
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/foss-rdp-apt/${{ inputs.profile }}
+        key: offline-apt-v1-${{ inputs.profile }}-${{ steps.image.outputs.version }}-${{ hashFiles('scripts/qualification-packages.py') }}
+    - name: Prepare on miss or install offline on hit
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+        CACHE_HIT: ${{ steps.packages.outputs.cache-hit }}
+      run: |
+        mode=prepare
+        if [[ "$CACHE_HIT" == true ]]; then mode=install; fi
+        echo "APT profile $PROFILE: $mode (image ${ImageOS}/${ImageVersion})"
+        time python3 scripts/qualification-packages.py "$mode" --profile "$PROFILE" --path "$RUNNER_TEMP/foss-rdp-apt"

@@ -65,10 +65,29 @@ class PackageArtifactTests(unittest.TestCase):
             self.assertFalse((path/'partial').exists())
 
     def test_profiles_preserve_separate_audio_transactions(self):
-        self.assertEqual(list(artifact.PROFILES), ['base', 'audio-pulse', 'audio-pipewire'])
+        self.assertEqual(list(artifact.QUALIFICATION_PROFILES), ['base', 'audio-pulse', 'audio-pipewire'])
         self.assertNotIn('pulseaudio', artifact.PACKAGES)
         self.assertIn('pulseaudio', artifact.PROFILES['audio-pulse'])
         self.assertIn('pipewire-pulse', artifact.PROFILES['audio-pipewire'])
+
+    def test_job_local_workflows_use_distinct_cached_contracts(self):
+        expected = {
+            'ci': 'linux-desktop', 'ios-linux-release': 'apple-ios',
+            'macos-native-linux': 'apple-macos-native',
+            'macos-linux-release': 'apple-macos-flutter', 'stability-soak': 'stability-soak',
+        }
+        for workflow, profile in expected.items():
+            text = (ROOT/f'.github/workflows/{workflow}.yml').read_text()
+            with self.subTest(workflow=workflow):
+                self.assertIn(f'uses: ./.github/actions/cached-apt\n        with:\n          profile: {profile}', text)
+                self.assertNotIn(profile, artifact.QUALIFICATION_PROFILES)
+                self.assertIn('--install-recommends', artifact.apt_install_args(Path('/tmp'), [], profile))
+                if workflow != 'ci':
+                    self.assertNotIn('apt-get install', text)
+        action = (ROOT/'.github/actions/cached-apt/action.yml').read_text()
+        for marker in ('steps.image.outputs.version', 'hashFiles(', 'cache-hit', 'mode=install', 'mode=prepare'):
+            self.assertIn(marker, action)
+        self.assertNotIn('restore-keys', action)
 
     def test_workflow_has_no_live_package_install_in_qualification(self):
         text = (ROOT/'.github/workflows/ci.yml').read_text()

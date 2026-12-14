@@ -16,6 +16,19 @@ PROFILES = {'base': PACKAGES, 'audio-pulse': ['pulseaudio', 'pulseaudio-utils'],
             'audio-pipewire': ['pipewire-pulse', 'wireplumber']}
 
 
+QUALIFICATION_PROFILES = tuple(PROFILES)
+LLVM = ['clang-18', 'llvm-18']
+CAPTURE = ['libpipewire-0.3-dev', 'libspa-0.2-dev', 'libxkbcommon-dev']
+PROFILES.update({
+    'linux-desktop': ['libgtk-3-dev', 'libglu1-mesa', *CAPTURE, 'python3-tk',
+                      'xvfb', 'xdotool', 'imagemagick', 'x11-xserver-utils'],
+    'apple-ios': LLVM,
+    'apple-macos-native': [*LLVM, 'lld-18', *CAPTURE],
+    'apple-macos-flutter': [*LLVM, 'lld-18', 'libc++-18-dev'],
+    'stability-soak': ['xvfb', 'x11-xserver-utils', 'iproute2', 'python3-tk', *CAPTURE],
+})
+
+
 def baseline():
     release = platform.freedesktop_os_release()
     return dict(distribution={key: release[key] for key in ('ID', 'VERSION_ID')},
@@ -63,10 +76,14 @@ def check_installed(profile='base'):
     return versions
 
 
-def apt_install_args(path, files):
+def recommendations(profile):
+    return ['--no-install-recommends'] if profile in QUALIFICATION_PROFILES else ['--install-recommends']
+
+
+def apt_install_args(path, files, profile='base'):
     # --no-download also prevents APT from staging a file: argument into its
     # default archive cache. Point it at the already verified archive store.
-    return ['apt-get', '--no-download', '--no-install-recommends',
+    return ['apt-get', '--no-download', *recommendations(profile),
             '-o', f'Dir::Cache::archives={path}', '-y', 'install', *files]
 
 
@@ -77,7 +94,7 @@ def install(path, profile, preparing=False):
         # No mirror fallback: dependencies must be in the published artifact.
         try:
             S.run(['sudo', 'env', 'DEBIAN_FRONTEND=noninteractive', 'NEEDRESTART_MODE=a',
-                   'unshare', '--net', *apt_install_args(path, files)], check=True)
+                   'unshare', '--net', *apt_install_args(path, files, profile)], check=True)
         finally:
             # APT recreates this _apt-owned private directory on consumers too.
             # Leaving it in the checkout breaks Flutter's post-job hashFiles.
@@ -94,23 +111,26 @@ def install(path, profile, preparing=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('prepare', 'install', 'check'))
-    parser.add_argument('--profile', choices=PROFILES, default='base')
+    parser.add_argument('--profile', choices=PROFILES)
     parser.add_argument('--path', type=Path, default=Path('qualification-packages'))
     args = parser.parse_args()
     root = args.path.resolve()
+    selected = args.profile or 'base'
     if args.mode == 'check':
-        check_installed(args.profile)
+        check_installed(selected)
         return
     if args.mode == 'prepare':
         S.run(['sudo', 'apt-get', 'update'], check=True)
         # Preserve the original PulseAudio -> PipeWire-Pulse test ordering.
         # These packages can conflict; each offline transaction is resolved
         # against the exact installed state produced by the previous one.
-        for profile, packages in PROFILES.items():
+        profiles = (args.profile,) if args.profile else QUALIFICATION_PROFILES
+        for profile in profiles:
+            packages = PROFILES[profile]
             path = root/profile
             path.mkdir(parents=True, exist_ok=True)
             initial = baseline()
-            S.run(['sudo', 'apt-get', '--download-only', '--no-install-recommends', '-y',
+            S.run(['sudo', 'apt-get', '--download-only', *recommendations(profile), '-y',
                    '-o', f'Dir::Cache::archives={path}', 'install', *packages], check=True)
             if baseline() != initial:
                 raise ValueError('download unexpectedly changed installed packages')
@@ -125,8 +145,8 @@ def main():
             if (path/'partial').exists():
                 S.run(['sudo', 'rmdir', str(path/'partial')], check=True)
     else:
-        install(root/args.profile, args.profile)
-    print(f'Qualification package artifact {args.mode}: verified')
+        install(root/selected, selected)
+    print(f'APT package artifact {args.mode}: verified')
 
 
 if __name__ == '__main__':
