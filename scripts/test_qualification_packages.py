@@ -62,7 +62,7 @@ class PackageArtifactTests(unittest.TestCase):
         text = (ROOT/'.github/workflows/ci.yml').read_text()
         qualification = text.split('  linux-qualification:', 1)[1].split('  macos-linux-release:', 1)[0]
         self.assertNotIn('apt-get', qualification)
-        self.assertIn('needs: [flutter-desktop, qualification-packages]', qualification)
+        self.assertIn('needs: [flutter-desktop, qualification-packages, qualification-package-check]', qualification)
         self.assertIn('runs-on: ubuntu-24.04', qualification)
         self.assertIn('name: qualification-dependency-packages', qualification)
         for command in ('install', 'install --profile audio-pulse', 'install --profile audio-pipewire'):
@@ -72,6 +72,9 @@ class PackageArtifactTests(unittest.TestCase):
         self.assertIn("steps.selection.outputs.any == 'true'", preparation)
         self.assertIn("steps.packages.outputs.cache-hit != 'true'", preparation)
         self.assertNotIn('ubuntu-latest', text)
+        smoke = text.split('  qualification-package-check:', 1)[1].split('  linux-qualification:', 1)[0]
+        self.assertIn('needs: [qualification-packages]', smoke)
+        self.assertIn('install --profile audio-pipewire', smoke)
 
 
 class RealOfflineAptTests(unittest.TestCase):

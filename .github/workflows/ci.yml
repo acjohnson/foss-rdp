@@ -771,12 +771,39 @@ jobs:
             qualification-packages/**/manifest.json
           if-no-files-found: error
 
+  qualification-package-check:
+    name: Verify dependency artifact on a fresh consumer
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    needs: [qualification-packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select qualification families
+        id: selection
+        env:
+          SHADOW_FORCE_FULL: ${{ inputs.shadow_force_full }}
+        run: python3 scripts/qualification-shadow.py --activate
+      - uses: actions/download-artifact@v4
+        if: steps.selection.outputs.any == 'true'
+        with:
+          name: qualification-dependency-packages
+          path: qualification-packages
+      - name: Validate all offline transactions before test fan-out
+        if: steps.selection.outputs.any == 'true'
+        run: |
+          python3 scripts/qualification-packages.py install
+          python3 scripts/qualification-packages.py install --profile audio-pulse
+          python3 scripts/qualification-packages.py install --profile audio-pipewire
+
   # Preserve historical bodies and within-runner order; comparisons stay sequential.
   # PRs select by impact; manual/scheduled validation always runs the full suite.
   linux-qualification:
     name: Linux qualification (${{ matrix.shard }})
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    needs: [flutter-desktop, qualification-packages]
+    needs: [flutter-desktop, qualification-packages, qualification-package-check]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:

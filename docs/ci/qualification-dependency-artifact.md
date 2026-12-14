@@ -94,3 +94,9 @@ disposable dpkg root, demonstrates failure with an unrelated empty archive cache
 and requires successful configuration from the explicit bundle cache. It never
 changes the host package database. The `_apt` unsandboxed-download warning observed
 during preparation was not the fatal installation error.
+
+Before nine-runner fan-out, a separate fresh-consumer preflight job must install
+all three offline profiles successfully. This exercises transfer from the producer
+to another VM (also on cache hits), rather than validating only the producer's own
+state. A bad artifact blocks fan-out instead of producing nine copies of the same
+setup error. No-work selections skip preparation/download/install in both jobs.

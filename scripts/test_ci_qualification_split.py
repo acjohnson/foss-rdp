@@ -59,7 +59,7 @@ class QualificationSplit(unittest.TestCase):
         ci = (ROOT/'.github/workflows/ci.yml').read_text()
         qualification = job(ci, 'linux-qualification')
         self.assertIn("if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'", qualification)
-        self.assertIn('needs: [flutter-desktop, qualification-packages]', qualification)
+        self.assertIn('needs: [flutter-desktop, qualification-packages, qualification-package-check]', qualification)
         release = job(ci, 'release-layout')
         self.assertIn('needs: [qualification-contract, linux-qualification, rust,', release)
         self.assertIn('if: always() && !cancelled()', release)
