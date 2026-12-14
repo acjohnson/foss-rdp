@@ -81,6 +81,10 @@ def main():
             (path/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
             # Validate offline installation now, not only in benchmark runners.
             install(path, profile)
+            # APT creates a private _apt-owned directory. It must be empty on
+            # success; remove it so artifact/cache globbing needs no privilege.
+            if (path/'partial').exists():
+                S.run(['sudo', 'rmdir', str(path/'partial')], check=True)
     else:
         install(root/args.profile, args.profile)
     print(f'Qualification package artifact {args.mode}: verified')
