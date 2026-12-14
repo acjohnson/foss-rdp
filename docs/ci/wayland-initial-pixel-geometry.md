@@ -107,3 +107,14 @@ against the exact image/contract. Qualification and internal audio setup consume
 checksummed local transactions with network disabled; they no longer compete for
 mirror downloads. Earlier time-budget descriptions are investigation history,
 not the current dependency delivery mechanism.
+
+### LTS portal fixture investigation
+
+The offline dependency producer and fresh-consumer preflight passed at `e8975a2`.
+A separate headless Ubuntu 24.04 test still failed during normal (1x) server setup
+with a portal request rejection, before any PipeWire capture. The fixture now uses
+an isolated XDG configuration, explicitly exports its Wayland session type, owns
+its ScreenCast backend/frontend processes, waits for their D-Bus names and retains
+both portal logs. Production portal errors include the failed setup phase. These
+are fixture isolation/diagnostic changes, not removal of consent or geometry
+assertions; native and full validation must pass before they are considered proven.

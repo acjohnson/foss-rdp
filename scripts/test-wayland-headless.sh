@@ -7,7 +7,8 @@ set -euo pipefail
 
 export XDG_RUNTIME_DIR="$(mktemp -d "/tmp/foss-rdp-runtime-${UID}.XXXXXX")"
 chmod 700 "$XDG_RUNTIME_DIR"
-export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
+export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=sway
 export WLR_BACKENDS=headless
 export WLR_LIBINPUT_NO_DEVICES=1
@@ -35,13 +36,15 @@ PIPEWIRE_PID=
 WIREPLUMBER_PID=
 SWAY_PID=
 WEV_PID=
+PORTAL_PID=
+PORTAL_WLR_PID=
 cleanup() {
-    for pid in "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+    for pid in "$PORTAL_PID" "$PORTAL_WLR_PID" "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
         if [[ -n "$pid" ]]; then
             kill "$pid" 2>/dev/null || true
         fi
     done
-    for pid in "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+    for pid in "$PORTAL_PID" "$PORTAL_WLR_PID" "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
         if [[ -n "$pid" ]]; then
             wait "$pid" 2>/dev/null || true
         fi
@@ -108,7 +111,16 @@ if [[ -z "$WAYLAND_SOCKET" ]]; then
     exit 1
 fi
 export WAYLAND_DISPLAY="${WAYLAND_SOCKET##*/}"
-dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR
+dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_SESSION_TYPE
+
+# Own portal processes in this private session instead of inheriting host
+# configuration/autostart state. Keep their diagnostics for older LTS backends.
+/usr/libexec/xdg-desktop-portal-wlr -l DEBUG >"$XDG_RUNTIME_DIR/portal-wlr.log" 2>&1 &
+PORTAL_WLR_PID=$!
+gdbus wait --session --timeout 10 org.freedesktop.impl.portal.desktop.wlr
+/usr/libexec/xdg-desktop-portal -v >"$XDG_RUNTIME_DIR/portal.log" 2>&1 &
+PORTAL_PID=$!
+gdbus wait --session --timeout 10 org.freedesktop.portal.Desktop
 
 # Exercise the same read-only diagnostic included in Linux release archives.
 # The test expects these globals on the isolated headless Sway compositor; it
@@ -282,7 +294,7 @@ if [[ "$TEST_STATUS" -ne 0 ]]; then
     CONTEXT="$(
         echo "Headless phase: $TEST_PHASE; exit status: $TEST_STATUS"
         tail -c 7000 "$TEST_LOG"
-        for log in sway pipewire wireplumber; do
+        for log in sway pipewire wireplumber portal portal-wlr; do
             echo "--- $log ---"
             tail -c 1500 "$XDG_RUNTIME_DIR/$log.log" 2>/dev/null || true
         done
@@ -313,7 +325,8 @@ if [[ "$TEST_STATUS" -ne 0 ]]; then
         echo "::endgroup::"
     fi
     for log in "$XDG_RUNTIME_DIR/sway.log" "$XDG_RUNTIME_DIR/pipewire.log" \
-        "$XDG_RUNTIME_DIR/wireplumber.log"; do
+        "$XDG_RUNTIME_DIR/wireplumber.log" "$XDG_RUNTIME_DIR/portal.log" \
+        "$XDG_RUNTIME_DIR/portal-wlr.log"; do
         if [[ -s "$log" ]]; then
             echo "::group::${log##*/} (last 40 lines)"
             tail -n 40 "$log"

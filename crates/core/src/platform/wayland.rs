@@ -80,17 +80,19 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
     let (node_id, fd, _portal_size, monitor, session, watch) = runtime.block_on(async {
         let mut phase = "connecting to ScreenCast portal";
         tokio::time::timeout(Duration::from_secs(30), async {
-            let portal = Screencast::new().await.map_err(failed)?;
+            let portal = Screencast::new()
+                .await
+                .map_err(|error| failed(format!("{phase}: {error}")))?;
             phase = "creating ScreenCast session";
             let session = Arc::new(
                 portal
                     .create_session(Default::default())
                     .await
-                    .map_err(failed)?,
+                    .map_err(|error| failed(format!("{phase}: {error}")))?,
             );
             let watch = PortalWatch::new(runtime, Arc::clone(&session))
                 .await
-                .map_err(failed)?;
+                .map_err(|error| failed(format!("{phase}: {error}")))?;
             phase = "selecting screen sources";
             portal
                 .select_sources(
@@ -102,14 +104,14 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
                         .set_persist_mode(PersistMode::DoNot),
                 )
                 .await
-                .map_err(failed)?;
+                .map_err(|error| failed(format!("{phase}: {error}")))?;
             phase = "waiting for screen-sharing approval";
             let response = portal
                 .start(&session, None, Default::default())
                 .await
-                .map_err(failed)?
+                .map_err(|error| failed(format!("{phase}: {error}")))?
                 .response()
-                .map_err(failed)?;
+                .map_err(|error| failed(format!("{phase}: {error}")))?;
             let stream = response.streams().first().ok_or(CaptureError::Failed(
                 "portal returned no screen streams".into(),
             ))?;
@@ -130,7 +132,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
             let fd = portal
                 .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
                 .await
-                .map_err(failed)?;
+                .map_err(|error| failed(format!("{phase}: {error}")))?;
             Ok::<_, CaptureError>((node_id, fd, size, monitor, session, watch))
         })
         .await
