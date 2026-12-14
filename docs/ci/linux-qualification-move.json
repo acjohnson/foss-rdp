@@ -1,0 +1,181 @@
+{
+  "source_commit": "9c52221",
+  "source_job": "flutter-desktop (Linux)",
+  "steps": [
+    {
+      "name": "Precompile native corrected-PCM acceptance",
+      "sha256": "9fe329d23ad9c166e1481f76c7f59f69691e014417a5c549b7287c96195cc20e",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Verify Linux system audio through private virtual sinks",
+      "sha256": "62243bf24ddae423084ade262d45f6229b5a44f4ba4d90bca2a33416c78274ab",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Verify native audio through PipeWire-Pulse (no application CLI helpers)",
+      "sha256": "414864078ec85f9b674736053e945650e723cbaf5a939dfadf518dc01025830b",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Upload Linux audio evidence (not a release asset)",
+      "sha256": "1db7d4b82caea5383a1c1f80f40a7c7865cfe66d3519dbc0cb8154a4f1ecfc9b",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Rust native GL interactive reconnect, pixels and retained input",
+      "sha256": "b5230c7d190055538242f8ef9f24e3215b26abb2dbac48e926a5b6f69231a5bf",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Upload Rust interactive renderer evidence",
+      "sha256": "b185c5380b9cda20efbe35ea99441cd7463b1afd3a8e2fc931d2962c922753d9",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Independent Rust decode-to-window controlled replay and qualified live profile",
+      "sha256": "36f95bc93e101efb49a5dfe189969b108b1a5daf16a727aff7c3d18bca3ebb3e",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Upload Rust decode-to-window evidence",
+      "sha256": "a2a7a817af68c49b37112cf1abdc64d4bec78be78bb927be331a5fd55e9a555a",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Rust frame-aware pacing and cache-only controls",
+      "sha256": "2960bca8c1a5f489ca2cc82aab8a5e53f8f2eb6de0204a51e24ef059c0bd00a6",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Frame-aware Rust reconnect, resize, input and teardown",
+      "sha256": "550d000dcce7e98cd094403816f87b4c05ab2ee05108644c8c1e6e20f0f1ca0a",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Upload Rust frame-aware evidence",
+      "sha256": "4eb61392f2f74bc9b78513d3b479aa721a51e5a4f1edd0cb2101d7f63dc9d74a",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Controlled no-skip parallel byte-budget qualification",
+      "sha256": "b2d3f2607a22105feba38f6ae1a3aed64493884c9cba0227115200b784a53d4e",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Live byte-budget controls at 60/90/120",
+      "sha256": "a7bd50e4d5bab90c5e75a62e83217806a0c006c3677e9572d08d4e89fe1147d1",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Upload encoder byte-budget evidence",
+      "sha256": "058ead01e60843b5e4b24bef69cd1915477c33925b1280f3716bff4cefc8e39a",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Controlled software encoder usage and thread audit",
+      "sha256": "34bd60f5c09566c05a6f5080ddf5f0d5dddb2ad9e5b09061f4870449d2787083",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Live software encoder baseline and selected candidate at 60/90/120",
+      "sha256": "1eae1b594dc81c37452ec0ef233ffbafd4859ef9ab11d6af2a46581088e9c6c5",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Upload software encoder tuning evidence",
+      "sha256": "712a11c6d96335bd4fc691ab917bbbda290586cb95550b3b52b3c6c46dc3b120",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Controlled fixed-slice encoder parallelism audit",
+      "sha256": "028b7c6deb6348bbba20fdbf4861cdb1cdf21379ff245d5af52c2446fa7a9f96",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Live fixed-slice baseline and selected candidate at 60/90/120",
+      "sha256": "3c92012bc996606aebccbf13b25198b6ce7df17eaabecc203bffcbf84fc861d4",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Upload encoder parallelism evidence",
+      "sha256": "72500b38957368e8a915c3b96402c148aa17874549da187459f66583654d2abb",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Controlled codec frame-skip isolation with serial and parallel controls",
+      "sha256": "8d7cea819e60ae978a14ac5248f3a55f6a57de1e73da8616e179cf16be8624b0",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Live frame-skip serial and parallel controls at 60/90/120",
+      "sha256": "6600fc856845d6d4504a367fc4a4ba1ee28c6281ba2f825c861d9386ac643f65",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Upload encoder frame-skip evidence",
+      "sha256": "6da11ec21d426923c3110f5456ecf3915ebaf68409ecabb01c1e2e7066cd89ff",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Validate actual Flutter viewer stage timings (synthetic source)",
+      "sha256": "e29f204bd78fb9ccadf885c6f65437aeb7189aad8ed9828947a9b081b88cdc82",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Compare old and direct RGBA conversion cost (release)",
+      "sha256": "d12b512c732584fef9cd9d1d4a3d1aebd3feb9c975ba880fa8501d356a6dbd7d",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Compare encoder preparation and native encode cost (release)",
+      "sha256": "aa6eeeb214a308e5a1fd57fe33bf26d9df372a6552757a0817c77fcfe578e919",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Compare software encoder presets including bytes and decoded color error",
+      "sha256": "ab2cac4764f8d84e2c4260f2869773d4c29b50ac53f8ff2d54865751578a2d83",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Observe high-refresh targets without throughput certification",
+      "sha256": "13c9c929111ce8550427e2c7ced2800004d3b0c8d31316d97b1ebc09224c8b58",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Validate opt-in Linux texture pixels, ownership and throughput",
+      "sha256": "e7a211b9d42c0e40a5e0ac7597e0dd5ee5216262de9453ff0e6776302a104715",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Verify reconnect in actual Rust and Flutter viewers",
+      "sha256": "5237a07e68b323419d9d52555928045f4b67a39b925ea94dd0ccaf60a308b610",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Verify opt-in texture reconnect pixels and teardown",
+      "sha256": "2ac45534b644fbbf94b4ff2f425260ef60f5aabed43d4e60bfde9b54b8a01d69",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Verify retained consent in actual Rust and Flutter viewers",
+      "sha256": "5bb3dd716c9801c80def43b29e992c480c6063caa22109810cf425e8e2e1bab0",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Verify Linux Flutter wheel and touchpad scrolling through production viewer",
+      "sha256": "3f3e3e7423de0f14662e2fbd65a2682dee457b2ffa18300e794b96c994e33379",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Upload reconnect evidence (not a release asset)",
+      "sha256": "d755223eaeb8afc2c9c44fe3bb9270a2aadce9ed79278bb8b0e3043a4a5ea5ab",
+      "destination": "linux-qualification"
+    },
+    {
+      "name": "Upload client timing evidence (not a release asset)",
+      "sha256": "a276af2fddb33537a995cc77b314d2f9a6cbed45e79afb7728ff764dea7f8146",
+      "destination": "linux-qualification"
+    }
+  ]
+}
