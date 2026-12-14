@@ -136,3 +136,31 @@ logical monitor metadata remain separate: native damage is evaluated at capture
 size, while a later source resize or revocation still ends the stream even if
 that resize would round to the same coded size. This addresses encoder admission,
 not a guarantee of 90 fps at that size.
+
+### Diagnosing slow high-resolution streams
+
+The real `3840×2400` Wayland smoke test streamed at `3456×2160` to both viewers,
+but the server reported mean `encode` of 165 ms. This field includes both
+resizing and the codec path. At 90 fps the entire frame budget is 11.1 ms;
+peer queue-reservation wait was negligible in that report. Static-frame
+suppression means total encoded frames alone do not measure moving-scene
+throughput. A retained stream can also report its timing when its lease expires,
+while a newer stream is running.
+
+The additive fields in `M4_PIPELINE_JSON` are `session_id`, `source_size`,
+`coded_size`, `target_fps`, `frame_resize`, and `codec_path`. Match `session_id`
+to the stream-start line. `frame_resize` is empty when no resize was required;
+`codec_path` includes pixel packing and RGB-to-I420 conversion, OpenH264, and
+encoded packet construction. The existing `encode` total is unchanged. Compare
+these stages alongside capture, pixel comparison, and queue wait. Run one client
+at a time with the same repeatable moving content and server flags; close it
+normally or wait for its retained lease to end before taking the next run.
+
+A local resize-only experiment compiled the production resizer module with
+`rustc -O` in a standalone harness using synthetic tightly packed BGRA pixels
+at `3840×2400`. With the output buffer warmed up, three sequential comparisons
+of 30 samples each gave median 48.6–48.7 ms before and 35.7–35.8 ms after packing
+two interpolation channels per arithmetic lane pair. This is local CPU evidence,
+not an encode or viewer frame-rate result. The filter, weights, rounding, color
+conversion, and frame-skipping settings are unchanged. The new integer path is
+tested against independent per-channel interpolation, including all-255 inputs.

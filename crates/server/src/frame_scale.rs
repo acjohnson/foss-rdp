@@ -90,18 +90,18 @@ impl FrameScale {
             .chunks_exact_mut(self.buffer.stride)
             .zip(&self.rows)
         {
-            let top = &frame.data[y.first * frame.stride..][..frame.stride];
-            let bottom = &frame.data[y.second * frame.stride..][..frame.stride];
+            let top = frame.data[y.first * frame.stride..][..frame.stride]
+                .as_chunks::<4>()
+                .0;
+            let bottom = frame.data[y.second * frame.stride..][..frame.stride]
+                .as_chunks::<4>()
+                .0;
             for (pixel, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(&self.columns) {
-                let a = &top[x.first * 4..][..4];
-                let b = &top[x.second * 4..][..4];
-                let c = &bottom[x.first * 4..][..4];
-                let d = &bottom[x.second * 4..][..4];
-                for channel in 0..4 {
-                    let top = mix(u32::from(a[channel]), u32::from(b[channel]), x.fraction);
-                    let bottom = mix(u32::from(c[channel]), u32::from(d[channel]), x.fraction);
-                    pixel[channel] = ((mix(top, bottom, y.fraction) + 32768) >> 16) as u8;
-                }
+                let a = u32::from_le_bytes(top[x.first]);
+                let b = u32::from_le_bytes(top[x.second]);
+                let c = u32::from_le_bytes(bottom[x.first]);
+                let d = u32::from_le_bytes(bottom[x.second]);
+                *pixel = interpolate(a, b, c, d, x.fraction, y.fraction).to_le_bytes();
             }
         }
         Ok(&self.buffer)
@@ -124,8 +124,23 @@ fn samples(source: u32, output: u32) -> Vec<Sample> {
         .collect()
 }
 
-fn mix(a: u32, b: u32, fraction: u32) -> u32 {
-    a * (256 - fraction) + b * fraction
+// Keep two channels per u64 in non-overlapping 32-bit lanes. The largest
+// intermediate is 255 * 256 * 256 plus rounding, so neither lane carries into
+// its neighbour. This is the scalar bilinear result with one final rounding.
+fn interpolate(a: u32, b: u32, c: u32, d: u32, x: u32, y: u32) -> u32 {
+    fn lanes(pixel: u32) -> u64 {
+        u64::from(pixel & 255) | (u64::from(pixel & 0x00ff_0000) << 16)
+    }
+    fn mix(a: u64, b: u64, fraction: u32) -> u64 {
+        a * u64::from(256 - fraction) + b * u64::from(fraction)
+    }
+    let pair = |a, b, c, d| {
+        let top = mix(lanes(a), lanes(b), x);
+        let bottom = mix(lanes(c), lanes(d), x);
+        let rounded = (mix(top, bottom, y) + 0x0000_8000_0000_8000) >> 16;
+        (rounded as u32 & 255) | ((rounded >> 16) as u32 & 0x00ff_0000)
+    };
+    pair(a, b, c, d) | (pair(a >> 8, b >> 8, c >> 8, d >> 8) << 8)
 }
 
 #[cfg(test)]
@@ -173,6 +188,30 @@ mod tests {
             assert!(scaler.frame(&invalid).is_err());
             invalid.width = 2;
             assert!(scaler.frame(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn packed_lanes_match_independent_channels_and_rounding() {
+        let mut random = 1234_u32;
+        let mut sample = || {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            random
+        };
+        for [a, b, c, d] in std::iter::once([u32::MAX; 4])
+            .chain((0..256).map(|_| [sample(), sample(), sample(), sample()]))
+        {
+            let [a_bytes, b_bytes, c_bytes, d_bytes] = [a, b, c, d].map(u32::to_le_bytes);
+            for x in [0, 1, 63, 128, 192, 255] {
+                for y in [0, 1, 63, 128, 192, 255] {
+                    let expected = std::array::from_fn(|i| {
+                        let top = u32::from(a_bytes[i]) * (256 - x) + u32::from(b_bytes[i]) * x;
+                        let bottom = u32::from(c_bytes[i]) * (256 - x) + u32::from(d_bytes[i]) * x;
+                        ((top * (256 - y) + bottom * y + 32768) >> 16) as u8
+                    });
+                    assert_eq!(interpolate(a, b, c, d, x, y).to_le_bytes(), expected);
+                }
+            }
         }
     }
 

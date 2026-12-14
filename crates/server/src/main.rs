@@ -668,7 +668,7 @@ async fn start_stream_with_capture(
                     .unwrap_or(0)
             );
             let stream_info = ServerMessage::StreamStarted {
-                session_id,
+                session_id: session_id.clone(),
                 width,
                 height,
                 fps,
@@ -676,8 +676,16 @@ async fn start_stream_with_capture(
             };
             enqueue_stream(&tx, stream_info.clone(), &stop_task)
                 .map_err(|_| "connection closed".to_string())?;
-            info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={} slices={} frame_skip={}",encoder_tuning.usage.name(),encoder_tuning.threads.name(),encoder_tuning.slices.name(),encoder_tuning.frame_skip.name());
-            Ok((capture, StreamVideo { encoder, scale }, stream_info))
+            info!(%session_id, "stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={} slices={} frame_skip={}",encoder_tuning.usage.name(),encoder_tuning.threads.name(),encoder_tuning.slices.name(),encoder_tuning.frame_skip.name());
+            Ok((
+                capture,
+                StreamVideo {
+                    encoder,
+                    scale,
+                    session_id,
+                },
+                stream_info,
+            ))
         };
         match setup() {
             Ok((capture, video, stream_info)) => {
@@ -894,6 +902,7 @@ async fn stop_stream(job: &mut Option<StreamJob>) {
 struct StreamVideo {
     encoder: OpenH264Encoder,
     scale: frame_scale::FrameScale,
+    session_id: String,
 }
 
 fn stream_loop(
@@ -913,7 +922,13 @@ fn stream_loop(
     let origin = Instant::now();
     let initial_dimensions = capture.dimensions();
     let mut policy = frame_policy::FramePolicy::new();
-    let mut metrics = pipeline_metrics::PipelineMetrics::default();
+    let mut metrics = pipeline_metrics::PipelineMetrics {
+        session_id: std::mem::take(&mut video.session_id),
+        source_size: initial_dimensions,
+        coded_size: video.scale.output(),
+        target_fps: fps,
+        ..Default::default()
+    };
 
     while !stop.load(Ordering::Relaxed) {
         let tx = route.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -974,8 +989,14 @@ fn stream_loop(
             }
             let encode_at = Instant::now();
             let input = video.scale.frame(&frame).map_err(|e| e.to_string())?;
+            let codec_at = Instant::now();
             let result = video.encoder.encode(input).map_err(|e| e.to_string())?;
-            metrics.encode.observe(encode_at.elapsed());
+            let finished = Instant::now();
+            if initial_dimensions != (input.width, input.height) {
+                metrics.frame_resize.observe(codec_at - encode_at);
+            }
+            metrics.codec_path.observe(finished - codec_at);
+            metrics.encode.observe(finished - encode_at);
             let Some(encoded) = result else {
                 return Ok(None);
             };
@@ -1179,6 +1200,7 @@ mod tests {
                     StreamVideo {
                         encoder: OpenH264Encoder::new(30, 1_000_000).unwrap(),
                         scale: frame_scale::FrameScale::new((16, 16)).unwrap(),
+                        session_id: "lifecycle-test".into(),
                     },
                     30,
                     Arc::new(AtomicBool::new(false)),
