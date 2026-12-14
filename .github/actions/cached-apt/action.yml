@@ -17,7 +17,9 @@ runs:
       id: packages
       uses: actions/cache@v4
       with:
-        path: ${{ runner.temp }}/foss-rdp-apt/${{ inputs.profile }}
+        path: |
+          ${{ runner.temp }}/foss-rdp-apt/${{ inputs.profile }}/*.deb
+          ${{ runner.temp }}/foss-rdp-apt/${{ inputs.profile }}/manifest.json
         key: offline-apt-v1-${{ inputs.profile }}-${{ steps.image.outputs.version }}-${{ hashFiles('scripts/qualification-packages.py') }}
     - name: Prepare on miss or install offline on hit
       shell: bash
