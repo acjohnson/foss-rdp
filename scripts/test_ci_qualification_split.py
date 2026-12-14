@@ -25,12 +25,14 @@ class QualificationSplit(unittest.TestCase):
                   if b.startswith('      - name: ')}
         positions = []
         owners = {name:key for key,value in json.loads((ROOT/'docs/ci/qualification-families.json').read_text()).items() for name in value['steps']}
+        shards = json.loads((ROOT/'docs/ci/qualification-shards.json').read_text())
+        runners = {i:k for k,v in shards.items() for i in v}
         for index, entry in enumerate(manifest['steps']):
             block = blocks[entry['name']]
             self.assertIn(f'        id: q_{index:02}\n', block)
             upload = entry['name'].startswith('Upload ')
             gate = 'always()' if upload else 'success()'
-            expected = f"        if: {gate} && steps.selection.outputs.{owners[entry['name']]} == 'true'"
+            expected = f"        if: {gate} && steps.selection.outputs.{owners[entry['name']]} == 'true' && matrix.shard == '{runners[index]}'"
             self.assertIn(expected, block)
             block = block.replace(f'        id: q_{index:02}\n','')
             original = "        if: always() && runner.os == 'Linux'" if upload else "        if: runner.os == 'Linux'"

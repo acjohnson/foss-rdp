@@ -119,3 +119,46 @@ To roll back selective execution, run the planner with `--force-full` or remove
 `--activate` only together with restoring unconditional step gates. Do not merely
 remove outputs: missing decisions intentionally fail closed. No existing full-run
 capability or measurement implementation has been removed.
+
+## Parallel runner restructuring (PR57 follow-up)
+
+The former 38m05s sequential qualification job is now a **nine-runner matrix**:
+
+audio; Rust interactive viewer; decode/window replay; frame-aware controls;
+encoder byte-budget; encoder tuning; encoder parallelism; encoder frame-skip;
+and Flutter pipeline. `qualification-shards.json` partitions all 35 stable IDs
+exactly once. Matrix members run concurrently on separate hosted VMs, not parallel
+processes on one CPU-sensitive benchmark host. Every baseline/candidate sequence,
+fixture, horizon, repetition, threshold, and original test command remains intact.
+Order is preserved **within each runner**, not between independent runners.
+
+Family `requires` still means conservative selection closure. It no longer implies
+waiting for a prerequisite's acceptance measurements: every active non-audio
+runner explicitly builds the server/native-GL client, and replay/frame-aware
+runners build the feed example before measuring. Audio builds its server as before.
+All runners restore the exact production FFI library. Only the Flutter runner needs
+Flutter SDK setup and shell regeneration. This duplicates some build/setup work to
+remove serial benchmark dependencies; it does not duplicate benchmark measurements.
+
+Each runner validates all 35 outcomes: selected assigned steps must succeed,
+unassigned or unselected steps must skip. Unknown partitions and missing results
+fail. Partition tests require exhaustive unique ownership, both workflow matrices
+must match the reviewed runner list, and the original body checksums remain valid.
+`fail-fast: false` preserves evidence from unaffected runners if another fails.
+Release inventory depends on the **whole qualification matrix**; its aggregate
+result must succeed. No individual successful member can mask a failed/cancelled
+member. Main still skips the matrix intentionally.
+
+Existing measurement artifacts remain uniquely owned by their original runner.
+Plan/execution artifacts now have a fixed reviewed runner suffix, preventing upload
+collisions; all nine names are explicitly excluded from the eight-asset release
+inventory. The lightweight docs/partial/full contracts also cover every runner,
+using the same conditions and validator. Empty selections run only planning and
+ledger/report steps, not SDK/build setup.
+
+Per-runner job timeout is 20 minutes as a bounded execution safeguard, not a
+claimed target. The previous run's longest preserved measurement group was
+frame-aware (~6m54s), followed by audio (~6m09s); actual elapsed savings depend on
+build/cache overhead and GitHub runner availability. Full native validation and
+measured parallel wall time are required before this restructuring is called
+validated; Python tests and control-flow sentinels alone do not establish that.

@@ -109,3 +109,36 @@ class SelectiveQualification(unittest.TestCase):
             rows=gate.validate(report,states)
             self.assertEqual(sorted(k for k,v in report['families'].items() if v['would_run']),case['selected'])
             self.assertEqual(sum(row['result']=='skipped' for row in rows),case['skipped_steps'])
+
+    def test_runner_partition_is_complete_and_workflow_matrices_match(self):
+        import re
+        shards=gate.partition.shards()
+        text=(ROOT/'.github/workflows/ci.yml').read_text()
+        matrices=re.findall(r'^        shard: \[([^\n]+)\]',text,re.M)
+        self.assertEqual(len(matrices),2)
+        for matrix in matrices:
+            self.assertEqual(matrix.split(', '),list(shards))
+        self.assertEqual(sorted(i for values in shards.values() for i in values),list(range(35)))
+        self.assertIn('fail-fast: false',text.split('  linux-qualification:',1)[1])
+        collector=load('collector','collect-release-assets.py')
+        for name in shards:
+            self.assertIn('qualification-shadow-evidence-'+name,collector.EVIDENCE)
+
+    def test_every_runner_enforces_selected_steps_and_off_runner_skips(self):
+        for paths in (['Cargo.lock'], ['docs/guide.md'], ['flutter/lib/main.dart']):
+            report,full_states=fixture(paths)
+            counts=0
+            for shard,indices in gate.partition.shards().items():
+                states={key:dict(value) if int(key[2:]) in indices else dict(outcome='skipped',conclusion='skipped') for key,value in full_states.items()}
+                rows=gate.validate(report,states,shard)
+                counts+=sum(row['result']=='success' for row in rows)
+                self.assertEqual(gate.partition.active(report,shard),any(states[f'q_{i:02}']['outcome']=='success' for i in indices))
+                for index in range(35):
+                    bad={k:dict(v) for k,v in states.items()}
+                    bad[f'q_{index:02}']=dict(outcome='failure',conclusion='failure')
+                    with self.assertRaises(ValueError):gate.validate(report,bad,shard)
+                    bad={k:dict(v) for k,v in states.items()}
+                    bad.pop(f'q_{index:02}')
+                    with self.assertRaises(ValueError):gate.validate(report,bad,shard)
+            self.assertEqual(counts,sum(v['outcome']=='success' for v in full_states.values()))
+        with self.assertRaises(KeyError):gate.validate(report,states,'unknown')

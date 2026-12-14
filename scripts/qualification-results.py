@@ -10,7 +10,11 @@ spec = importlib.util.spec_from_file_location('qualification', ROOT/'scripts/qua
 selector = importlib.util.module_from_spec(spec); spec.loader.exec_module(selector)
 
 
-def validate(report, results):
+shard_spec = importlib.util.spec_from_file_location('shards', ROOT/'scripts/qualification-shard.py')
+partition = importlib.util.module_from_spec(shard_spec); shard_spec.loader.exec_module(partition)
+
+
+def validate(report, results, shard=None):
     config = selector.families()
     if report.get('mode') != 'selective' or set(report.get('families',{})) != set(config):
         raise ValueError('missing/invalid selective plan')
@@ -25,10 +29,11 @@ def validate(report, results):
         raise ValueError('selected family prerequisite missing')
     manifest = json.loads((ROOT/'docs/ci/linux-qualification-move.json').read_text())
     owners = {name:family for family,c in config.items() for name in c['steps']}
+    assigned = set(partition.shards()[shard]) if shard is not None else set(range(35))
     observations = []
     for index, step in enumerate(manifest['steps']):
         key = f'q_{index:02}'
-        expected = 'success' if owners[step['name']] in selected else 'skipped'
+        expected = 'success' if owners[step['name']] in selected and index in assigned else 'skipped'
         actual = results.get(key,{})
         if actual.get('outcome') != expected or actual.get('conclusion') != expected:
             raise ValueError(f'{key} {step["name"]}: expected {expected}; got {actual.get("outcome")}/{actual.get("conclusion")}')
@@ -39,7 +44,7 @@ def validate(report, results):
 if __name__ == '__main__':
     path = ROOT/'qualification-shadow-results'
     report = json.loads((path/'report.json').read_text())
-    observations = validate(report,json.loads(os.environ['QUALIFICATION_STEPS']))
+    observations = validate(report,json.loads(os.environ['QUALIFICATION_STEPS']),os.environ.get('QUALIFICATION_SHARD'))
     (path/'execution.json').write_text(json.dumps(observations,indent=2)+'\n')
     counts = {status:sum(x['result']==status for x in observations) for status in ('success','skipped')}
     summary = f"\n## Qualification execution verified\n{counts['success']} steps passed; {counts['skipped']} intentionally skipped by the reviewed plan.\n"
