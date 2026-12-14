@@ -496,9 +496,17 @@ jobs:
 
       - name: Capture real Linux Flutter connection screen
         if: runner.os == 'Linux'
+        shell: bash
         timeout-minutes: 2
         run: |
-          xvfb-run -a -s '-screen 0 1440x1000x24' python3 scripts/capture-client-screenshots.py
+          xvfb-run -a -s '-screen 0 1440x1000x24' python3 scripts/capture-client-screenshots.py \
+            2>&1 | tee /tmp/client-screenshot.log || {
+            scripts/ci-failure-tail.sh /tmp/client-screenshot.log
+            if [[ -s screenshot-results/client.log ]]; then
+              scripts/ci-failure-tail.sh screenshot-results/client.log
+            fi
+            exit 1
+          }
 
       - name: Upload real client screenshots
         if: runner.os == 'Linux'
