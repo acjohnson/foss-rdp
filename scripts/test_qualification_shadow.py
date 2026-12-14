@@ -24,6 +24,18 @@ class ShadowTests(unittest.TestCase):
         self.assertEqual(self.selected(['crates/core/src/audio/rate.rs']),{'audio','flutter-pipeline','rust-viewer'})
         self.assertIn('encoder',self.selected(['crates/core/src/codec/openh264.rs']))
 
+    def test_invalid_family_maps_fail_closed(self):
+        original=s.families()
+        for fault in ('duplicate','missing','unknown','cycle'):
+            config=json.loads(json.dumps(original))
+            if fault=='duplicate': config['audio']['steps'].append(config['audio']['steps'][0])
+            if fault=='missing': config['audio']['steps'].pop()
+            if fault=='unknown': config['audio']['requires']=['absent']
+            if fault=='cycle': config['audio']['requires']=['audio']
+            with tempfile.TemporaryDirectory() as td:
+                path=Path(td)/'families.json';path.write_text(json.dumps(config))
+                with patch.object(s,'CONFIG',path), self.assertRaises(ValueError): s.families()
+
     def test_prose_only_is_narrow_and_unknown_mixed_paths_expand_to_full(self):
         self.assertEqual(self.selected(['docs/new-guide.md','README.md']),set())
         for path in ['Cargo.lock','Cargo.toml','crates/protocol/src/messages.rs',

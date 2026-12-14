@@ -19,7 +19,9 @@ def families():
         raise ValueError('family map must cover every preserved step exactly once')
     def visit(key, stack):
         if key in stack: raise ValueError('cyclic prerequisites')
-        for dep in config[key]['requires']: visit(dep, stack | {key})
+        for dep in config[key]['requires']:
+            if dep not in config: raise ValueError('unknown prerequisite')
+            visit(dep, stack | {key})
     for key in config: visit(key, set())
     return config
 
@@ -119,7 +121,7 @@ def main():
         else:
             event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
             paths, merge_base = changed_paths(event['pull_request']['base']['sha'],event['pull_request']['head']['sha'])
-    except (OSError, ValueError, KeyError, UnicodeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, subprocess.SubprocessError) as error:
         fallback = 'diff unavailable or uncertain: '+type(error).__name__+'; full suite'
     report = plan(paths, fallback)
     report['merge_base'] = merge_base
