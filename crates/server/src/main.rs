@@ -922,13 +922,12 @@ fn stream_loop(
     let origin = Instant::now();
     let initial_dimensions = capture.dimensions();
     let mut policy = frame_policy::FramePolicy::new();
-    let mut metrics = pipeline_metrics::PipelineMetrics {
-        session_id: std::mem::take(&mut video.session_id),
-        source_size: initial_dimensions,
-        coded_size: video.scale.output(),
-        target_fps: fps,
-        ..Default::default()
-    };
+    let mut metrics = pipeline_metrics::PipelineMetrics::new(
+        std::mem::take(&mut video.session_id),
+        initial_dimensions,
+        video.scale.output(),
+        fps,
+    );
 
     while !stop.load(Ordering::Relaxed) {
         let tx = route.lock().unwrap_or_else(|e| e.into_inner()).clone();

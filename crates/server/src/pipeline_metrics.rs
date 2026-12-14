@@ -76,6 +76,22 @@ pub struct PipelineMetrics {
     pub keyframes: u64,
 }
 impl PipelineMetrics {
+    pub fn new(
+        session_id: String,
+        source_size: (u32, u32),
+        coded_size: (u32, u32),
+        target_fps: u32,
+    ) -> Self {
+        let mut metrics = Self::default();
+        (
+            metrics.session_id,
+            metrics.source_size,
+            metrics.coded_size,
+            metrics.target_fps,
+        ) = (session_id, source_size, coded_size, target_fps);
+        metrics
+    }
+
     pub fn json(&self) -> Value {
         json!({"schema_version": 1,
             "session_id": self.session_id, "source_size": self.source_size,
@@ -100,18 +116,15 @@ mod tests {
     use super::*;
     #[test]
     fn codec_skips_and_payload_bytes_are_separate_from_capture_suppression() {
-        let mut metrics = PipelineMetrics {
-            attempts: 8,
-            native_skipped: 3,
-            unchanged_skipped: 2,
-            encoded: 2,
-            encoded_bytes: 1234,
-            session_id: "test-stream".into(),
-            source_size: (3840, 2400),
-            coded_size: (3456, 2160),
-            target_fps: 90,
-            ..Default::default()
-        };
+        let mut metrics =
+            PipelineMetrics::new("test-stream".into(), (3840, 2400), (3456, 2160), 90);
+        (
+            metrics.attempts,
+            metrics.native_skipped,
+            metrics.unchanged_skipped,
+            metrics.encoded,
+            metrics.encoded_bytes,
+        ) = (8, 3, 2, 2, 1234);
         for _ in 0..3 {
             metrics.encode.observe(Duration::from_micros(100));
         }
