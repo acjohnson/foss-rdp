@@ -58,7 +58,9 @@ fn prepare(text: bool) -> Vec<Input> {
             let mut i420 = PreparedI420::new(WIDTH, HEIGHT);
             i420.write_rgb_rows(0, &pixels, HEIGHT, PixelFormat::Bgra8);
             let rgb_samples = pixels
-                .chunks_exact(WIDTH * 4)
+                .as_chunks::<{ WIDTH * 4 }>()
+                .0
+                .iter()
                 .step_by(REFERENCE_STEP)
                 .flat_map(|row| row.as_chunks::<4>().0.iter().step_by(REFERENCE_STEP))
                 .map(|p| [p[2], p[1], p[0]])
