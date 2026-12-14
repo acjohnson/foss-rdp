@@ -76,7 +76,8 @@ require local Screen Recording and Accessibility permissions, respectively.
 
 - **Video.** The server defaults to 30 fps and CPU-based OpenH264. Oversized
   captures are downscaled before encoding: for example, 3840×2400 becomes
-  3456×2160 without changing logical input coordinates. Higher `--fps` settings
+  3456×2160 without changing logical input coordinates. Use
+  `--max-video-size 1920x1200` to request a smaller coded frame. Higher `--fps` settings
   are targets, not guaranteed delivered frame rates. See [M4 measurements](M4.md)
   and [Linux native GL viewer rendering](docs/rust-native-gl.md).
 - **Audio.** Linux system-output audio is on by default in supported Rust and

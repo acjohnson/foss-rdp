@@ -136,3 +136,55 @@ logical monitor metadata remain separate: native damage is evaluated at capture
 size, while a later source resize or revocation still ends the stream even if
 that resize would round to the same coded size. This addresses encoder admission,
 not a guarantee of 90 fps at that size.
+
+### Diagnosing slow high-resolution streams
+
+The real `3840×2400` Wayland smoke test streamed at `3456×2160` to both viewers,
+but the server reported mean `encode` of 165 ms. This field includes both
+resizing and the codec path. At 90 fps the entire frame budget is 11.1 ms;
+peer queue-reservation wait was negligible in that report. Static-frame
+suppression means total encoded frames alone do not measure moving-scene
+throughput. A retained stream can also report its timing when its lease expires,
+while a newer stream is running.
+
+Use `--max-video-size 1920x1200` to cap coded pixels without changing display
+mode or logical input. The limit is a bounding box, respects the codec envelope,
+and never upscales. With 3840×2400 input this chooses the optimized 2× path.
+
+The additive fields in `M4_PIPELINE_JSON` are `session_id`, `source_size`,
+`coded_size`, `target_fps`, `scale_and_convert`, and `codec_path`. Match `session_id`
+to the stream-start line. `scale_and_convert` measures preparation of resized
+I420 in bands; it is empty without resize. For a scaled stream `codec_path`
+measures the encoder consuming prepared I420. Without scaling, it still includes
+RGB packing/conversion. The existing `encode` reports the combined cost. Compare
+these stages alongside capture, pixel comparison, and queue wait. Run one client
+at a time with the same moving content and server flags; close it normally or
+wait for its retained lease to end before taking the next run.
+
+The scaled path filters RGB in bands, writes directly to reusable I420 planes
+using the existing color conversion, then feeds those planes to OpenH264. On
+x86-64 it uses SSE2 bilinear filtering, with an AVX2 exact half-size path where supported.
+Other architectures use the same integer filter without that acceleration.
+PipeWire packed RGB remains the negotiated capture format; any direct YUV or
+DMA-BUF support needs separate compositor validation. PipeWire RGB row compaction
+and normalization now reuse the source allocation rather than allocating a
+second full frame.
+
+The standalone local probe used a synthetic 3840×2400 BGRA source, warmed
+buffers and ran 30 samples in each of three sequential comparisons. Median
+resize plus RGB-to-I420 preparation was 14.5–14.8 ms at 3456×2160 and 2.14–2.18 ms
+at 1920×1200 on the sandbox Xeon. This uses the production filtering and
+color-conversion modules but excludes PipeWire, OpenH264, and delivery. It is not
+an end-to-end FPS or latency result.
+
+For the server-side capture-to-wire comparison, build the release server and run:
+
+```sh
+xvfb-run -a -s '-screen 0 3840x2400x24 -extension DAMAGE' python3 scripts/probe-oversized-stream.py
+```
+
+The probe runs both coded sizes sequentially on the same 3840×2400 X11 display,
+with changing synthetic colors and a loopback receiver. It checks frames and
+geometry, not an FPS threshold. Its report separates capture, filtering plus
+conversion, encoding, and receiver cadence; it does not exercise Wayland,
+real desktop content, decoding, or presentation.

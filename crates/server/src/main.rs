@@ -626,6 +626,7 @@ async fn start_stream_with_capture(
 ) -> Result<StreamJob, String> {
     let fps = config.fps;
     let bitrate = config.bitrate;
+    let cap = config.max_video_size;
     let encoder_preset = config.encoder_preset;
     let encoder_tuning = config.encoder_tuning;
 
@@ -649,7 +650,7 @@ async fn start_stream_with_capture(
         let setup = || -> Result<_, String> {
             let capture = open_capture()?;
             let (source_width, source_height) = capture.dimensions();
-            let scale = frame_scale::FrameScale::new((source_width, source_height))?;
+            let scale = frame_scale::FrameScale::new((source_width, source_height), cap)?;
             let (width, height) = scale.output();
             let encoder =
                 OpenH264Encoder::with_tuning(fps, bitrate, encoder_preset, encoder_tuning)
@@ -657,7 +658,7 @@ async fn start_stream_with_capture(
             if (width, height) != (source_width, source_height) {
                 info!(
                     source_width,
-                    source_height, width, height, "fitting capture to OpenH264 coded dimensions"
+                    source_height, width, height, "fitting capture to coded dimensions"
                 );
             }
             let session_id = format!(
@@ -668,7 +669,7 @@ async fn start_stream_with_capture(
                     .unwrap_or(0)
             );
             let stream_info = ServerMessage::StreamStarted {
-                session_id,
+                session_id: session_id.clone(),
                 width,
                 height,
                 fps,
@@ -676,8 +677,16 @@ async fn start_stream_with_capture(
             };
             enqueue_stream(&tx, stream_info.clone(), &stop_task)
                 .map_err(|_| "connection closed".to_string())?;
-            info!("stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={} slices={} frame_skip={}",encoder_tuning.usage.name(),encoder_tuning.threads.name(),encoder_tuning.slices.name(),encoder_tuning.frame_skip.name());
-            Ok((capture, StreamVideo { encoder, scale }, stream_info))
+            info!(%session_id, "stream started: display {display_index} {width}x{height} @ {fps} fps, {bitrate} bps, {encoder_preset:?} preset, usage={} requested_threads={} slices={} frame_skip={}",encoder_tuning.usage.name(),encoder_tuning.threads.name(),encoder_tuning.slices.name(),encoder_tuning.frame_skip.name());
+            Ok((
+                capture,
+                StreamVideo {
+                    encoder,
+                    scale,
+                    session_id,
+                },
+                stream_info,
+            ))
         };
         match setup() {
             Ok((capture, video, stream_info)) => {
@@ -894,6 +903,7 @@ async fn stop_stream(job: &mut Option<StreamJob>) {
 struct StreamVideo {
     encoder: OpenH264Encoder,
     scale: frame_scale::FrameScale,
+    session_id: String,
 }
 
 fn stream_loop(
@@ -913,7 +923,12 @@ fn stream_loop(
     let origin = Instant::now();
     let initial_dimensions = capture.dimensions();
     let mut policy = frame_policy::FramePolicy::new();
-    let mut metrics = pipeline_metrics::PipelineMetrics::default();
+    let mut metrics = pipeline_metrics::PipelineMetrics::new(
+        std::mem::take(&mut video.session_id),
+        initial_dimensions,
+        video.scale.output(),
+        fps,
+    );
 
     while !stop.load(Ordering::Relaxed) {
         let tx = route.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -973,9 +988,19 @@ fn stream_loop(
                 video.encoder.force_keyframe();
             }
             let encode_at = Instant::now();
-            let input = video.scale.frame(&frame).map_err(|e| e.to_string())?;
-            let result = video.encoder.encode(input).map_err(|e| e.to_string())?;
-            metrics.encode.observe(encode_at.elapsed());
+            let input = video.scale.prepare(&frame).map_err(|e| e.to_string())?;
+            let codec_at = Instant::now();
+            let result = match input {
+                Some(planar) => video.encoder.encode_prepared(planar, frame.timestamp_us),
+                None => video.encoder.encode(&frame),
+            }
+            .map_err(|e| e.to_string())?;
+            let finished = Instant::now();
+            if input.is_some() {
+                metrics.scale_and_convert.observe(codec_at - encode_at);
+            }
+            metrics.codec_path.observe(finished - codec_at);
+            metrics.encode.observe(finished - encode_at);
             let Some(encoded) = result else {
                 return Ok(None);
             };
@@ -1064,7 +1089,7 @@ mod tests {
         }
 
         tokio::time::timeout(Duration::from_secs(45), async {
-            let cli::Action::Run(config) = cli::parse_args(
+            let cli::Action::Run(mut config) = cli::parse_args(
                 [
                     "--fps",
                     "90",
@@ -1086,43 +1111,47 @@ mod tests {
             .unwrap() else {
                 panic!("expected server config")
             };
-            let (tx, mut rx) = mpsc::channel(4);
-            let job = start_stream_with_capture(0, &tx, &config, || {
-                Ok(Box::new(OversizedCapture(false)))
-            })
-            .await
-            .unwrap();
-            let monitor = job.monitor.as_ref().unwrap();
-            assert_eq!(monitor.size, Some((1920, 1200)));
-            assert_eq!(monitor.position, Some((10, 20)));
-            let Some(ServerMessage::StreamStarted { width, height, .. }) = rx.recv().await else {
-                panic!("missing stream announcement");
-            };
-            assert_eq!((width, height), (3456, 2160));
-            let Some(ServerMessage::VideoFrame {
-                data,
-                key_frame,
-                pts_us,
-            }) = rx.recv().await
-            else {
-                panic!("missing oversized capture's first encoded frame");
-            };
-            assert!(key_frame);
-            assert_eq!(pts_us, 123);
-            let decoded = OpenH264Decoder::new()
-                .unwrap()
-                .decode(&EncodedFrame {
-                    codec: CodecId::H264,
+            for (cap, expected) in [(None, (3456, 2160)), (Some((1920, 1200)), (1920, 1200))] {
+                config.max_video_size = cap;
+                let (tx, mut rx) = mpsc::channel(4);
+                let job = start_stream_with_capture(0, &tx, &config, || {
+                    Ok(Box::new(OversizedCapture(false)))
+                })
+                .await
+                .unwrap();
+                let monitor = job.monitor.as_ref().unwrap();
+                assert_eq!(monitor.size, Some((1920, 1200)));
+                assert_eq!(monitor.position, Some((10, 20)));
+                let Some(ServerMessage::StreamStarted { width, height, .. }) = rx.recv().await
+                else {
+                    panic!("missing stream announcement");
+                };
+                assert_eq!((width, height), expected);
+                let Some(ServerMessage::VideoFrame {
                     data,
                     key_frame,
                     pts_us,
-                })
-                .unwrap();
-            assert_eq!((decoded.width, decoded.height), (width, height));
-            let Some(ServerMessage::Error { message }) = rx.recv().await else {
-                panic!("source geometry change must stop the stream");
-            };
-            assert!(message.contains("capture geometry changed"));
+                }) = rx.recv().await
+                else {
+                    panic!("missing oversized capture's first encoded frame");
+                };
+                assert!(key_frame);
+                assert_eq!(pts_us, 123);
+                let decoded = OpenH264Decoder::new()
+                    .unwrap()
+                    .decode(&EncodedFrame {
+                        codec: CodecId::H264,
+                        data,
+                        key_frame,
+                        pts_us,
+                    })
+                    .unwrap();
+                assert_eq!((decoded.width, decoded.height), (width, height));
+                let Some(ServerMessage::Error { message }) = rx.recv().await else {
+                    panic!("source geometry change must stop the stream");
+                };
+                assert!(message.contains("capture geometry changed"));
+            }
         })
         .await
         .unwrap();
@@ -1178,7 +1207,8 @@ mod tests {
                     }),
                     StreamVideo {
                         encoder: OpenH264Encoder::new(30, 1_000_000).unwrap(),
-                        scale: frame_scale::FrameScale::new((16, 16)).unwrap(),
+                        scale: frame_scale::FrameScale::new((16, 16), None).unwrap(),
+                        session_id: "lifecycle-test".into(),
                     },
                     30,
                     Arc::new(AtomicBool::new(false)),

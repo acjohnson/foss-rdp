@@ -186,6 +186,27 @@ impl YUVBuffer {
         write_yuv(rgb, dimensions, y_buf, u_buf, v_buf);
     }
 
+    /// Convert a band of contiguous RGB rows into this buffer's I420 planes.
+    /// Both row origin and band height must be even for 2x2 chroma sampling.
+    pub fn write_rgb8_rows(&mut self, first_row: usize, rgb: impl RGB8Source) {
+        let (width, height) = rgb.dimensions();
+        assert_eq!(width, self.width);
+        assert_eq!(first_row % 2, 0);
+        assert!(height != 0 && height % 2 == 0 && first_row <= self.height && height <= self.height - first_row);
+        let (y, uv) = self.yuv.split_at_mut(self.width * self.height);
+        let (u, v) = uv.split_at_mut(self.width * self.height / 4);
+        let y_start = first_row * width;
+        let c_start = y_start / 4;
+        let y_len = height * width;
+        write_yuv(
+            rgb,
+            (width, height),
+            &mut y[y_start..y_start + y_len],
+            &mut u[c_start..c_start + y_len / 4],
+            &mut v[c_start..c_start + y_len / 4],
+        );
+    }
+
     /// Reads a contiguous RGBA8 buffer, converts it to YUV, and stores it.
     ///
     /// # Panics
@@ -259,11 +280,7 @@ impl<'a> YUVSlices<'a> {
         assert_eq!((dimensions.1 / 2) * strides.1, yuv.1.len());
         assert_eq!((dimensions.1 / 2) * strides.2, yuv.2.len());
 
-        Self {
-            dimensions,
-            yuv,
-            strides,
-        }
+        Self { dimensions, yuv, strides }
     }
 }
 
@@ -312,8 +329,8 @@ mod tests {
     #[test]
     fn rgb_to_yuv_conversion_white_4x2() {
         let data = &[
-            255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
-            255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+            255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+            255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
         ];
         let rgb_source = RgbSliceU8::new(data, (4, 2));
         let yuv = YUVBuffer::from_rgb_source(rgb_source);
@@ -328,8 +345,8 @@ mod tests {
     #[test]
     fn rgb_to_yuv_conversion_red_2x4() {
         let data = &[
-            255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 0u8,
-            0u8, 255u8, 0u8, 0u8,
+            255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8,
+            0u8, 0u8,
         ];
         let rgb_source = RgbSliceU8::new(data, (4, 2));
         let yuv = YUVBuffer::from_rgb_source(rgb_source);

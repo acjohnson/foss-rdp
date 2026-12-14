@@ -19,3 +19,7 @@ at min(requested threads, maximum slices). With multiple workers it disables
 loop filtering across slice boundaries; this may change quality/bytes. Requested
 counts are not proof of actual parallel execution; the audit also records VCL
 NAL counts and process CPU across all workers.
+
+`YUVBuffer::write_rgb8_rows` exposes the existing RGB8 optimizer for an even
+band of rows. The server can now filter into small RGB bands and convert directly
+into reusable, full-frame I420 planes without a full resized RGB intermediate.

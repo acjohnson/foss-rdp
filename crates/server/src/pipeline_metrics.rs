@@ -61,6 +61,12 @@ pub struct PipelineMetrics {
     pub capture: Histogram,
     pub compare: Histogram,
     pub encode: Histogram,
+    pub scale_and_convert: Histogram,
+    pub codec_path: Histogram,
+    pub session_id: String,
+    pub source_size: (u32, u32),
+    pub coded_size: (u32, u32),
+    pub target_fps: u32,
     pub admission: Histogram,
     pub attempts: u64,
     pub native_skipped: u64,
@@ -70,8 +76,27 @@ pub struct PipelineMetrics {
     pub keyframes: u64,
 }
 impl PipelineMetrics {
+    pub fn new(
+        session_id: String,
+        source_size: (u32, u32),
+        coded_size: (u32, u32),
+        target_fps: u32,
+    ) -> Self {
+        let mut metrics = Self::default();
+        (
+            metrics.session_id,
+            metrics.source_size,
+            metrics.coded_size,
+            metrics.target_fps,
+        ) = (session_id, source_size, coded_size, target_fps);
+        metrics
+    }
+
     pub fn json(&self) -> Value {
         json!({"schema_version": 1,
+            "session_id": self.session_id, "source_size": self.source_size,
+            "coded_size": self.coded_size, "target_fps": self.target_fps,
+            "scale_and_convert": self.scale_and_convert.json(), "codec_path": self.codec_path.json(),
             "capture_attempts": self.attempts, "native_damage_skipped": self.native_skipped,
             "unchanged_skipped": self.unchanged_skipped, "encoded_frames": self.encoded,
             "encoded_bytes": self.encoded_bytes, "codec_skipped": self.encode.count.saturating_sub(self.encoded),
@@ -91,22 +116,30 @@ mod tests {
     use super::*;
     #[test]
     fn codec_skips_and_payload_bytes_are_separate_from_capture_suppression() {
-        let mut metrics = PipelineMetrics {
-            attempts: 8,
-            native_skipped: 3,
-            unchanged_skipped: 2,
-            encoded: 2,
-            encoded_bytes: 1234,
-            capture: Histogram::default(),
-            compare: Histogram::default(),
-            encode: Histogram::default(),
-            admission: Histogram::default(),
-            keyframes: 0,
-        };
+        let mut metrics =
+            PipelineMetrics::new("test-stream".into(), (3840, 2400), (3456, 2160), 90);
+        (
+            metrics.attempts,
+            metrics.native_skipped,
+            metrics.unchanged_skipped,
+            metrics.encoded,
+            metrics.encoded_bytes,
+        ) = (8, 3, 2, 2, 1234);
         for _ in 0..3 {
             metrics.encode.observe(Duration::from_micros(100));
         }
+        metrics.codec_path.observe(Duration::from_micros(70));
+        let unscaled = metrics.json();
+        assert_eq!(unscaled["scale_and_convert"]["samples"], 0);
+        assert!(unscaled["scale_and_convert"]["mean_us"].is_null());
+        metrics.scale_and_convert.observe(Duration::from_micros(30));
         let row = metrics.json();
+        assert_eq!(row["session_id"], "test-stream");
+        assert_eq!(row["source_size"], json!([3840, 2400]));
+        assert_eq!(row["coded_size"], json!([3456, 2160]));
+        assert_eq!(row["target_fps"], 90);
+        assert_eq!(row["scale_and_convert"]["mean_us"], 30.0);
+        assert_eq!(row["codec_path"]["mean_us"], 70.0);
         assert_eq!(row["encode"]["samples"], 3);
         assert_eq!(row["codec_skipped"], 1);
         assert_eq!(row["encoded_frames"], 2);
