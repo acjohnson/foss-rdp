@@ -27,6 +27,8 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = env::args_os()
@@ -43,7 +45,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Ok(cli::Action::Version) => {
-            println!("foss-rdp-server {}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "foss-rdp-server {VERSION} ({})",
+                foss_rdp_core::BUILD_COMMIT
+            );
             return Ok(());
         }
         Ok(cli::Action::Run(config)) => Arc::new(config),
@@ -66,7 +71,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("capture permission requests are macOS-only".into());
     }
     let listener = TcpListener::bind(&config.address).await?;
-    info!("foss-rdp server listening on {}", listener.local_addr()?);
+    info!(
+        version = VERSION,
+        commit = foss_rdp_core::BUILD_COMMIT,
+        "foss-rdp server listening on {}",
+        listener.local_addr()?
+    );
     warn!("server connections are unauthenticated and unencrypted; use only on a trusted network");
 
     let leases = Arc::new(resumption::Leases::default());

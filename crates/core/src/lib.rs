@@ -10,6 +10,9 @@
 //! citizens, and what makes adding a new platform a matter of writing one
 //! module rather than restructuring the pipeline.
 
+/// Twelve hex digits from the commit used to compile this build.
+pub const BUILD_COMMIT: &str = env!("FOSS_RDP_BUILD_COMMIT");
+
 pub mod capture;
 pub mod cli;
 pub mod codec;

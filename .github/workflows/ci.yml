@@ -212,6 +212,13 @@ jobs:
             cargo build --release -p foss-rdp-server -p foss-rdp-client
           fi
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          commit="$(git rev-parse HEAD)"
+          suffix=""
+          if [ "${{ runner.os }}" = "Windows" ]; then suffix=.exe; fi
+          for binary in foss-rdp-server foss-rdp-client; do
+            reported="$("target/release/$binary$suffix" --version | tr -d '\r')"
+            test "$reported" = "$binary $version (${commit:0:12})"
+          done
           mkdir -p pkg
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp target/release/foss-rdp-server.exe target/release/foss-rdp-client.exe README.md LICENSE pkg/
@@ -470,7 +477,8 @@ jobs:
         shell: bash
         run: |
           code=0
-          flutter build linux --release 2>&1 | tee /tmp/linux-desktop.log || code=$?
+          build_version="$(python3 ../scripts/flutter-build-version.py)"
+          flutter build linux --release "$build_version" 2>&1 | tee /tmp/linux-desktop.log || code=$?
           if [ "$code" -ne 0 ]; then
             ../scripts/ci-failure-tail.sh /tmp/linux-desktop.log
             exit "$code"
@@ -531,7 +539,8 @@ jobs:
         shell: bash
         run: |
           code=0
-          flutter build windows --release 2>&1 | tee /tmp/windows-desktop.log || code=$?
+          build_version="$(python ../scripts/flutter-build-version.py)"
+          flutter build windows --release "$build_version" 2>&1 | tee /tmp/windows-desktop.log || code=$?
           if [ "$code" -ne 0 ]; then
             ../scripts/ci-failure-tail.sh /tmp/windows-desktop.log
             exit "$code"

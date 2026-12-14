@@ -25,8 +25,9 @@ def rate_limited(path):
 
 
 def run_flutter(log):
+    define = subprocess.check_output([sys.executable, str(Path(__file__).with_name('flutter-build-version.py'))], text=True).strip()
     with log.open('w') as output:
-        process = subprocess.Popen(['flutter', 'build', 'apk', '--release'],
+        process = subprocess.Popen(['flutter', 'build', 'apk', '--release', define],
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, errors='replace')
         try:

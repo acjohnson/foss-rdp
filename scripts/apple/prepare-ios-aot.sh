@@ -12,7 +12,8 @@ printf '%s\n' "$engine" > "$output/engine-revision.txt"
 (
   cd flutter
   flutter pub get --enforce-lockfile
-  flutter build bundle --release --target-platform=ios --target=lib/main.dart \
+  build_version="$(python3 ../scripts/flutter-build-version.py)"
+  flutter build bundle "$build_version" --release --target-platform=ios --target=lib/main.dart \
     --asset-dir="$output/flutter_assets"
 )
 mapfile -t kernels < <(find flutter/.dart_tool/flutter_build -type f -name app.dill)

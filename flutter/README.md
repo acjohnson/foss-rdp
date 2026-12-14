@@ -71,3 +71,14 @@ binary does not register a Wayland taskbar identity.
 
 M4 is in progress; audio and damage-based capture are pending. The viewer uses
 RGBA buffers from Rust, not a zero-copy Flutter native texture implementation.
+
+### Verify the build you are running
+
+The connection screen shows the app version and the first 12 hex digits of the
+source commit for release builds. Match this against the edge release's source
+commit when testing. CI stamps Android, Linux, Windows, macOS and iOS bundles at
+compile time. To stamp a local Flutter build, from this directory pass
+`"$(python3 ../scripts/flutter-build-version.py)"` as an argument to `flutter build`
+or `flutter run`. Builds without this argument say `development (unversioned)`.
+The Rust server and client report their own package version and source commit
+with `--version`.

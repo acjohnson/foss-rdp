@@ -49,6 +49,8 @@ impl ViewFrame {
     }
 }
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args_os()
         .skip(1)
@@ -64,7 +66,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Ok(cli::Action::Version) => {
-            println!("foss-rdp-client {}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "foss-rdp-client {VERSION} ({})",
+                foss_rdp_core::BUILD_COMMIT
+            );
             return Ok(());
         }
         Ok(cli::Action::Run(config)) => config,
