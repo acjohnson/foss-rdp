@@ -28,7 +28,10 @@ def record(path, prefix):
     return json.loads(matches[-1]) if matches else None
 
 
-def run():
+def run(root=None, pacings=None):
+    global ROOT
+    if root is not None: ROOT = Path(root)
+    if pacings is not None: reporter.PACINGS = tuple(pacings)
     ROOT.mkdir(exist_ok=True)
     corpus = ROOT/'corpus.json'
     S.run([FEED,'make',str(corpus)],check=True,timeout=40)

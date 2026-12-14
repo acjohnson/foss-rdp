@@ -616,6 +616,23 @@ jobs:
           path: rust-decode-window-results/
           if-no-files-found: warn
 
+      - name: Rust frame-aware pacing and cache-only controls
+        if: runner.os == 'Linux'
+        timeout-minutes: 12
+        run: |
+          set -o pipefail
+          python3 -u scripts/test-rust-frame-aware.py 2>&1 | tee /tmp/rust-frame-aware.log || {
+            scripts/ci-failure-tail.sh /tmp/rust-frame-aware.log
+            exit 1
+          }
+      - name: Upload Rust frame-aware evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-frame-aware-evidence
+          path: rust-frame-aware-results/
+          if-no-files-found: warn
+
       - name: Controlled no-skip parallel byte-budget qualification
         if: runner.os == 'Linux'
         timeout-minutes: 8

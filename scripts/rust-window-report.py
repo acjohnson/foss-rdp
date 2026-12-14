@@ -31,6 +31,10 @@ def summarize(rows):
             d = row['stages'][name]
             if d['samples'] < 0 or (d['samples'] and (not math.isfinite(d['mean_us']) or d['mean_us'] < 0)):
                 raise ValueError('invalid stage measurement')
+        if row['pacing'] in ('target-cached', 'frame-aware') and row['stages']['stale_repacks'] != 0:
+            raise ValueError('cached path repacked unchanged pixels')
+        if row['backend'] == 'software' and row['pacing'] in ('target-cached', 'frame-aware') and row['stages']['rgba_pack']['samples'] != row['unique_frames']:
+            raise ValueError('fresh software pixels not packed exactly once')
         if row['stages']['window_update_including_pacing']['samples'] < row['unique_frames']:
             raise ValueError('missing window stage observations')
         if row['gl_cleanup'] != ('not_applicable' if row['backend'] == 'software' else 'closed_on_owner_before_window'):

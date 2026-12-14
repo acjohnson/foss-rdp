@@ -63,3 +63,5 @@ Thumbs.db
 /encoder-byte-budget-results/
 
 /rust-decode-window-results/
+
+/rust-frame-aware-results/

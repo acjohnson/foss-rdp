@@ -333,6 +333,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         _ => ScrollBackend::Ticks,
     };
 
+    let mut frame_clock = viewer_pacing::FrameClock::new(Instant::now(), target_fps);
     let mut buf = vec![0u32; w * h];
     let mut latest: Option<Frame> = None;
     let key_edges = keyboard::Edges::default();
@@ -356,6 +357,8 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let mut last_progress = Instant::now();
     #[cfg(all(target_os = "linux", feature = "native-gl"))]
     let mut previous_surface_size = None;
+    #[cfg(all(target_os = "linux", feature = "native-gl"))]
+    let mut last_presented_size = (0, 0);
     let mut update_cost = foss_rdp_client::live::metrics::Distribution::default();
     let initial_decoded = session
         .metrics
@@ -378,6 +381,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                 .max_fps
                 .map_or(state.info.fps, |limit| state.info.fps.min(limit));
             window.set_target_fps(pacing.window_fps(target_fps));
+            frame_clock = viewer_pacing::FrameClock::new(Instant::now(), target_fps);
             window.set_title(&format!("foss-rdp — {} — {}", config.address, state.phase));
             println!("session {} generation {}", state.phase, state.generation);
             key_edges.drain();
@@ -389,18 +393,22 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         }
         let poll_at = Instant::now();
         let mut fresh = false;
-        let polled = if let Some(frames) = &session.yuv_frames {
-            frames.poll(std::time::Duration::ZERO).map(ViewFrame::Yuv)
-        } else {
-            session
-                .frames
-                .poll(std::time::Duration::ZERO)
-                .map(ViewFrame::Rgba)
-        };
+        let polled =
+            if pacing == viewer_pacing::Pacing::FrameAware && !frame_clock.due(Instant::now()) {
+                Poll::Timeout
+            } else if let Some(frames) = &session.yuv_frames {
+                frames.poll(std::time::Duration::ZERO).map(ViewFrame::Yuv)
+            } else {
+                session
+                    .frames
+                    .poll(std::time::Duration::ZERO)
+                    .map(ViewFrame::Rgba)
+            };
         poll_cost.observe(poll_at.elapsed());
         match polled {
             Poll::Frame(queued) => {
                 fresh = true;
+                frame_clock.consumed(Instant::now());
                 last_consumed_pts = Some(queued.frame.timestamp_us());
                 consumption_cadence.observe();
                 {
@@ -434,7 +442,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if renderer_mode == "software" {
-            if let Some(frame) = &latest {
+            if let Some(frame) = latest.as_ref().filter(|_| fresh || !pacing.cached()) {
                 let at = Instant::now();
                 rgba_to_buffer(&frame.data, &mut buf);
                 rgba_pack_cost.observe(at.elapsed());
@@ -443,9 +451,13 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             let at = Instant::now();
-            window
-                .update_with_buffer(&buf, w, h)
-                .map_err(|e| format!("window update: {e}"))?;
+            if pacing == viewer_pacing::Pacing::FrameAware && !fresh {
+                window.update();
+            } else {
+                window
+                    .update_with_buffer(&buf, w, h)
+                    .map_err(|e| format!("window update: {e}"))?;
+            }
             window_cost.observe(at.elapsed());
         } else {
             #[cfg(all(target_os = "linux", feature = "native-gl"))]
@@ -457,9 +469,17 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                     previous_surface_size = Some((surface_w, surface_h));
                 }
                 gl.surface_size(surface_w, surface_h)?;
-                let at = Instant::now();
-                gl.present()?;
-                present_cost.observe(at.elapsed());
+                // Redraw retained texture on resize; idle updates still pump
+                // native events. Target controls retain the original behavior.
+                if fresh
+                    || pacing != viewer_pacing::Pacing::FrameAware
+                    || window.get_size() != last_presented_size
+                {
+                    let at = Instant::now();
+                    gl.present()?;
+                    present_cost.observe(at.elapsed());
+                    last_presented_size = window.get_size();
+                }
             }
             let at = Instant::now();
             window.update();
@@ -545,6 +565,9 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                     session.input(InputEvent::Wheel { dx, dy });
                 }
             }
+        }
+        if pacing == viewer_pacing::Pacing::FrameAware {
+            std::thread::sleep(frame_clock.wait(Instant::now()));
         }
     }
 
