@@ -197,7 +197,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         return Err("unknown FOSS_RDP_RUST_RENDERER".into());
     }
     if renderer_mode != "software" && !cfg!(all(target_os = "linux", feature = "native-gl")) {
-        return Err("GL viewer requires Linux and --features native-gl".into());
+        return Err("Native GL rendering requires Linux and a binary built with GL support. Use a GL-enabled Linux release, or build from source with: cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-client. --features is a Cargo build option, not a client runtime option.".into());
     }
     let pacing = std::env::var("FOSS_RDP_RUST_PACING")
         .unwrap_or_else(|_| "target".into())

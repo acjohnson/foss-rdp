@@ -227,13 +227,30 @@ fn number<T: std::str::FromStr>(name: &str, value: Option<&str>, default: T) -> 
     }
 }
 
-pub fn help() -> &'static str {
-    HELP
+pub fn help() -> String {
+    let availability = if cfg!(all(target_os = "linux", feature = "native-gl")) {
+        "available"
+    } else {
+        "unavailable (requires a Linux binary built with Cargo feature native-gl)"
+    };
+    format!("{HELP}\nRENDERING:\n  FOSS_RDP_RUST_RENDERER=software|gl-rgba|gl-yuv (default: software)\n  Native GL rendering in this binary: {availability}\n  --features is a Cargo build option, not a client runtime option.\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn help_reports_compiled_renderer_capability() {
+        let text = help();
+        assert!(text.contains("default: software"));
+        let expected = if cfg!(all(target_os = "linux", feature = "native-gl")) {
+            "Native GL rendering in this binary: available"
+        } else {
+            "Native GL rendering in this binary: unavailable"
+        };
+        assert!(text.contains(expected));
+        assert!(text.contains("Cargo build option"));
+    }
     fn config(args: &[&str], env: &[(&str, &str)]) -> Result<Config, String> {
         match parse_args(args.iter().map(|s| s.to_string()), |key| {
             env.iter()

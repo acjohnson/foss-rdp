@@ -467,6 +467,20 @@ the single-slice configuration does not activate the qualified parallel profile.
 Native GL (`gl-rgba` / `gl-yuv`) is a separate opt-in **client rendering** path,
 not a server encoder selection.
 
+Linux edge archives include native GL support (software rendering stays the
+default). Check `./foss-rdp-client --help` for the capabilities compiled into
+**your** binary, especially with older downloads. To select native GL:
+
+```sh
+FOSS_RDP_RUST_RENDERER=gl-yuv ./foss-rdp-client SERVER_IP:4891 --max-fps 90
+# Alternative: FOSS_RDP_RUST_RENDERER=gl-rgba
+```
+
+`--features native-gl` belongs to `cargo build`, not the downloaded executable.
+Native GL needs working EGL/GLES libraries and an X11 or Wayland session;
+including support does not guarantee a hardware GPU driver is active. Windows
+and macOS archives retain their existing renderer paths.
+
 A no-skip parallel opt-in (`--encoder-threads 2 --encoder-slices 2
 --encoder-frame-skip disabled --bitrate 7000000`) passes the controlled
 short/long fixture quality and relative-byte gates while retaining encoder
