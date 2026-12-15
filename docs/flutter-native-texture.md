@@ -1,10 +1,30 @@
 # Experimental Linux native pixel-buffer texture
 
-Build with `--dart-define=FOSS_RDP_NATIVE_TEXTURE=true` to opt in on Linux. The
-portable RGBA/UI-image renderer remains the default on every platform. Unsupported
-platforms keep that path; registration failure on Linux records a reason and
-falls back. Runtime frame/texture errors are surfaced rather than silently
-mixing renderers or claiming native progress.
+On Linux, choose the existing native texture at runtime with
+`FOSS_RDP_FLUTTER_VIDEO=texture`. Select `rgba` to force the portable baseline.
+Both work with the same release bundle; no Flutter build is needed. A build
+can still opt in via `--dart-define=FOSS_RDP_NATIVE_TEXTURE=true`. The portable
+RGBA/UI-image renderer remains the shipped default on all platforms.
+Unsupported platforms keep the portable path; registration failure on Linux
+records a reason and falls back. Runtime frame errors are surfaced rather than
+silently mixing renderers.
+
+For a matched desktop test, run these sequentially from the Linux Flutter
+bundle directory, connect to the same server, and play the same segment with
+audio enabled for the same duration:
+
+```sh
+FOSS_RDP_FLUTTER_VIDEO=rgba FOSS_RDP_FLUTTER_TIMING_LOG=1 ./foss_rdp_client
+FOSS_RDP_FLUTTER_VIDEO=texture FOSS_RDP_FLUTTER_TIMING_LOG=1 ./foss_rdp_client
+```
+
+At the end of each run, open **Client timing** to snapshot the counters and
+print a `FRDP_FLUTTER_VIEWER_TIMING` line to the terminal. If the texture row
+reports `rgba_fallback`, the comparison did not exercise the texture. Compare
+native decode cadence and the renderer-specific fresh submission/acquisition
+counters, with `viewer_elapsed_ms` as context. Framework frame timings and
+raster acquisitions are not scanout. A separate Rust GL-YUV frame-aware run
+at the same settings gives a reference, not an equivalent presentation endpoint.
 
 ## What changes
 

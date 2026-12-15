@@ -15,6 +15,7 @@ import 'client_metrics.dart';
 import 'pointer_buttons.dart';
 import 'pointer_position.dart';
 import 'remote_scroll_region.dart';
+import 'video_backend.dart';
 
 const buildVersion = String.fromEnvironment(
   'FOSS_RDP_BUILD_VERSION',
@@ -229,10 +230,14 @@ class _ConnectPageState extends State<ConnectPage> {
 }
 
 class ViewerPage extends StatefulWidget {
-  const ViewerPage({required this.session, this.captureKey,
-    this.useNativeTexture = const bool.fromEnvironment('FOSS_RDP_NATIVE_TEXTURE'), super.key});
+  const ViewerPage({
+    required this.session,
+    this.captureKey,
+    this.useNativeTexture,
+    super.key,
+  });
 
-  final bool useNativeTexture;
+  final bool? useNativeTexture;
   final GlobalKey? captureKey;
 
   final NativeSession session;
@@ -251,6 +256,7 @@ class _ViewerPageState extends State<ViewerPage> {
   late final ImageFrameSubmission _imageSubmission;
   ui.Image? _image;
   NativeTexture? _texture;
+  final Stopwatch _viewerClock = Stopwatch()..start();
   bool _creatingImage = false;
   String? _error;
   int _frames = 0;
@@ -298,7 +304,14 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   Future<void> _initializeRenderer() async {
-    if (widget.useNativeTexture && Platform.isLinux) {
+    final useTexture = useLinuxNativeTexture(
+      isLinux: Platform.isLinux,
+      override: widget.useNativeTexture,
+      environment: Platform.environment['FOSS_RDP_FLUTTER_VIDEO'],
+      buildDefault: const bool.fromEnvironment('FOSS_RDP_NATIVE_TEXTURE'),
+    );
+    _session.textureDiagnostics = {'backend': 'rgba_ui_image'};
+    if (useTexture) {
       try {
         final texture = await NativeTexture.create();
         if (!mounted) { await texture.dispose(); return; }
@@ -415,10 +428,27 @@ class _ViewerPageState extends State<ViewerPage> {
     }
   }
 
-  void _showTimings() {
-    final snapshot = const JsonEncoder.withIndent(
-      '  ',
-    ).convert(_session.diagnostics());
+  Future<void> _showTimings() async {
+    final texture = _texture;
+    if (texture != null) {
+      try {
+        final stats = await texture.stats();
+        if (mounted && identical(_texture, texture)) {
+          _session.textureDiagnostics = {'backend': 'linux_pixel_buffer', ...stats};
+        }
+      } catch (_) {
+        // Keep the most recent successful native snapshot during teardown.
+      }
+    }
+    if (!mounted) return;
+    final report = {
+      ..._session.diagnostics(),
+      'viewer_elapsed_ms': _viewerClock.elapsedMilliseconds,
+    };
+    if (Platform.environment['FOSS_RDP_FLUTTER_TIMING_LOG'] == '1') {
+      stdout.writeln('FRDP_FLUTTER_VIEWER_TIMING ${jsonEncode(report)}');
+    }
+    final snapshot = const JsonEncoder.withIndent('  ').convert(report);
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
