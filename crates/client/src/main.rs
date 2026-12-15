@@ -330,7 +330,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     // never outlives the borrowed Xlib display/window and never crosses threads.
     #[cfg(all(target_os = "linux", feature = "native-gl"))]
     let mut gl = if renderer_mode != "software" {
-        Some(open_gl(&window, renderer_mode, w, h)?)
+        Some(open_gl(&window, &renderer_mode, w, h)?)
     } else {
         None
     };
