@@ -21,6 +21,9 @@ int main(int argc, char **argv) {
     if (x264_param_apply_profile(&p, "baseline") < 0) return 2;
     x264_t *encoder = x264_encoder_open(&p);
     if (!encoder) return 2;
+    x264_encoder_parameters(encoder, &p);
+    fprintf(stderr, "X264_SETTINGS_JSON {\"schema_version\":1,\"threads\":%d,\"sliced_threads\":%s,\"slice_count\":%d}\n",
+            p.i_threads, p.b_sliced_threads ? "true" : "false", p.i_slice_count);
     x264_picture_t in, out;
     if (x264_picture_alloc(&in, X264_CSP_I420, w, h) < 0) { x264_encoder_close(encoder); return 2; }
     int status = 0;
