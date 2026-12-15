@@ -52,3 +52,16 @@ per successfully published frame:
 For example, a concentration of dequeue intervals in `(25, 35]` ms suggests
 roughly 30 fps delivery to the callback. Compare it with the time spent in our
 own code before concluding the source is pacing the stream.
+
+### Comparing the mapped MemFd path against `pread`
+
+The server automatically uses a read-only view of PipeWire's CPU mapping for
+MemFd when available, copying and normalizing into owned pixels before requeue.
+When no mapping is available it falls back to `pread`. Start the same server
+with `FOSS_RDP_PIPEWIRE_MEMFD=pread` to force the old path for a matched comparison.
+Keep geometry, content, preset, bitrate, and audio settings fixed.
+
+`memfd_mapped_frames` and `memfd_pread_frames` count successful publications by
+path. `mapped_copy_normalize` times the combined pass; `read` and `normalize`
+now cover only the separate-copy paths. Compare `process_entry_to_slot` across
+both runs, along with dequeue cadence and client decode cadence.

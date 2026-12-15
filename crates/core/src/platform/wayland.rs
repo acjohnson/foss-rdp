@@ -257,6 +257,8 @@ fn run_pipewire(
         format: Default::default(),
         shared: listener_shared,
         recycled: Vec::new(),
+        prefer_mapped_memfd: std::env::var_os("FOSS_RDP_PIPEWIRE_MEMFD").as_deref()
+            != Some(std::ffi::OsStr::new("pread")),
     };
     let stream = pw::stream::StreamBox::new(
         &core,
@@ -325,69 +327,6 @@ fn run_pipewire(
             }
             let map_offset = raw.mapoffset as i64;
             let fd = raw.fd;
-            let read_started = Instant::now();
-            let mut pixels = match plane.type_() {
-                spa::buffer::DataType::MemPtr => {
-                    let Some(bytes) = plane.data() else {
-                        return;
-                    };
-                    let Some(bytes) = bytes.get(chunk_offset..chunk_end) else {
-                        return;
-                    };
-                    let mut pixels = std::mem::take(&mut data.recycled);
-                    pixels.clear();
-                    pixels.extend_from_slice(bytes);
-                    pixels
-                }
-                spa::buffer::DataType::MemFd => {
-                    if diagnostic {
-                        eprintln!(
-                            "PipeWire memfd read: fd={fd} offset={map_offset} len={chunk_size}"
-                        );
-                    }
-                    let Ok(fd) = libc::c_int::try_from(fd) else {
-                        return;
-                    };
-                    let Some(file_offset) = i64::try_from(chunk_offset)
-                        .ok()
-                        .and_then(|offset| map_offset.checked_add(offset))
-                    else {
-                        return;
-                    };
-                    let mut bytes = std::mem::take(&mut data.recycled);
-                    bytes.resize(chunk_size, 0);
-                    let mut read = 0usize;
-                    while read < bytes.len() {
-                        let Some(offset) = i64::try_from(read)
-                            .ok()
-                            .and_then(|read| file_offset.checked_add(read))
-                        else {
-                            return;
-                        };
-                        let result = unsafe {
-                            libc::pread(
-                                fd,
-                                bytes[read..].as_mut_ptr().cast(),
-                                bytes.len() - read,
-                                offset,
-                            )
-                        };
-                        if result <= 0 {
-                            if diagnostic {
-                                eprintln!("PipeWire memfd pread failed: {result}");
-                            }
-                            return;
-                        }
-                        read += result as usize;
-                    }
-                    if diagnostic {
-                        eprintln!("PipeWire memfd frame copied: {} bytes", bytes.len());
-                    }
-                    bytes
-                }
-                _ => return,
-            };
-            let read_finished = Instant::now();
             let size = data.format.size();
             let width = size.width;
             let height = size.height;
@@ -412,17 +351,122 @@ fn run_pipewire(
                 pixel_format,
                 spa::param::video::VideoFormat::BGRx | spa::param::video::VideoFormat::RGBx
             );
-            let normalize_started = Instant::now();
-            let Some(row_bytes) = normalize_capture_pixels(
-                &mut pixels,
-                width as usize,
-                height as usize,
-                stride,
-                swap,
-                opaque,
-            ) else {
-                return;
+            let memfd = plane.type_() == spa::buffer::DataType::MemFd;
+            // MAP_BUFFERS lets PipeWire own the mapping. Borrow only while the
+            // dequeued buffer is held, and never write to the producer's memory.
+            let mapped = if memfd
+                && data.prefer_mapped_memfd
+                && !raw.data.is_null()
+                && max_size <= isize::MAX as usize
+            {
+                // SAFETY: PipeWire supplies the CPU mapping and its length in
+                // spa_data. This read-only borrow ends before buffer requeue;
+                // the checked chunk range lies within the mapping.
+                Some(unsafe {
+                    std::slice::from_raw_parts(raw.data.cast::<u8>().add(chunk_offset), chunk_size)
+                })
+            } else {
+                None
             };
+            let mapped_start = Instant::now();
+            let (pixels, row_bytes, read_time, normalize_time, mapped_time) =
+                if let Some(bytes) = mapped {
+                    let mut pixels = std::mem::take(&mut data.recycled);
+                    let Some(row_bytes) = copy_capture_pixels(
+                        bytes,
+                        &mut pixels,
+                        width as usize,
+                        height as usize,
+                        stride,
+                        swap,
+                        opaque,
+                    ) else {
+                        return;
+                    };
+                    (pixels, row_bytes, None, None, Some(mapped_start.elapsed()))
+                } else {
+                    let read_started = Instant::now();
+                    let mut pixels = match plane.type_() {
+                        spa::buffer::DataType::MemPtr => {
+                            let Some(bytes) = plane.data() else {
+                                return;
+                            };
+                            let Some(bytes) = bytes.get(chunk_offset..chunk_end) else {
+                                return;
+                            };
+                            let mut pixels = std::mem::take(&mut data.recycled);
+                            pixels.clear();
+                            pixels.extend_from_slice(bytes);
+                            pixels
+                        }
+                        spa::buffer::DataType::MemFd => {
+                            if diagnostic {
+                                eprintln!(
+                            "PipeWire memfd read: fd={fd} offset={map_offset} len={chunk_size}"
+                        );
+                            }
+                            let Ok(fd) = libc::c_int::try_from(fd) else {
+                                return;
+                            };
+                            let Some(file_offset) = i64::try_from(chunk_offset)
+                                .ok()
+                                .and_then(|offset| map_offset.checked_add(offset))
+                            else {
+                                return;
+                            };
+                            let mut bytes = std::mem::take(&mut data.recycled);
+                            bytes.resize(chunk_size, 0);
+                            let mut read = 0usize;
+                            while read < bytes.len() {
+                                let Some(offset) = i64::try_from(read)
+                                    .ok()
+                                    .and_then(|read| file_offset.checked_add(read))
+                                else {
+                                    return;
+                                };
+                                let result = unsafe {
+                                    libc::pread(
+                                        fd,
+                                        bytes[read..].as_mut_ptr().cast(),
+                                        bytes.len() - read,
+                                        offset,
+                                    )
+                                };
+                                if result <= 0 {
+                                    if diagnostic {
+                                        eprintln!("PipeWire memfd pread failed: {result}");
+                                    }
+                                    return;
+                                }
+                                read += result as usize;
+                            }
+                            if diagnostic {
+                                eprintln!("PipeWire memfd frame copied: {} bytes", bytes.len());
+                            }
+                            bytes
+                        }
+                        _ => return,
+                    };
+                    let read_time = read_started.elapsed();
+                    let normalize_started = Instant::now();
+                    let Some(row_bytes) = normalize_capture_pixels(
+                        &mut pixels,
+                        width as usize,
+                        height as usize,
+                        stride,
+                        swap,
+                        opaque,
+                    ) else {
+                        return;
+                    };
+                    (
+                        pixels,
+                        row_bytes,
+                        Some(read_time),
+                        Some(normalize_started.elapsed()),
+                        None,
+                    )
+                };
             let normalized = Instant::now();
             let frame = Frame {
                 width,
@@ -437,8 +481,15 @@ fn run_pipewire(
                 let previous = slot.frame.replace(Arc::new(frame));
                 let published = Instant::now();
                 slot.published.record(published);
-                slot.read_time.record(read_finished - read_started);
-                slot.normalize_time.record(normalized - normalize_started);
+                if let Some(time) = mapped_time {
+                    slot.mapped_copy_time.record(time);
+                    slot.memfd_mapped_frames += 1;
+                }
+                if let (Some(read), Some(normalize)) = (read_time, normalize_time) {
+                    slot.read_time.record(read);
+                    slot.normalize_time.record(normalize);
+                    slot.memfd_pread_frames += u64::from(memfd);
+                }
                 slot.to_slot_time.record(published - normalized);
                 slot.process_to_publish_time.record(published - entered);
                 ready.notify_all();
@@ -588,6 +639,67 @@ fn normalize_capture_pixels(
     Some(row_bytes)
 }
 
+// Copy only visible bytes. Convert channels/alpha as part of the copy, so a
+// mapped producer buffer stays read-only and the result owns its storage.
+fn copy_capture_pixels(
+    source: &[u8],
+    pixels: &mut Vec<u8>,
+    width: usize,
+    height: usize,
+    stride: usize,
+    swap: bool,
+    opaque: bool,
+) -> Option<usize> {
+    let row_bytes = width.checked_mul(4)?;
+    let source_len = height
+        .checked_sub(1)?
+        .checked_mul(stride)?
+        .checked_add(row_bytes)?;
+    if width == 0 || stride < row_bytes || source.len() < source_len {
+        return None;
+    }
+    let len = row_bytes.checked_mul(height)?;
+    pixels.resize(len, 0);
+    if !swap && !opaque && stride == row_bytes {
+        pixels.copy_from_slice(&source[..len]);
+    } else {
+        for (src, dst) in source[..source_len]
+            .chunks(stride)
+            .zip(pixels.chunks_exact_mut(row_bytes))
+        {
+            let src = &src[..row_bytes];
+            if !swap && !opaque {
+                dst.copy_from_slice(src);
+                continue;
+            }
+            let pairs = src
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<4>().0);
+            match (swap, opaque) {
+                (false, true) => {
+                    for (p, q) in pairs {
+                        *q = [p[0], p[1], p[2], 255];
+                    }
+                }
+                (true, false) => {
+                    for (p, q) in pairs {
+                        *q = [p[2], p[1], p[0], p[3]];
+                    }
+                }
+                (true, true) => {
+                    for (p, q) in pairs {
+                        *q = [p[2], p[1], p[0], 255];
+                    }
+                }
+                (false, false) => unreachable!(),
+            }
+        }
+    }
+    Some(row_bytes)
+}
+
 type SharedCapture = Arc<(Mutex<PublicationSlot>, Condvar)>;
 
 // Non-cumulative interval buckets, with a separate overflow bucket.
@@ -640,6 +752,9 @@ struct PublicationSlot {
     unobserved_before_latest: u64,
     repeated_observations: u64,
     read_time: TimingBuckets,
+    mapped_copy_time: TimingBuckets,
+    memfd_mapped_frames: u64,
+    memfd_pread_frames: u64,
     normalize_time: TimingBuckets,
     to_slot_time: TimingBuckets,
     process_to_publish_time: TimingBuckets,
@@ -660,6 +775,7 @@ impl PublicationSlot {
 
 struct PipeWireData {
     recycled: Vec<u8>,
+    prefer_mapped_memfd: bool,
     format: spa::param::video::VideoInfoRaw,
     shared: SharedCapture,
 }
@@ -774,7 +890,8 @@ impl Drop for WaylandCapture {
                 concat!(
                     "PIPEWIRE_CALLBACK_JSON {{\"schema_version\":1,\"upper_bounds_us\":{:?},",
                     "\"dequeue_intervals\":{:?},\"read\":{:?},\"normalize\":{:?},",
-                    "\"normalize_end_to_slot\":{:?},\"process_entry_to_slot\":{:?}}}"
+                    "\"normalize_end_to_slot\":{:?},\"process_entry_to_slot\":{:?},",
+                    "\"mapped_copy_normalize\":{:?},\"memfd_mapped_frames\":{},\"memfd_pread_frames\":{}}}"
                 ),
                 TIMING_BOUNDS_US,
                 slot.dequeued.intervals.0,
@@ -782,6 +899,9 @@ impl Drop for WaylandCapture {
                 slot.normalize_time.0,
                 slot.to_slot_time.0,
                 slot.process_to_publish_time.0,
+                slot.mapped_copy_time.0,
+                slot.memfd_mapped_frames,
+                slot.memfd_pread_frames,
             );
         }
         let _ = self.runtime.block_on(self.session.close());
@@ -1056,6 +1176,38 @@ fn input_failed(error: impl std::fmt::Display) -> InputError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mapped_copy_matches_legacy_normalization_with_padding_and_alpha() {
+        for stride in [8, 12] {
+            let source: Vec<u8> = (0..stride + 8).map(|n| n as u8).collect();
+            for (swap, opaque) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut expected = source.clone();
+                let mut actual = vec![99; 100];
+                assert_eq!(
+                    normalize_capture_pixels(&mut expected, 2, 2, stride, swap, opaque),
+                    Some(8)
+                );
+                assert_eq!(
+                    copy_capture_pixels(&source, &mut actual, 2, 2, stride, swap, opaque),
+                    Some(8)
+                );
+                assert_eq!(actual, expected);
+                assert_eq!(
+                    copy_capture_pixels(
+                        &source[..source.len() - 1],
+                        &mut actual,
+                        2,
+                        2,
+                        stride,
+                        swap,
+                        opaque
+                    ),
+                    None
+                );
+            }
+        }
+    }
+
     #[test]
     fn capture_timing_buckets_separate_frame_budget_and_overflow() {
         let mut buckets = TimingBuckets::default();
