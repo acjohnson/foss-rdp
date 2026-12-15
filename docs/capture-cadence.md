@@ -65,3 +65,10 @@ Keep geometry, content, preset, bitrate, and audio settings fixed.
 path. `mapped_copy_normalize` times the combined pass; `read` and `normalize`
 now cover only the separate-copy paths. Compare `process_entry_to_slot` across
 both runs, along with dequeue cadence and client decode cadence.
+
+While the stream is running, look for `PipeWire MemFd capture path=mapped` or
+`PipeWire MemFd capture path=pread reason=...`. The server logs each path only
+on its first successful publication per capture session. `forced_pread` means
+the environment override was used; other reasons describe why automatic
+mapping was rejected. The end-of-session counters remain the source for how
+many frames used each path.

@@ -353,16 +353,22 @@ fn run_pipewire(
             );
             let memfd = plane.type_() == spa::buffer::DataType::MemFd;
             let mapped_start = Instant::now();
-            let mapped = if memfd && data.prefer_mapped_memfd {
-                libc::c_int::try_from(fd).ok().and_then(|fd| {
-                    let offset = map_offset.checked_add(i64::try_from(chunk_offset).ok()?)?;
-                    MemFdMapping::new(fd, offset, chunk_size)
-                })
+            let mapping = if !memfd {
+                Err("not_memfd")
+            } else if !data.prefer_mapped_memfd {
+                Err("forced_pread")
             } else {
-                None
+                (|| {
+                    let fd = libc::c_int::try_from(fd).map_err(|_| "invalid_fd")?;
+                    let offset = map_offset
+                        .checked_add(i64::try_from(chunk_offset).map_err(|_| "invalid_range")?)
+                        .ok_or("invalid_range")?;
+                    MemFdMapping::new(fd, offset, chunk_size)
+                })()
             };
+            let fallback_reason = mapping.as_ref().err().copied();
             let (pixels, row_bytes, read_time, normalize_time, mapped_time) =
-                if let Some(mapping) = mapped {
+                if let Ok(mapping) = mapping {
                     let mut pixels = std::mem::take(&mut data.recycled);
                     let Some(row_bytes) = copy_capture_pixels(
                         mapping.bytes(),
@@ -484,8 +490,23 @@ fn run_pipewire(
                 }
                 slot.to_slot_time.record(published - normalized);
                 slot.process_to_publish_time.record(published - entered);
+                let first_memfd_path =
+                    if memfd && mapped_time.is_some() && slot.memfd_mapped_frames == 1 {
+                        Some("PipeWire MemFd capture path=mapped")
+                    } else if memfd && mapped_time.is_none() && slot.memfd_pread_frames == 1 {
+                        Some("PipeWire MemFd capture path=pread")
+                    } else {
+                        None
+                    };
                 ready.notify_all();
                 drop(slot);
+                if let Some(message) = first_memfd_path {
+                    if let Some(reason) = fallback_reason {
+                        eprintln!("{message} reason={reason}");
+                    } else {
+                        eprintln!("{message}");
+                    }
+                }
                 if let Some(previous) = previous.and_then(|frame| Arc::try_unwrap(frame).ok()) {
                     // Reuse only a uniquely owned allocation. A consumer or
                     // the comparison history may still hold the preceding frame.
@@ -639,37 +660,46 @@ struct MemFdMapping {
 }
 
 impl MemFdMapping {
-    fn new(fd: libc::c_int, offset: i64, len: usize) -> Option<Self> {
+    fn new(fd: libc::c_int, offset: i64, len: usize) -> Result<Self, &'static str> {
         if len == 0 || offset < 0 {
-            return None;
+            return Err("invalid_range");
         }
         // Check the shrink seal before inspecting size so the producer cannot
         // invalidate a validated range. Unsealed FDs use pread.
         let seals = unsafe { libc::fcntl(fd, libc::F_GET_SEALS) };
-        if seals < 0 || seals & libc::F_SEAL_SHRINK == 0 {
-            return None;
+        if seals < 0 {
+            return Err("get_seals_failed");
+        }
+        if seals & libc::F_SEAL_SHRINK == 0 {
+            return Err("missing_shrink_seal");
         }
         let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
         // SAFETY: fstat initializes the output on success.
         if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
-            return None;
+            return Err("fstat_failed");
         }
         let stat = unsafe { stat.assume_init() };
-        let end = libc::off_t::try_from(offset.checked_add(i64::try_from(len).ok()?)?).ok()?;
+        let end = libc::off_t::try_from(
+            offset
+                .checked_add(i64::try_from(len).map_err(|_| "invalid_range")?)
+                .ok_or("invalid_range")?,
+        )
+        .map_err(|_| "invalid_range")?;
         if stat.st_mode & libc::S_IFMT != libc::S_IFREG || end > stat.st_size {
-            return None;
+            return Err("invalid_range");
         }
-        let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .map_err(|_| "invalid_range")?;
         if page == 0 || !page.is_power_of_two() {
-            return None;
+            return Err("invalid_page_size");
         }
-        let page = i64::try_from(page).ok()?;
-        let prefix = usize::try_from(offset % page).ok()?;
-        let mapped_len = prefix.checked_add(len)?;
+        let page = i64::try_from(page).map_err(|_| "invalid_range")?;
+        let prefix = usize::try_from(offset % page).map_err(|_| "invalid_range")?;
+        let mapped_len = prefix.checked_add(len).ok_or("invalid_range")?;
         if mapped_len > isize::MAX as usize {
-            return None;
+            return Err("invalid_range");
         }
-        let aligned = libc::off_t::try_from(offset - prefix as i64).ok()?;
+        let aligned = libc::off_t::try_from(offset - prefix as i64).map_err(|_| "invalid_range")?;
         // SAFETY: mapping a checked, sealed FD range as read-only. The mapping
         // is local to the callback and no view outlives this owner.
         let base = unsafe {
@@ -683,13 +713,13 @@ impl MemFdMapping {
             )
         };
         if base == libc::MAP_FAILED {
-            return None;
+            return Err("mmap_failed");
         }
         let Some(base) = std::ptr::NonNull::new(base.cast()) else {
             unsafe { libc::munmap(base, mapped_len) };
-            return None;
+            return Err("null_mapping");
         };
-        Some(Self {
+        Ok(Self {
             base,
             mapped_len,
             prefix,
@@ -1257,12 +1287,15 @@ mod tests {
         assert!(fd >= 0);
         let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
         file.write_all(b"abcd").unwrap();
-        assert!(MemFdMapping::new(file.as_raw_fd(), 1, 2).is_none());
+        assert_eq!(
+            MemFdMapping::new(file.as_raw_fd(), 1, 2).err(),
+            Some("missing_shrink_seal")
+        );
         assert_eq!(
             unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, libc::F_SEAL_SHRINK) },
             0
         );
-        assert!(MemFdMapping::new(fd, 1, 4).is_none());
+        assert_eq!(MemFdMapping::new(fd, 1, 4).err(), Some("invalid_range"));
         assert_eq!(MemFdMapping::new(fd, 1, 2).unwrap().bytes(), b"bc");
     }
 
