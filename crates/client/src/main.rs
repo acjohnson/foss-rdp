@@ -80,7 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     if let Some(path) = config.replay.as_deref() {
-        return replay::run(path, config.replay_decode_only);
+        return replay::run(path, config.replay_decode_only, config.replay_arrivals);
     }
     match config.mode {
         cli::Mode::Smoke { pings } => smoke(config, pings),
@@ -286,6 +286,12 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
         info.width, info.height, info.fps, info.codec
     );
 
+    let recording = config.record.as_ref().map(|_| {
+        Arc::new(Mutex::new(
+            foss_rdp_client::live::recording::Recording::new(Duration::from_secs(30)),
+        ))
+    });
+    let mut last_recording_second = None;
     let session = start_session(
         rt,
         client,
@@ -295,6 +301,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             name: config.name.clone(),
             display: config.display,
             timeout: config.timeout,
+            recording: recording.clone(),
         },
     )?;
 
@@ -395,6 +402,29 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        if let Some(recording) = &recording {
+            let capture = recording.lock().unwrap_or_else(|e| e.into_inner());
+            if capture.finished()
+                || state.generation > 1
+                || matches!(state.phase, "reconnecting" | "stopped")
+            {
+                break;
+            }
+            if let Some(second) = capture.elapsed().map(|elapsed| elapsed.as_secs()) {
+                if last_recording_second != Some(second) {
+                    last_recording_second = Some(second);
+                    let prompt = match second {
+                        0..=9 => "Scroll a web page",
+                        10..=19 => "Click links or move a window",
+                        _ => "Play a video",
+                    };
+                    window.set_title(&format!("Recording {second}/30 — {prompt}"));
+                    if second.is_multiple_of(10) {
+                        eprintln!("Recording {second}/30: {prompt}");
+                    }
+                }
+            }
+        }
         if state.generation != last_generation || state.phase != last_phase {
             let target_fps = config
                 .max_fps
@@ -604,6 +634,13 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     );
     drop(metrics);
     drop(session);
+    if let (Some(path), Some(recording)) = (&config.record, recording) {
+        recording
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .save(path, &info)?;
+        println!("Saved local video recording: {}", path.display());
+    }
     println!("disconnected");
     Ok(())
 }

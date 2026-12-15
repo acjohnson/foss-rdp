@@ -218,6 +218,18 @@ jobs:
             exit 1
           }
 
+      - name: Record and play back a live changing desktop
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          xvfb-run -a -s '-noreset -screen 0 640x480x24' bash scripts/test-live-video-replay.sh baseline-results/live-replay \
+            2>&1 | tee /tmp/live-replay.log || {
+            tail -n 12 baseline-results/live-replay/server.log >> /tmp/live-replay.log || true
+            scripts/ci-failure-tail.sh /tmp/live-replay.log
+            exit 1
+          }
+
       - name: Upload M4 stream baseline
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4

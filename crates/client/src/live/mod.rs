@@ -6,6 +6,7 @@ pub mod mailbox;
 mod media_timing;
 pub mod metrics;
 mod playout;
+pub mod recording;
 
 use crate::{Client, ClientError, StreamInfo};
 use foss_rdp_core::capture::Frame;
@@ -29,6 +30,7 @@ pub struct Options {
     pub name: String,
     pub display: u32,
     pub timeout: Duration,
+    pub recording: Option<Arc<Mutex<recording::Recording>>>,
 }
 #[derive(Clone)]
 pub struct Status {
@@ -94,7 +96,7 @@ impl LiveSession {
         let available = audio_available(&client);
         let audio = Arc::new(Mutex::new(audio::AudioStatus {
             available,
-            requested: available,
+            requested: available && options.recording.is_none(),
             ..Default::default()
         }));
         let status = Arc::new(Mutex::new(Status {
@@ -104,11 +106,12 @@ impl LiveSession {
             reason: None,
             info: info.clone(),
         }));
-        let desired_audio = Arc::new(AtomicBool::new(true));
+        let desired_audio = Arc::new(AtomicBool::new(options.recording.is_none()));
         let congested = Arc::new(AtomicBool::new(false));
         let (commands, rx) = mpsc::channel(256);
         let (cancel, mut cancelled) = watch::channel(false);
         let shared = Shared {
+            recording: options.recording.clone(),
             frames: frames.clone(),
             yuv_frames: yuv_frames.clone(),
             metrics: metrics.clone(),
@@ -228,6 +231,7 @@ impl Drop for LiveSession {
     }
 }
 struct Shared {
+    recording: Option<Arc<Mutex<recording::Recording>>>,
     frames: Arc<mailbox::FrameMailbox>,
     yuv_frames: Option<Arc<mailbox::FrameMailbox<Yuv420Frame>>>,
     metrics: Arc<Mutex<metrics::ClientMetrics>>,
@@ -519,6 +523,10 @@ async fn run_connected(
                     Ok(Some(ServerMessage::VideoFrame {pts_us,key_frame,data})) => {
                         let at = Instant::now();
                         let encoded=EncodedFrame {codec:CodecId::H264, data,key_frame,pts_us};
+                        if let Some(recording) = shared.recording.as_ref().filter(|_| generation == 1) {
+                            recording.lock().unwrap_or_else(|e| e.into_inner()).observe(&encoded, at);
+                        }
+                        let at = Instant::now();
                         let frame = if shared.yuv_frames.is_some() {decoder.decode_yuv(&encoded).map(Decoded::Yuv)} else {decoder.decode(&encoded).map(Decoded::Rgba)};
                         { let mut metrics = shared.metrics.lock().unwrap_or_else(|e| e.into_inner()); metrics.decode.observe(at.elapsed()); if frame.is_ok() {metrics.decoded += 1; metrics.successful_decode_cadence.observe();} else {metrics.decode_errors += 1;} }
                         let frame = frame.map_err(|e| End::Retry(e.to_string()))?;

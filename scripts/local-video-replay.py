@@ -8,6 +8,7 @@ import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import sys
 import uuid
 
@@ -67,6 +68,40 @@ def container_run(base, command, *, label, timeout, capture=False):
         raise ValueError(f'{label} timed out after {timeout} seconds') from error
 
 
+def live_replay(args, base, display, devices, output):
+    # No ambient network for playback; only the live viewer can access the LAN.
+    live_base = ['--network=host' if item == '--network=none' else item for item in base]
+    viewer = ['-e', f'FOSS_RDP_RUST_RENDERER={args.renderer}', *display, *devices,
+              IMAGE, '/opt/replay/view']
+    print('The viewer records video locally from its first keyframe for up to 30 seconds. '
+          'Use a non-sensitive page; follow the prompts in the window title.', flush=True)
+    path = '/results/desktop.frdp'
+    container_run(live_base, [*viewer, '--addr', args.record, '--record', path],
+                  label='record interactive desktop', timeout=150)
+    rows = []
+    for mode, extra in (('decode-only', ['--replay-decode-only']), ('steady', []),
+                        ('recorded-arrivals', ['--replay-arrivals'])):
+        result = container_run(base, [*viewer, '--replay', path, *extra],
+                               label=f'recorded desktop: {mode}', timeout=120, capture=True)
+        print(result.stdout, end='', flush=True)
+        rows.append(dict(read_timing(result.stdout), pass_name=mode))
+    report = output / 'replay-results.json'
+    report.write_text(json.dumps(rows, indent=2) + '\n', encoding='utf-8')
+    print(f'Results saved in {report}', flush=True)
+    if not args.no_watch:
+        input('Press Enter to watch the recorded session again (video only), or Ctrl+C to exit: ')
+        timing = ['--replay-arrivals'] if args.watch_cadence == 'arrivals' else []
+        container_run(base, [*viewer, '--replay', path, *timing], label='watch recording', timeout=120)
+
+
+def read_timing(stdout):
+    timing = [json.loads(line.removeprefix('RUST_REPLAY_TIMING '))
+              for line in stdout.splitlines() if line.startswith('RUST_REPLAY_TIMING ')]
+    if len(timing) != 1:
+        raise ValueError(f'Expected one replay report, got {len(timing)}.')
+    return timing[0]
+
+
 def run(args):
     if sys.platform != 'linux':
         raise ValueError('This launcher requires a Linux viewer host with local Docker.')
@@ -80,12 +115,17 @@ def run(args):
     if ':' in str(output):
         raise ValueError('The Docker output path cannot contain a colon.')
     output.mkdir(parents=True, exist_ok=True)
+    if args.record:
+        output = Path(tempfile.mkdtemp(prefix='desktop-', dir=output))
     subprocess.run(['docker', 'build', '-t', IMAGE, '-f',
                     str(ROOT / 'tools/local-replay/Dockerfile'), str(ROOT)], check=True)
     base = ['docker', 'run', '--rm', '--pull=never', '--network=none',
             '--cap-drop=ALL', '--security-opt=no-new-privileges',
             '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp',
             '-v', f'{output}:/results', '-w', '/results']
+    if args.record:
+        live_replay(args, base, flags, devices, output)
+        return
     container_run(base, ['-e', 'FOSS_RDP_REPLAY_DIR=/results/fixtures', IMAGE,
                          '/opt/replay/encode', 'encoder-report.json', '/opt/replay/x264-helper'],
                   label='generate fixtures', timeout=180)
@@ -103,11 +143,7 @@ def run(args):
             mode = "decode-only" if decode_only else "paced viewer"
             result = container_run(base, command, label=f"{profile} {mode}", timeout=60, capture=True)
             print(result.stdout, end='', flush=True)
-            timing = [json.loads(line.removeprefix('RUST_REPLAY_TIMING '))
-                      for line in result.stdout.splitlines() if line.startswith('RUST_REPLAY_TIMING ')]
-            if len(timing) != 1:
-                raise ValueError(f'Expected one replay report for {profile}, got {len(timing)}.')
-            rows.append(dict(timing[0], profile=profile, fixture=args.fixture,
+            rows.append(dict(read_timing(result.stdout), profile=profile, fixture=args.fixture,
                              display_mode='headless-xvfb' if args.headless else 'desktop',
                              drm_render_nodes_passed=bool(devices) and not decode_only))
     report = output / 'replay-results.json'
@@ -121,9 +157,16 @@ def main():
     parser.add_argument('--renderer', choices=('gl-yuv', 'gl-rgba', 'software'), default='gl-yuv')
     parser.add_argument('--fixture', choices=('scroll-text', 'moving-color-tiles'), default='scroll-text')
     parser.add_argument('--headless', action='store_true', help='Use container Xvfb, not your desktop (CI smoke test)')
+    parser.add_argument('--record', metavar='HOST[:PORT]', help='Record 30 seconds of actual remote desktop video')
+    parser.add_argument('--no-watch', action='store_true', help='Skip the final optional playback window')
+    parser.add_argument('--watch-cadence', choices=('arrivals', 'steady'), default='arrivals')
     args = parser.parse_args()
+    if args.record and args.headless:
+        parser.error("--record requires a desktop window for interaction")
     try:
         run(args)
+    except (KeyboardInterrupt, EOFError):
+        parser.exit(1, "Local replay interrupted.\n")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Local replay failed: {error}\n')
 
