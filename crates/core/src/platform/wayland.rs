@@ -257,8 +257,6 @@ fn run_pipewire(
         format: Default::default(),
         shared: listener_shared,
         recycled: Vec::new(),
-        native_pread: std::env::var_os("FOSS_RDP_PIPEWIRE_NORMALIZE").as_deref()
-            != Some(std::ffi::OsStr::new("legacy")),
         prefer_mapped_memfd: std::env::var_os("FOSS_RDP_PIPEWIRE_MEMFD").as_deref()
             != Some(std::ffi::OsStr::new("pread")),
     };
@@ -361,24 +359,42 @@ fn run_pipewire(
                 })()
             };
             let fallback_reason = mapping.as_ref().err().copied();
+            let native_mapped = mapping.as_ref().is_ok_and(|mapping| {
+                native_capture_layout(
+                    mapping.bytes().len(),
+                    width as usize,
+                    height as usize,
+                    stride,
+                )
+            });
             let (pixels, row_bytes, frame_format, read_time, normalize_time, mapped_time) =
                 if let Ok(mapping) = mapping {
                     let mut pixels = std::mem::take(&mut data.recycled);
-                    let Some(row_bytes) = copy_capture_pixels(
-                        mapping.bytes(),
-                        &mut pixels,
-                        width as usize,
-                        height as usize,
-                        stride,
-                        swap,
-                        opaque,
-                    ) else {
-                        return;
+                    let bytes = mapping.bytes();
+                    let (row_bytes, frame_format) = if native_mapped {
+                        pixels.clear();
+                        pixels.extend_from_slice(&bytes[..stride * height as usize]);
+                        (stride, format)
+                    } else {
+                        let Some(row_bytes) = copy_capture_pixels(
+                            bytes,
+                            &mut pixels,
+                            width as usize,
+                            height as usize,
+                            stride,
+                            swap,
+                            opaque,
+                        ) else {
+                            return;
+                        };
+                        (row_bytes, PixelFormat::Bgra8)
                     };
+                    // Include mapping setup and teardown in the mapped stage.
+                    drop(mapping);
                     (
                         pixels,
                         row_bytes,
-                        PixelFormat::Bgra8,
+                        frame_format,
                         None,
                         None,
                         Some(mapped_start.elapsed()),
@@ -434,7 +450,6 @@ fn run_pipewire(
                     // declared stride is present. Partial trailing padding is
                     // valid for the legacy compact path, but not Frame's contract.
                     if memfd
-                        && data.native_pread
                         && native_capture_layout(
                             pixels.len(),
                             width as usize,
@@ -483,6 +498,7 @@ fn run_pipewire(
                 if let Some(time) = mapped_time {
                     slot.mapped_copy_time.record(time);
                     slot.memfd_mapped_frames += 1;
+                    slot.native_mapped_frames += u64::from(native_mapped);
                 }
                 if let Some(read) = read_time {
                     slot.read_time.record(read);
@@ -919,6 +935,7 @@ struct PublicationSlot {
     memfd_mapped_frames: u64,
     memfd_pread_frames: u64,
     native_pread_frames: u64,
+    native_mapped_frames: u64,
     normalize_time: TimingBuckets,
     to_slot_time: TimingBuckets,
     process_to_publish_time: TimingBuckets,
@@ -940,7 +957,6 @@ impl PublicationSlot {
 struct PipeWireData {
     recycled: Vec<u8>,
     prefer_mapped_memfd: bool,
-    native_pread: bool,
     format: spa::param::video::VideoInfoRaw,
     shared: SharedCapture,
 }
@@ -1072,10 +1088,10 @@ impl Drop for WaylandCapture {
             );
             eprintln!(
                 concat!(
-                    "PIPEWIRE_CALLBACK_JSON {{\"schema_version\":1,\"upper_bounds_us\":{:?},",
+                    "PIPEWIRE_CALLBACK_JSON {{\"schema_version\":2,\"upper_bounds_us\":{:?},",
                     "\"dequeue_intervals\":{:?},\"read\":{:?},\"normalize\":{:?},",
                     "\"normalize_end_to_slot\":{:?},\"process_entry_to_slot\":{:?},",
-                    "\"mapped_copy_normalize\":{:?},\"memfd_mapped_frames\":{},\"memfd_pread_frames\":{},\"native_pread_frames\":{}}}"
+                    "\"mapped_copy\":{:?},\"memfd_mapped_frames\":{},\"memfd_pread_frames\":{},\"native_pread_frames\":{},\"native_mapped_frames\":{}}}"
                 ),
                 TIMING_BOUNDS_US,
                 slot.dequeued.intervals.0,
@@ -1087,6 +1103,7 @@ impl Drop for WaylandCapture {
                 slot.memfd_mapped_frames,
                 slot.memfd_pread_frames,
                 slot.native_pread_frames,
+                slot.native_mapped_frames,
             );
         }
         let _ = self.runtime.block_on(self.session.close());
