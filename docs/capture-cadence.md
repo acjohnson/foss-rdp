@@ -72,3 +72,9 @@ on its first successful publication per capture session. `forced_pread` means
 the environment override was used; other reasons describe why automatic
 mapping was rejected. The end-of-session counters remain the source for how
 many frames used each path.
+
+The `pread` path writes directly into reusable owned storage without first
+zero-filling bytes that the kernel will overwrite. Short reads are completed
+in a loop; a truncated frame is not published. Pixel normalization and
+publication policy are unchanged. For portal stacks that allocate unsealable
+`shm_open` buffers, see the separate [experimental portal patch](../tools/portal-shm/README.md).

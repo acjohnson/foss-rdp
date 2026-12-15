@@ -412,32 +412,15 @@ fn run_pipewire(
                             else {
                                 return;
                             };
-                            let mut bytes = std::mem::take(&mut data.recycled);
-                            bytes.resize(chunk_size, 0);
-                            let mut read = 0usize;
-                            while read < bytes.len() {
-                                let Some(offset) = i64::try_from(read)
-                                    .ok()
-                                    .and_then(|read| file_offset.checked_add(read))
-                                else {
-                                    return;
-                                };
-                                let result = unsafe {
-                                    libc::pread(
-                                        fd,
-                                        bytes[read..].as_mut_ptr().cast(),
-                                        bytes.len() - read,
-                                        offset,
-                                    )
-                                };
-                                if result <= 0 {
-                                    if diagnostic {
-                                        eprintln!("PipeWire memfd pread failed: {result}");
-                                    }
-                                    return;
+                            if let Err(error) =
+                                pread_capture_bytes(fd, file_offset, chunk_size, &mut data.recycled)
+                            {
+                                if diagnostic {
+                                    eprintln!("PipeWire memfd pread failed: {error}");
                                 }
-                                read += result as usize;
+                                return;
                             }
+                            let bytes = std::mem::take(&mut data.recycled);
                             if diagnostic {
                                 eprintln!("PipeWire memfd frame copied: {} bytes", bytes.len());
                             }
@@ -650,6 +633,53 @@ fn normalize_capture_pixels(
         (false, false) => {}
     }
     Some(row_bytes)
+}
+
+/// Fill owned storage without initializing it before the kernel overwrites it.
+/// A short or failed read never exposes partially initialized pixels.
+fn pread_capture_bytes(
+    fd: libc::c_int,
+    offset: i64,
+    len: usize,
+    bytes: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    bytes.clear();
+    let invalid_range = || Error::new(ErrorKind::InvalidInput, "invalid capture read range");
+    let end = i64::try_from(len)
+        .ok()
+        .and_then(|len| offset.checked_add(len));
+    if offset < 0
+        || end
+            .and_then(|end| libc::off_t::try_from(end).ok())
+            .is_none()
+    {
+        return Err(invalid_range());
+    }
+    bytes.try_reserve(len).map_err(Error::other)?;
+    let mut read = 0;
+    while read < len {
+        let at = libc::off_t::try_from(offset + read as i64).map_err(|_| invalid_range())?;
+        // SAFETY: capacity covers len bytes; pread writes at most len-read
+        // bytes to the remaining spare capacity. No reference to uninitialized
+        // bytes is created, and ownership remains local to this callback.
+        let result =
+            unsafe { libc::pread(fd, bytes.as_mut_ptr().add(read).cast(), len - read, at) };
+        if result < 0 {
+            let error = Error::last_os_error();
+            if error.kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if result == 0 {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        read += result as usize;
+    }
+    // SAFETY: successful reads initialized the entire prefix of length len.
+    unsafe { bytes.set_len(len) };
+    Ok(())
 }
 
 struct MemFdMapping {
@@ -1278,6 +1308,31 @@ fn input_failed(error: impl std::fmt::Display) -> InputError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pread_capture_reuses_storage_and_does_not_publish_a_short_read() {
+        use std::io::{ErrorKind, Write};
+        use std::os::fd::FromRawFd;
+        let fd = unsafe { libc::memfd_create(c"foss-pread-test".as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(fd >= 0);
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        file.write_all(b"abcdef").unwrap();
+        let mut pixels = Vec::with_capacity(16);
+        let storage = pixels.as_ptr();
+        pread_capture_bytes(fd, 2, 3, &mut pixels).unwrap();
+        assert_eq!(pixels, b"cde");
+        assert_eq!(pixels.as_ptr(), storage);
+        assert_eq!(
+            pread_capture_bytes(fd, 4, 3, &mut pixels)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::UnexpectedEof
+        );
+        assert!(pixels.is_empty());
+        pread_capture_bytes(fd, 0, 2, &mut pixels).unwrap();
+        assert_eq!(pixels, b"ab");
+        assert_eq!(pixels.as_ptr(), storage);
+    }
+
     #[test]
     fn memfd_mapping_requires_seal_and_validates_unaligned_range() {
         use std::io::Write;
