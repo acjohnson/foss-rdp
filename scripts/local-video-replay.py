@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = 'foss-rdp-local-replay:local'
@@ -53,6 +54,19 @@ def gpu_args(headless, renderer):
     return flags
 
 
+def container_run(base, command, *, label, timeout, capture=False):
+    name = f'foss-replay-{uuid.uuid4().hex[:12]}'
+    print(f'Local replay: {label}', flush=True)
+    try:
+        return subprocess.run([*base[:2], '--name', name, *base[2:], *command],
+                              text=True, stdout=subprocess.PIPE if capture else None,
+                              timeout=timeout, check=True)
+    except subprocess.TimeoutExpired as error:
+        subprocess.run(['docker', 'rm', '-f', name], timeout=15, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        raise ValueError(f'{label} timed out after {timeout} seconds') from error
+
+
 def run(args):
     if sys.platform != 'linux':
         raise ValueError('This launcher requires a Linux viewer host with local Docker.')
@@ -72,20 +86,22 @@ def run(args):
             '--cap-drop=ALL', '--security-opt=no-new-privileges',
             '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp',
             '-v', f'{output}:/results', '-w', '/results']
-    subprocess.run([*base, '-e', 'FOSS_RDP_REPLAY_DIR=/results/fixtures', IMAGE,
-                    '/opt/replay/encode', 'encoder-report.json', '/opt/replay/x264-helper'], check=True)
+    container_run(base, ['-e', 'FOSS_RDP_REPLAY_DIR=/results/fixtures', IMAGE,
+                         '/opt/replay/encode', 'encoder-report.json', '/opt/replay/x264-helper'],
+                  label='generate fixtures', timeout=180)
     rows = []
     for profile in PROFILES:
         fixture = f'/results/fixtures/{args.fixture}-{profile}.frdp'
         for decode_only in (True, False):
-            command = [*base, '-e', f'FOSS_RDP_RUST_RENDERER={args.renderer}']
+            command = ['-e', f'FOSS_RDP_RUST_RENDERER={args.renderer}']
             if not decode_only:
                 command += flags + devices
             command += [IMAGE, *([] if decode_only else window_prefix),
                         '/opt/replay/view', '--replay', fixture]
             if decode_only:
                 command.append('--replay-decode-only')
-            result = subprocess.run(command, text=True, stdout=subprocess.PIPE, check=True)
+            mode = "decode-only" if decode_only else "paced viewer"
+            result = container_run(base, command, label=f"{profile} {mode}", timeout=60, capture=True)
             print(result.stdout, end='', flush=True)
             timing = [json.loads(line.removeprefix('RUST_REPLAY_TIMING '))
                       for line in result.stdout.splitlines() if line.startswith('RUST_REPLAY_TIMING ')]
