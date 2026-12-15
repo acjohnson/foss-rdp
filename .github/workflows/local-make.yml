@@ -1,0 +1,35 @@
+name: Local Make targets
+on:
+  pull_request:
+    paths:
+      - 'Makefile'
+      - 'tools/local-ci/**'
+      - 'scripts/local-ci.sh'
+      - 'scripts/local-android-build.sh'
+      - 'scripts/local-encoder-tests.sh'
+      - 'scripts/local-flutter-linux.sh'
+      - '.github/workflows/local-make.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  make-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Dockerized Rust checks, tests and Linux release build
+        shell: bash
+        run: |
+          make check test build 2>&1 | tee /tmp/local-make.log || {
+            tail -n 40 /tmp/local-make.log > /tmp/local-make-tail.log
+            scripts/ci-failure-tail.sh /tmp/local-make-tail.log
+            exit 1
+          }
+      - name: Verify Make release outputs
+        run: |
+          test -x .local-ci/target-rust-ci/release/foss-rdp-server
+          test -x .local-ci/target-rust-ci/release/foss-rdp-client
+          test -s .local-ci/target-rust-ci/release/libfoss_rdp_ffi.so

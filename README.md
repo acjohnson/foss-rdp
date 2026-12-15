@@ -120,6 +120,10 @@ See [artwork and platform icon limits](assets/icons/README.md).
 
 ## Building and contributing
 
+For Dockerized local builds and tests, start with `make help`. See the
+[local CI guide](docs/local-ci.md) for replay, native tests, Flutter builds,
+and cross-compilation targets.
+
 ```sh
 cargo build --workspace --release
 cargo test --workspace

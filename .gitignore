@@ -72,3 +72,6 @@ Thumbs.db
 /texture-lifecycle-results/
 
 /qualification-packages/
+
+# Dockerized local CI caches and cross-build results
+/.local-ci/
