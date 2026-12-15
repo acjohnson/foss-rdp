@@ -289,13 +289,18 @@ fn run_pipewire(
             {
                 if data.format.parse(param).is_ok() {
                     let size = data.format.size();
-                    eprintln!("PipeWire negotiated frame: {}x{}", size.width, size.height);
+                    let fps = data.format.framerate();
+                    eprintln!(
+                        "PipeWire negotiated frame: {}x{} framerate={}/{} (zero means unspecified)",
+                        size.width, size.height, fps.num, fps.denom
+                    );
                 }
             } else {
                 eprintln!("PipeWire stream negotiated an unsupported format");
             }
         })
         .process(|stream, data| {
+            let entered = Instant::now();
             let Some(mut buffer) = stream.dequeue_buffer() else {
                 return;
             };
@@ -320,6 +325,7 @@ fn run_pipewire(
             }
             let map_offset = raw.mapoffset as i64;
             let fd = raw.fd;
+            let read_started = Instant::now();
             let mut pixels = match plane.type_() {
                 spa::buffer::DataType::MemPtr => {
                     let Some(bytes) = plane.data() else {
@@ -381,6 +387,7 @@ fn run_pipewire(
                 }
                 _ => return,
             };
+            let read_finished = Instant::now();
             let size = data.format.size();
             let width = size.width;
             let height = size.height;
@@ -405,6 +412,7 @@ fn run_pipewire(
                 pixel_format,
                 spa::param::video::VideoFormat::BGRx | spa::param::video::VideoFormat::RGBx
             );
+            let normalize_started = Instant::now();
             let Some(row_bytes) = normalize_capture_pixels(
                 &mut pixels,
                 width as usize,
@@ -415,6 +423,7 @@ fn run_pipewire(
             ) else {
                 return;
             };
+            let normalized = Instant::now();
             let frame = Frame {
                 width,
                 height,
@@ -426,7 +435,12 @@ fn run_pipewire(
             let (lock, ready) = &*data.shared;
             if let Ok(mut slot) = lock.lock() {
                 let previous = slot.frame.replace(Arc::new(frame));
-                slot.published.record(Instant::now());
+                let published = Instant::now();
+                slot.published.record(published);
+                slot.read_time.record(read_finished - read_started);
+                slot.normalize_time.record(normalized - normalize_started);
+                slot.to_slot_time.record(published - normalized);
+                slot.process_to_publish_time.record(published - entered);
                 ready.notify_all();
                 drop(slot);
                 if let Some(previous) = previous.and_then(|frame| Arc::try_unwrap(frame).ok()) {
@@ -576,12 +590,26 @@ fn normalize_capture_pixels(
 
 type SharedCapture = Arc<(Mutex<PublicationSlot>, Condvar)>;
 
+// Non-cumulative interval buckets, with a separate overflow bucket.
+const TIMING_BOUNDS_US: [u128; 8] = [1_000, 4_000, 8_000, 16_667, 25_000, 35_000, 50_000, 100_000];
+
+#[derive(Default)]
+struct TimingBuckets([u64; TIMING_BOUNDS_US.len() + 1]);
+
+impl TimingBuckets {
+    fn record(&mut self, duration: Duration) {
+        let index = TIMING_BOUNDS_US.partition_point(|&upper| duration.as_nanos() > upper * 1_000);
+        self.0[index] += 1;
+    }
+}
+
 #[derive(Default)]
 struct Cadence {
     count: u64,
     first: Option<Instant>,
     last: Option<Instant>,
     max_interval: Duration,
+    intervals: TimingBuckets,
 }
 
 impl Cadence {
@@ -589,7 +617,9 @@ impl Cadence {
         self.count += 1;
         self.first.get_or_insert(now);
         if let Some(last) = self.last.replace(now) {
-            self.max_interval = self.max_interval.max(now.duration_since(last));
+            let interval = now.duration_since(last);
+            self.max_interval = self.max_interval.max(interval);
+            self.intervals.record(interval);
         }
     }
 
@@ -609,6 +639,10 @@ struct PublicationSlot {
     last_observed_sequence: u64,
     unobserved_before_latest: u64,
     repeated_observations: u64,
+    read_time: TimingBuckets,
+    normalize_time: TimingBuckets,
+    to_slot_time: TimingBuckets,
+    process_to_publish_time: TimingBuckets,
 }
 
 impl PublicationSlot {
@@ -735,6 +769,19 @@ impl Drop for WaylandCapture {
                 slot.observed.count, slot.observed.span_us(), slot.observed.max_interval.as_micros(),
                 slot.repeated_observations, slot.unobserved_before_latest,
                 slot.published.count - slot.last_observed_sequence,
+            );
+            eprintln!(
+                concat!(
+                    "PIPEWIRE_CALLBACK_JSON {{\"schema_version\":1,\"upper_bounds_us\":{:?},",
+                    "\"dequeue_intervals\":{:?},\"read\":{:?},\"normalize\":{:?},",
+                    "\"normalize_end_to_slot\":{:?},\"process_entry_to_slot\":{:?}}}"
+                ),
+                TIMING_BOUNDS_US,
+                slot.dequeued.intervals.0,
+                slot.read_time.0,
+                slot.normalize_time.0,
+                slot.to_slot_time.0,
+                slot.process_to_publish_time.0,
             );
         }
         let _ = self.runtime.block_on(self.session.close());
@@ -1010,6 +1057,16 @@ fn input_failed(error: impl std::fmt::Display) -> InputError {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn capture_timing_buckets_separate_frame_budget_and_overflow() {
+        let mut buckets = TimingBuckets::default();
+        buckets.record(Duration::from_micros(16_667));
+        buckets.record(Duration::from_nanos(16_667_001));
+        buckets.record(Duration::from_millis(33));
+        buckets.record(Duration::from_millis(400));
+        assert_eq!(buckets.0, [0, 0, 0, 1, 1, 1, 0, 0, 1]);
+    }
+
+    #[test]
     fn capture_cadence_distinguishes_duplicate_polls_and_missed_publications() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
@@ -1031,6 +1088,7 @@ mod tests {
         assert_eq!(slot.unobserved_before_latest, 1);
         assert_eq!(slot.published.count - slot.last_observed_sequence, 1);
         assert_eq!(slot.dequeued.span_us(), 40_000);
+        assert_eq!(slot.dequeued.intervals.0.iter().sum::<u64>(), 4);
         assert_eq!(slot.published.max_interval, Duration::from_millis(20));
         assert_eq!(slot.observed.span_us(), 20_000);
     }
