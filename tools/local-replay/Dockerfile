@@ -1,8 +1,9 @@
 FROM rust:1.100.1-trixie
 RUN apt-get update && apt-get install -y --no-install-recommends \
     clang libclang-dev pkg-config libegl-dev libgles-dev \
-    libgl1-mesa-dri libwayland-dev libx11-dev libxkbcommon-dev \
+    libgl1-mesa-dri libxcursor1 libwayland-dev libx11-dev libxkbcommon-dev \
     libpipewire-0.3-dev libspa-0.2-dev libx264-dev xvfb x11-utils \
+    && install -d -m 1777 /tmp/.X11-unix \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /source
 COPY . .
