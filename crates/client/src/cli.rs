@@ -21,6 +21,8 @@ OPTIONS:
       --smoke                Headless handshake, pings and best-effort stream request
       --pings N              Number of smoke-test pings (default 3; requires --smoke)
       --frames N             Headless: decode N frames, then exit (N must be positive)
+      --record FILE          Record a 30-second live video session to a new local file
+      --replay-arrivals      Replay at recorded arrival offsets (requires the sidecar)
       --replay FILE          Play a local H.264 fixture at its declared fixed cadence, no TCP
       --replay-decode-only   Decode replay as fast as possible without a window
       --view-only            Do not forward input (interactive mode only)
@@ -33,6 +35,16 @@ use [ADDRESS]:PORT.
 ";
 
 const SPECS: &[OptionSpec] = &[
+    OptionSpec {
+        name: "record",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "replay-arrivals",
+        short: None,
+        takes_value: false,
+    },
     OptionSpec {
         name: "replay",
         short: None,
@@ -133,6 +145,8 @@ pub struct Config {
     pub max_fps: Option<u32>,
     pub replay: Option<std::path::PathBuf>,
     pub replay_decode_only: bool,
+    pub record: Option<std::path::PathBuf>,
+    pub replay_arrivals: bool,
 }
 
 pub enum Action {
@@ -224,6 +238,15 @@ where
     if replay.is_some() && (mode != Mode::Interactive || max_fps.is_some()) {
         return Err("--replay cannot be combined with --smoke, --frames or --max-fps".into());
     }
+    let record = args.value("record").map(std::path::PathBuf::from);
+    let replay_arrivals = args.flag("replay-arrivals");
+    if replay_arrivals && (replay.is_none() || replay_decode_only) {
+        return Err("--replay-arrivals requires paced --replay".into());
+    }
+    if record.is_some() && (replay.is_some() || mode != Mode::Interactive || args.flag("view-only"))
+    {
+        return Err("--record requires an interactive live stream".into());
+    }
     let name = args
         .value("name")
         .map(str::to_owned)
@@ -239,6 +262,8 @@ where
         max_fps,
         replay,
         replay_decode_only,
+        record,
+        replay_arrivals,
     }))
 }
 

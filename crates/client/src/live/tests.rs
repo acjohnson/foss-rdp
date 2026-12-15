@@ -152,6 +152,7 @@ fn live_mode(port: u16, yuv: bool) -> LiveSession {
         client,
         info,
         Options {
+            recording: None,
             address,
             name: "test".into(),
             display: 2,

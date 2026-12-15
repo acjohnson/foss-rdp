@@ -9,8 +9,29 @@ use super::{rgba_to_buffer, OpenH264Decoder, VideoDecoder, ViewFrame};
 use foss_rdp_client::live::metrics::Distribution;
 use minifb::{Window, WindowOptions};
 
-pub fn run(path: &Path, decode_only: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(
+    path: &Path,
+    decode_only: bool,
+    recorded_timing: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = foss_rdp_core::codec::replay::read(BufReader::new(std::fs::File::open(path)?))?;
+    let arrival_offsets: Option<Vec<u64>> = if recorded_timing {
+        let file = std::fs::File::open(path.with_extension("arrivals.json"))?;
+        if file.metadata()?.len() > 256 * 1024 {
+            return Err("arrival sidecar exceeds size limit".into());
+        }
+        let offsets: Vec<u64> = serde_json::from_reader(BufReader::new(file))?;
+        if offsets.len() != fixture.frames.len()
+            || offsets.first() != Some(&0)
+            || offsets.last().is_some_and(|&end| end > 30_000_000)
+            || offsets.windows(2).any(|pair| pair[0] > pair[1])
+        {
+            return Err("invalid replay arrival offsets".into());
+        }
+        Some(offsets)
+    } else {
+        None
+    };
     let mode = std::env::var("FOSS_RDP_RUST_RENDERER").unwrap_or_else(|_| "software".into());
     if !matches!(mode.as_str(), "software" | "gl-rgba" | "gl-yuv") {
         return Err("unknown FOSS_RDP_RUST_RENDERER".into());
@@ -71,6 +92,8 @@ pub fn run(path: &Path, decode_only: bool) -> Result<(), Box<dyn std::error::Err
     let mut decoded = 0;
     let mut submitted = 0;
     let mut missed = 0;
+    let mut missed_keyframes = 0;
+    let mut missed_other_frames = 0;
     if !decode_only {
         eprintln!("Local replay: beginning timed playback");
     }
@@ -80,11 +103,34 @@ pub fn run(path: &Path, decode_only: bool) -> Result<(), Box<dyn std::error::Err
             break;
         }
         let at_slot = |i: usize| {
+            if let Some(offsets) = &arrival_offsets {
+                if let Some(&offset) = offsets.get(i) {
+                    return start + Duration::from_micros(offset);
+                }
+                return start
+                    + Duration::from_micros(offsets[i - 1])
+                    + Duration::from_nanos(1_000_000_000 / u64::from(fixture.fps));
+            }
             start + Duration::from_nanos(i as u64 * 1_000_000_000 / u64::from(fixture.fps))
         };
         if !decode_only {
             let due = at_slot(index);
-            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            while let Some(remaining) = due.checked_duration_since(Instant::now()) {
+                if remaining <= Duration::from_millis(10) {
+                    std::thread::sleep(remaining);
+                    break;
+                }
+                if let Some(window) = &mut window {
+                    window.update();
+                    if !window.is_open() {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if window.as_ref().is_some_and(|w| !w.is_open()) {
+                break;
+            }
             start_lag.observe(Instant::now().saturating_duration_since(due));
         }
         let at = Instant::now();
@@ -127,7 +173,14 @@ pub fn run(path: &Path, decode_only: bool) -> Result<(), Box<dyn std::error::Err
             }
             render.observe(at.elapsed());
             submitted += 1;
-            missed += usize::from(Instant::now() > at_slot(index + 1));
+            if Instant::now() > at_slot(index + 1) {
+                missed += 1;
+                if packet.key_frame {
+                    missed_keyframes += 1;
+                } else {
+                    missed_other_frames += 1;
+                }
+            }
         }
     }
     let elapsed = start.elapsed().as_secs_f64();
@@ -141,6 +194,9 @@ pub fn run(path: &Path, decode_only: bool) -> Result<(), Box<dyn std::error::Err
             "renderer":mode,"decode_only":decode_only,"coded_size":[w,h],"source_fps":fixture.fps,
             "input_frames":fixture.frames.len(),"decoded":decoded,"submitted":submitted,
             "missed_submission_deadlines":if decode_only { None } else { Some(missed) },
+            "timing":if decode_only {"unpaced"} else if recorded_timing {"recorded_arrivals"} else {"fixed"},
+            "missed_keyframe_deadlines":(!decode_only).then_some(missed_keyframes),
+            "missed_delta_deadlines":(!decode_only).then_some(missed_other_frames),
             "elapsed_seconds":elapsed,"decoded_per_second":decoded as f64 / elapsed.max(f64::EPSILON),
             "keyframe_decode":key_decode.json(),"delta_decode":delta_decode.json(),"slot_start_lag":start_lag.json(),
             "render_submission": render.json(),"endpoint":"serial local replay; render submission, not scanout; no TCP, disk I/O, or live mailbox in timed interval"

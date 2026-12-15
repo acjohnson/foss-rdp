@@ -129,6 +129,7 @@ pub unsafe extern "C" fn frdp_session_connect(
         client,
         stream_info,
         Options {
+            recording: None,
             address: addr,
             name: "foss-rdp-flutter".into(),
             display,

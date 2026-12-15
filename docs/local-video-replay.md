@@ -34,3 +34,34 @@ Use the desktop run when diagnosing choppiness on your viewer. `--headless`
 uses Xvfb in the container, not your desktop compositor. Both modes measure
 serial decode/render and deadline misses, not physical scanout, audio sync,
 or the live TCP and mailbox path. Disk I/O is outside the replay timer.
+
+## Record and replay actual remote desktop interaction
+
+Start the usual FOSS RDP server on the machine you want to interact with.
+From your **Linux viewer desktop**, run:
+
+```sh
+python3 scripts/local-video-replay.py --record 192.168.0.119:4891
+```
+
+Approve capture/input on the server if prompted. The normal interactive Rust
+viewer opens; its title prompts you to scroll, click or move windows, and play
+a video over 30 seconds starting with the first received keyframe. Closing the
+viewer early saves a shorter clip if it contains a keyframe. A reconnect ends
+the clip instead of splicing two decoder sessions together. The default audio
+request is disabled during this diagnostic; it does not record sound or input.
+
+The script runs decode-only, steady-cadence and recorded-arrival playback on
+that recording. Steady-cadence playback feeds every received frame at the
+server's advertised rate; if fewer frames arrived live it can play faster than
+real time. After the report is saved, press Enter to watch the clip again at
+its original arrival cadence. Use `--watch-cadence steady` for the final window
+at fixed cadence or `--no-watch` to skip it.
+
+**Record only content you are comfortable keeping on disk.** The H.264 clip,
+arrival-offset sidecar and timing report are saved in a new private directory
+under `baseline-results/local-replay/`. The clip preserves server frame stamps
+and may include private desktop content. Nothing is uploaded by the launcher.
+Only the recording container uses host networking to connect to the selected
+server; playback containers have networking disabled. This diagnostic does
+not measure click-to-display latency or physical presentation.
