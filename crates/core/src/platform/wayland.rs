@@ -257,6 +257,8 @@ fn run_pipewire(
         format: Default::default(),
         shared: listener_shared,
         recycled: Vec::new(),
+        native_pread: std::env::var_os("FOSS_RDP_PIPEWIRE_NORMALIZE").as_deref()
+            != Some(std::ffi::OsStr::new("legacy")),
         prefer_mapped_memfd: std::env::var_os("FOSS_RDP_PIPEWIRE_MEMFD").as_deref()
             != Some(std::ffi::OsStr::new("pread")),
     };
@@ -334,23 +336,15 @@ fn run_pipewire(
                 return;
             }
             let pixel_format = data.format.format();
-            if !matches!(
-                pixel_format,
-                spa::param::video::VideoFormat::BGRA
-                    | spa::param::video::VideoFormat::BGRx
-                    | spa::param::video::VideoFormat::RGBA
-                    | spa::param::video::VideoFormat::RGBx
-            ) {
-                return;
-            }
-            let swap = matches!(
-                pixel_format,
-                spa::param::video::VideoFormat::RGBA | spa::param::video::VideoFormat::RGBx
-            );
-            let opaque = matches!(
-                pixel_format,
-                spa::param::video::VideoFormat::BGRx | spa::param::video::VideoFormat::RGBx
-            );
+            let format = match pixel_format {
+                spa::param::video::VideoFormat::BGRA => PixelFormat::Bgra8,
+                spa::param::video::VideoFormat::BGRx => PixelFormat::Bgrx8,
+                spa::param::video::VideoFormat::RGBA => PixelFormat::Rgba8,
+                spa::param::video::VideoFormat::RGBx => PixelFormat::Rgbx8,
+                _ => return,
+            };
+            let swap = matches!(format, PixelFormat::Rgba8 | PixelFormat::Rgbx8);
+            let opaque = format.has_unused_alpha();
             let memfd = plane.type_() == spa::buffer::DataType::MemFd;
             let mapped_start = Instant::now();
             let mapping = if !memfd {
@@ -367,7 +361,7 @@ fn run_pipewire(
                 })()
             };
             let fallback_reason = mapping.as_ref().err().copied();
-            let (pixels, row_bytes, read_time, normalize_time, mapped_time) =
+            let (pixels, row_bytes, frame_format, read_time, normalize_time, mapped_time) =
                 if let Ok(mapping) = mapping {
                     let mut pixels = std::mem::take(&mut data.recycled);
                     let Some(row_bytes) = copy_capture_pixels(
@@ -381,7 +375,14 @@ fn run_pipewire(
                     ) else {
                         return;
                     };
-                    (pixels, row_bytes, None, None, Some(mapped_start.elapsed()))
+                    (
+                        pixels,
+                        row_bytes,
+                        PixelFormat::Bgra8,
+                        None,
+                        None,
+                        Some(mapped_start.elapsed()),
+                    )
                 } else {
                     let read_started = Instant::now();
                     let mut pixels = match plane.type_() {
@@ -429,30 +430,47 @@ fn run_pipewire(
                         _ => return,
                     };
                     let read_time = read_started.elapsed();
-                    let normalize_started = Instant::now();
-                    let Some(row_bytes) = normalize_capture_pixels(
-                        &mut pixels,
-                        width as usize,
-                        height as usize,
-                        stride,
-                        swap,
-                        opaque,
-                    ) else {
-                        return;
-                    };
-                    (
-                        pixels,
-                        row_bytes,
-                        Some(read_time),
-                        Some(normalize_started.elapsed()),
-                        None,
-                    )
+                    // Keep native layout for streaming consumers when the full
+                    // declared stride is present. Partial trailing padding is
+                    // valid for the legacy compact path, but not Frame's contract.
+                    if memfd
+                        && data.native_pread
+                        && native_capture_layout(
+                            pixels.len(),
+                            width as usize,
+                            height as usize,
+                            stride,
+                        )
+                    {
+                        pixels.truncate(stride * height as usize);
+                        (pixels, stride, format, Some(read_time), None, None)
+                    } else {
+                        let normalize_started = Instant::now();
+                        let Some(row_bytes) = normalize_capture_pixels(
+                            &mut pixels,
+                            width as usize,
+                            height as usize,
+                            stride,
+                            swap,
+                            opaque,
+                        ) else {
+                            return;
+                        };
+                        (
+                            pixels,
+                            row_bytes,
+                            PixelFormat::Bgra8,
+                            Some(read_time),
+                            Some(normalize_started.elapsed()),
+                            None,
+                        )
+                    }
                 };
             let normalized = Instant::now();
             let frame = Frame {
                 width,
                 height,
-                format: PixelFormat::Bgra8,
+                format: frame_format,
                 stride: row_bytes,
                 data: pixels,
                 timestamp_us: now_us(),
@@ -466,10 +484,14 @@ fn run_pipewire(
                     slot.mapped_copy_time.record(time);
                     slot.memfd_mapped_frames += 1;
                 }
-                if let (Some(read), Some(normalize)) = (read_time, normalize_time) {
+                if let Some(read) = read_time {
                     slot.read_time.record(read);
-                    slot.normalize_time.record(normalize);
                     slot.memfd_pread_frames += u64::from(memfd);
+                }
+                if let Some(normalize) = normalize_time {
+                    slot.normalize_time.record(normalize);
+                } else if memfd && mapped_time.is_none() {
+                    slot.native_pread_frames += 1;
                 }
                 slot.to_slot_time.record(published - normalized);
                 slot.process_to_publish_time.record(published - entered);
@@ -585,6 +607,15 @@ fn video_format_pod() -> Vec<u8> {
     )
     .map(|value| value.0.into_inner())
     .unwrap_or_default()
+}
+
+fn native_capture_layout(len: usize, width: usize, height: usize, stride: usize) -> bool {
+    width > 0
+        && height > 0
+        && width.checked_mul(4).is_some_and(|row| stride >= row)
+        && stride
+            .checked_mul(height)
+            .is_some_and(|needed| len >= needed)
 }
 
 fn normalize_capture_pixels(
@@ -887,6 +918,7 @@ struct PublicationSlot {
     mapped_copy_time: TimingBuckets,
     memfd_mapped_frames: u64,
     memfd_pread_frames: u64,
+    native_pread_frames: u64,
     normalize_time: TimingBuckets,
     to_slot_time: TimingBuckets,
     process_to_publish_time: TimingBuckets,
@@ -908,6 +940,7 @@ impl PublicationSlot {
 struct PipeWireData {
     recycled: Vec<u8>,
     prefer_mapped_memfd: bool,
+    native_pread: bool,
     format: spa::param::video::VideoInfoRaw,
     shared: SharedCapture,
 }
@@ -942,6 +975,18 @@ impl Capture for WaylandCapture {
             .capture_shared_if_changed(true)?
             .ok_or_else(|| failed("forced capture returned no frame"))?;
         let mut frame = (*shared.pixels).clone();
+        // The owning capture API still returns tightly packed BGRA, including
+        // opaque alpha for X layouts. Streaming uses the shared native layout.
+        frame.stride = normalize_capture_pixels(
+            &mut frame.data,
+            frame.width as usize,
+            frame.height as usize,
+            frame.stride,
+            matches!(frame.format, PixelFormat::Rgba8 | PixelFormat::Rgbx8),
+            frame.format.has_unused_alpha(),
+        )
+        .ok_or_else(|| failed("invalid captured pixels"))?;
+        frame.format = PixelFormat::Bgra8;
         frame.timestamp_us = shared.timestamp_us;
         Ok(frame)
     }
@@ -1012,10 +1057,17 @@ impl Drop for WaylandCapture {
                     "\"distinct_publications_observed\":{},\"observation_span_us\":{},\"observation_max_interval_us\":{},",
                     "\"repeated_observations\":{},\"unobserved_before_latest\":{},\"unobserved_tail\":{}}}"
                 ),
-                slot.dequeued.count, slot.dequeued.span_us(), slot.dequeued.max_interval.as_micros(),
-                slot.published.count, slot.published.span_us(), slot.published.max_interval.as_micros(),
-                slot.observed.count, slot.observed.span_us(), slot.observed.max_interval.as_micros(),
-                slot.repeated_observations, slot.unobserved_before_latest,
+                slot.dequeued.count,
+                slot.dequeued.span_us(),
+                slot.dequeued.max_interval.as_micros(),
+                slot.published.count,
+                slot.published.span_us(),
+                slot.published.max_interval.as_micros(),
+                slot.observed.count,
+                slot.observed.span_us(),
+                slot.observed.max_interval.as_micros(),
+                slot.repeated_observations,
+                slot.unobserved_before_latest,
                 slot.published.count - slot.last_observed_sequence,
             );
             eprintln!(
@@ -1023,7 +1075,7 @@ impl Drop for WaylandCapture {
                     "PIPEWIRE_CALLBACK_JSON {{\"schema_version\":1,\"upper_bounds_us\":{:?},",
                     "\"dequeue_intervals\":{:?},\"read\":{:?},\"normalize\":{:?},",
                     "\"normalize_end_to_slot\":{:?},\"process_entry_to_slot\":{:?},",
-                    "\"mapped_copy_normalize\":{:?},\"memfd_mapped_frames\":{},\"memfd_pread_frames\":{}}}"
+                    "\"mapped_copy_normalize\":{:?},\"memfd_mapped_frames\":{},\"memfd_pread_frames\":{},\"native_pread_frames\":{}}}"
                 ),
                 TIMING_BOUNDS_US,
                 slot.dequeued.intervals.0,
@@ -1034,6 +1086,7 @@ impl Drop for WaylandCapture {
                 slot.mapped_copy_time.0,
                 slot.memfd_mapped_frames,
                 slot.memfd_pread_frames,
+                slot.native_pread_frames,
             );
         }
         let _ = self.runtime.block_on(self.session.close());
@@ -1308,6 +1361,14 @@ fn input_failed(error: impl std::fmt::Display) -> InputError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_layout_requires_full_stride_and_rejects_overflow() {
+        assert!(native_capture_layout(24, 2, 2, 12));
+        assert!(!native_capture_layout(20, 2, 2, 12));
+        assert!(!native_capture_layout(24, 4, 2, 12));
+        assert!(!native_capture_layout(24, 2, 2, usize::MAX));
+    }
+
     #[test]
     fn pread_capture_reuses_storage_and_does_not_publish_a_short_read() {
         use std::io::{ErrorKind, Write};

@@ -10,9 +10,17 @@ pub enum PixelFormat {
     Bgra8,
     /// 8 bits per channel, red first — common on Wayland/GL paths.
     Rgba8,
+    /// Blue first, with an undefined fourth byte.
+    Bgrx8,
+    /// Red first, with an undefined fourth byte.
+    Rgbx8,
 }
 
 impl PixelFormat {
+    pub fn has_unused_alpha(self) -> bool {
+        matches!(self, Self::Bgrx8 | Self::Rgbx8)
+    }
+
     pub fn bytes_per_pixel(self) -> usize {
         4
     }
