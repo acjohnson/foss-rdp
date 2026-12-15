@@ -20,6 +20,9 @@ pub fn run(path: &Path, decode_only: bool) -> Result<(), Box<dyn std::error::Err
         return Err("GL replay requires a Linux client built with native-gl".into());
     }
     let (w, h) = (fixture.width as usize, fixture.height as usize);
+    if !decode_only {
+        eprintln!("Local replay: opening viewer window");
+    }
     let mut window = if decode_only {
         None
     } else {
@@ -40,6 +43,9 @@ pub fn run(path: &Path, decode_only: bool) -> Result<(), Box<dyn std::error::Err
         window.set_target_fps(0);
         Some(window)
     };
+    if !decode_only {
+        eprintln!("Local replay: viewer window opened");
+    }
     #[cfg(all(target_os = "linux", feature = "native-gl"))]
     let mut gl = if mode != "software" {
         window
@@ -65,6 +71,9 @@ pub fn run(path: &Path, decode_only: bool) -> Result<(), Box<dyn std::error::Err
     let mut decoded = 0;
     let mut submitted = 0;
     let mut missed = 0;
+    if !decode_only {
+        eprintln!("Local replay: beginning timed playback");
+    }
     let start = Instant::now();
     for (index, packet) in fixture.frames.iter().enumerate() {
         if window.as_ref().is_some_and(|w| !w.is_open()) {

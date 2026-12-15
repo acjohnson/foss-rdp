@@ -1,35 +1,36 @@
 # Local H.264 replay smoke test
 
-Generate matched 1920×1200 fixtures without a capture session. The encoder
-probe reports timed encode calls, output bytes and decoded quality. Fixture
-writes and validation happen outside the timed encode calls.
+On the **Linux viewer machine**, from this repository, run:
 
 ```sh
-FOSS_RDP_REPLAY_DIR=./replay cargo run --release -p foss-rdp-server \
-  --example prepared_encoder_probe -- encoder-report.json ./x264-helper
+python3 scripts/local-video-replay.py
 ```
 
-Omit the helper argument to generate only OpenH264 fixtures. Copy the `.frdp`
-files to the Rust viewer machine. Use the same renderer choice for both passes:
+You need Python 3 and access to a **local Docker daemon**. Rust, Cargo,
+libx264, and graphics build dependencies are installed inside Docker, not on
+your host. The first run builds the image; later builds reuse Docker's cache.
+No running server or GPU driver installation is required for the test.
+
+The script generates 1920×1200 fixtures, then runs the same OpenH264 Fast and
+x264 Ultrafast access units through the Rust viewer in two modes: unpaced
+decode-only and paced render submission at 60 fps. It prints the
+`RUST_REPLAY_TIMING` lines and saves labeled rows to
+`baseline-results/local-replay/replay-results.json`, with the encoder report
+and fixtures alongside it.
+
+By default it opens the GL YUV viewer on your Wayland or authenticated X11
+desktop. It passes accessible DRM render nodes to the viewer container but
+Mesa may still use software rendering, depending on the host GPU and driver.
+Replay containers run without network access. To test a different renderer or
+run a smoke test without a display:
 
 ```sh
-export FOSS_RDP_RUST_RENDERER=gl-yuv  # Linux GL-enabled client; or software/gl-rgba
-foss-rdp-client --replay replay/scroll-text-ultrafast.frdp --replay-decode-only
-foss-rdp-client --replay replay/scroll-text-ultrafast.frdp
+python3 scripts/local-video-replay.py --renderer software
+python3 scripts/local-video-replay.py --fixture moving-color-tiles
+python3 scripts/local-video-replay.py --headless
 ```
 
-The first pass runs the viewer's decoder without pacing, disk I/O, or a window.
-The second schedules one access unit per fixed source interval, decodes it,
-and submits it through the real software or EGL renderer. It processes every
-frame in order and reports missed submission deadlines and start lag instead
-of rebasing deadlines or dropping frames. `RUST_REPLAY_TIMING` separates IDR
-and delta decode time and render submission. The `gl-yuv` setting uses the
-viewer’s planar decode output in both passes.
-
-This is a short **serial decode/render** probe, not a simulation of the live
-client's overlapping network/decoder thread and latest-frame mailbox. It
-measures submissions, not display scanout. CI checks both passes for OpenH264
-and x264 without asserting host-dependent timing thresholds. On a given
-viewer, fast decode plus missed deadlines only when rendering points to the
-additional rendering/scheduling cost; it does not by itself identify GPU
-execution time or prove the live viewer drops frames.
+Use the desktop run when diagnosing choppiness on your viewer. `--headless`
+uses Xvfb in the container, not your desktop compositor. Both modes measure
+serial decode/render and deadline misses, not physical scanout, audio sync,
+or the live TCP and mailbox path. Disk I/O is outside the replay timer.

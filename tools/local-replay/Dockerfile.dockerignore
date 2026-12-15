@@ -1,0 +1,15 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/
+!crates/**
+!vendor/
+!vendor/**
+!assets/
+!assets/**
+!tools/
+!tools/x264-helper/
+!tools/x264-helper/main.c
+
+!tools/local-replay/
+!tools/local-replay/headless.sh
