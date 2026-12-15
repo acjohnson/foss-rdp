@@ -1,0 +1,28 @@
+name: Docker local replay
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/local-video-replay.py'
+      - 'tools/local-replay/**'
+      - '.github/workflows/local-replay-docker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate and replay both H.264 profiles in Docker
+        run: python3 scripts/local-video-replay.py --headless
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: local-replay-docker
+          path: |
+            baseline-results/local-replay/encoder-report.json
+            baseline-results/local-replay/replay-results.json
