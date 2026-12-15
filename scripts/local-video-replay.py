@@ -18,7 +18,7 @@ PROFILES = ('fast-2t-2s', 'ultrafast')
 
 def display_args(headless):
     if headless:
-        return [], ['xvfb-run', '-a', '-s', '-screen 0 1920x1200x24']
+        return [], ['/opt/replay/headless']
     wayland = os.environ.get('WAYLAND_DISPLAY')
     runtime = os.environ.get('XDG_RUNTIME_DIR')
     if wayland and (runtime or Path(wayland).is_absolute()):

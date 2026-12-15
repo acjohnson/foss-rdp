@@ -21,7 +21,8 @@ jobs:
         shell: bash
         run: |
           python3 scripts/local-video-replay.py --headless 2>&1 | tee /tmp/local-replay-docker.log || {
-            scripts/ci-failure-tail.sh /tmp/local-replay-docker.log
+            tail -n 90 /tmp/local-replay-docker.log > /tmp/local-replay-docker-tail.log
+            scripts/ci-failure-tail.sh /tmp/local-replay-docker-tail.log
             exit 1
           }
       - uses: actions/upload-artifact@v4
