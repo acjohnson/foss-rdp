@@ -16,6 +16,8 @@ pub(super) struct Stats {
     pub fallback: u64,
     pub deadline: u64,
     pub held_releases: u64,
+    pub cadence_bypass_releases: u64,
+    pub cadence_bypass_active: bool,
     pub max_hold_us: u64,
     pub pending: bool,
     pub last_release_skew_us: Option<i64>,
@@ -28,7 +30,8 @@ impl Stats {
             "offered_frames":self.offered,"held_frames":self.held,"superseded_frames":self.superseded,
             "aligned_releases":self.aligned,"late_releases":self.late,"fallback_releases":self.fallback,
             "deadline_releases":self.deadline,"held_releases":self.held_releases,
-            "maximum_observed_hold_us":self.max_hold_us,"pending_frames":u8::from(self.pending),
+            "maximum_observed_hold_us":self.max_hold_us,"cadence_bypass_releases":self.cadence_bypass_releases,
+            "cadence_bypass_active":self.cadence_bypass_active,"pending_frames":u8::from(self.pending),
             "last_release_video_minus_audio_estimate_us":self.last_release_skew_us})
     }
 }
@@ -78,6 +81,7 @@ struct Pending<T> {
     pts: u64,
     since: u64,
     held: bool,
+    replaced: bool,
 }
 pub(super) struct Scheduler<T> {
     slot: Option<Pending<T>>,
@@ -99,6 +103,7 @@ impl<T> Scheduler<T> {
     }
     pub fn reset_clock(&mut self) {
         self.clock = Clock::default();
+        self.stats.cadence_bypass_active = false;
     }
     pub fn stats(&self) -> Stats {
         self.stats
@@ -115,6 +120,7 @@ impl<T> Scheduler<T> {
             pts,
             since,
             held: false,
+            replaced,
         });
         self.stats.offered = self.stats.offered.saturating_add(1);
         self.stats.pending = true;
@@ -125,8 +131,17 @@ impl<T> Scheduler<T> {
         let pending = self.slot.as_mut()?;
         let skew = source.map(|audio| pending.pts as i128 - audio as i128);
         let age = now.checked_sub(pending.since).unwrap_or(u64::MAX);
+        // Recover alignment only from a qualified clock inside the sync
+        // window. Missing or erratic samples must not re-arm repeated holds.
+        if skew.is_some_and(|skew| skew.abs() <= TOLERANCE_US) {
+            self.stats.cadence_bypass_active = false;
+        }
         if let Some(skew) = skew {
-            if skew.abs() <= MAX_SKEW_US && age < MAX_HOLD_US && skew > TOLERANCE_US {
+            if !self.stats.cadence_bypass_active
+                && skew.abs() <= MAX_SKEW_US
+                && age < MAX_HOLD_US
+                && skew > TOLERANCE_US
+            {
                 if !pending.held {
                     self.stats.held = self.stats.held.saturating_add(1);
                     pending.held = true;
@@ -194,6 +209,39 @@ mod tests {
         assert_eq!(scheduler.stats().deadline, 1);
         assert!(!scheduler.pending());
     }
+    #[test]
+    fn sustained_audio_lead_no_longer_repeats_video_starvation() {
+        let mut scheduler = Scheduler::default();
+        ready(&mut scheduler);
+        let mut releases = 0;
+        // About 27 video frames per second; an advancing audio estimate stays
+        // 140 ms behind video. Poll on the production 5 ms audio tick.
+        for now in (5_000..=1_005_000).step_by(5_000) {
+            if (now - 5_000) % 35_000 == 0 {
+                scheduler.offer(now, 1_000_000 + now + 140_000, now);
+            }
+            releases += usize::from(scheduler.poll(Some(1_000_000 + now), now).is_some());
+        }
+        let stats = scheduler.stats();
+        assert_eq!(stats.offered, 29);
+        assert_eq!(stats.deadline, 1);
+        assert_eq!(stats.superseded, 2);
+        assert_eq!(releases, 27);
+        assert!(stats.cadence_bypass_active);
+        assert_eq!(stats.cadence_bypass_releases, 26);
+
+        // Valid alignment requalifies the normal short-wait path. A missing
+        // clock still releases immediately, as required on mute and stop.
+        scheduler.offer(2, 2_015_000, 1_010_000);
+        assert_eq!(scheduler.poll(Some(2_010_000), 1_010_000), Some(2));
+        assert!(!scheduler.stats().cadence_bypass_active);
+        scheduler.offer(3, 2_040_000, 1_015_000);
+        assert_eq!(scheduler.poll(Some(2_015_000), 1_015_000), None);
+        assert_eq!(scheduler.poll(Some(2_020_000), 1_020_000), Some(3));
+        scheduler.offer(4, 2_100_000, 1_025_000);
+        assert_eq!(scheduler.poll(None, 1_025_000), Some(4));
+    }
+
     #[test]
     fn missing_frozen_discontinuous_and_extreme_clocks_never_freeze_video() {
         let mut scheduler = Scheduler::default();

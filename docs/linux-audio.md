@@ -227,6 +227,15 @@ frame does not extend the deadline. Deadline checks occur on receive-loop work
 or the existing 5 ms audio tick, not a blocking sleep. A busy decoder/OS/UI can
 still delay actual release/presentation beyond that policy budget.
 
+If a batch reaches its deadline after replacing an earlier decoded frame, the
+client stops holding subsequent early frames. Otherwise a continuously
+advancing but consistently behind audio estimate can turn the one-slot queue
+into roughly ten releases per second. In this cadence fallback, video is
+released immediately while audio continues playing. It resumes holding only
+when the qualified clock and video return to the 20 ms window, or on audio
+restart. The fallback does not claim to correct persistent A/V skew.
+`cadence_bypass_active` and `cadence_bypass_releases` make this visible.
+
 All compressed frames are decoded in order. Only superseded *decoded images*
 are discarded. Late video is released immediately rather than dropping a lone
 update and freezing a static/low-FPS screen. The policy does not slow audio,
