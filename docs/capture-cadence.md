@@ -29,3 +29,26 @@ A difference between dequeues and publications points to buffers that did not
 become usable images; a difference between publications and observations points
 to latest-slot replacement or shutdown. No capture or encoder policy changes
 when these summaries are emitted.
+
+## Diagnosing low dequeue cadence
+
+Also collect `PipeWire negotiated frame` (including `framerate`) and
+`PIPEWIRE_CALLBACK_JSON`. The negotiated fraction is a format property, not a
+measurement of delivered frames; zero means it was unspecified.
+
+The callback summary uses **non-cumulative** buckets. Each entry counts values
+above the previous bound and at or below the corresponding `upper_bounds_us`
+entry. The extra final entry is overflow. `dequeue_intervals` has one sample
+per gap between successful dequeues; each duration histogram has one sample
+per successfully published frame:
+
+- `read`: the MemFd read or mapped-memory copy into the CPU buffer, including allocation or reuse.
+- `normalize`: pixel normalization and validation inside the normalization routine.
+- `normalize_end_to_slot`: frame assembly, slot lock acquisition, and replacement.
+- `process_entry_to_slot`: elapsed time from process callback entry through slot replacement.
+  This includes dequeue and processing but excludes notification, recycling and
+  buffer return after replacement. Failed or empty callbacks are not timed here.
+
+For example, a concentration of dequeue intervals in `(25, 35]` ms suggests
+roughly 30 fps delivery to the callback. Compare it with the time spent in our
+own code before concluding the source is pacing the stream.
