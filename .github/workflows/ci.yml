@@ -56,8 +56,8 @@ jobs:
             set -e
             sudo apt-get update
             sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev xvfb x11-xserver-utils xwayland libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libx264-dev \
-              libwayland-dev libwayland-bin sway labwc xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
-              pipewire wireplumber dbus-x11 wayland-utils wev
+              libwayland-dev libwayland-bin sway swaybg labwc xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
+              pipewire wireplumber dbus-x11 wayland-utils wev meson libsystemd-dev libinih-dev libgbm-dev libdrm-dev
           ) 2>&1 | tee /tmp/linux-apt.log || {
             scripts/ci-failure-tail.sh /tmp/linux-apt.log
             exit 1
@@ -244,6 +244,18 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 7
         run: scripts/test-wayland-headless.sh
+
+      - name: Test patched portal mapped and pread capture paths
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          tools/portal-shm/build.sh "$RUNNER_TEMP/foss-rdp-portal"
+          FOSS_RDP_TEST_PORTAL_WLR="$RUNNER_TEMP/foss-rdp-portal/xdg-desktop-portal-wlr" \
+            scripts/test-wayland-headless.sh 2>&1 | tee /tmp/wayland-patched-portal.log || {
+              scripts/ci-failure-tail.sh /tmp/wayland-patched-portal.log
+              exit 1
+            }
 
       - name: Test Wayland input (headless labwc)
         if: runner.os == 'Linux'

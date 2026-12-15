@@ -38,13 +38,14 @@ SWAY_PID=
 WEV_PID=
 PORTAL_PID=
 PORTAL_WLR_PID=
+DAMAGE_PID=
 cleanup() {
-    for pid in "$PORTAL_PID" "$PORTAL_WLR_PID" "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+    for pid in "$DAMAGE_PID" "$PORTAL_PID" "$PORTAL_WLR_PID" "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
         if [[ -n "$pid" ]]; then
             kill "$pid" 2>/dev/null || true
         fi
     done
-    for pid in "$PORTAL_PID" "$PORTAL_WLR_PID" "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
+    for pid in "$DAMAGE_PID" "$PORTAL_PID" "$PORTAL_WLR_PID" "$WEV_PID" "$SWAY_PID" "$WIREPLUMBER_PID" "$PIPEWIRE_PID"; do
         if [[ -n "$pid" ]]; then
             wait "$pid" 2>/dev/null || true
         fi
@@ -115,7 +116,7 @@ dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTI
 
 # Own portal processes in this private session instead of inheriting host
 # configuration/autostart state. Keep their diagnostics for older LTS backends.
-/usr/libexec/xdg-desktop-portal-wlr -l DEBUG >"$XDG_RUNTIME_DIR/portal-wlr.log" 2>&1 &
+"${FOSS_RDP_TEST_PORTAL_WLR:-/usr/libexec/xdg-desktop-portal-wlr}" -l DEBUG >"$XDG_RUNTIME_DIR/portal-wlr.log" 2>&1 &
 PORTAL_WLR_PID=$!
 gdbus wait --session --timeout 10 org.freedesktop.impl.portal.desktop.wlr
 /usr/libexec/xdg-desktop-portal -v >"$XDG_RUNTIME_DIR/portal.log" 2>&1 &
@@ -133,6 +134,54 @@ grep -Eq '^Virtual keyboard: [1-9][0-9]* advertised; max version [1-9][0-9]*$' <
 grep -Eq '^Virtual pointer: [1-9][0-9]* advertised; max version ([2-9]|[1-9][0-9]+)$' <<<"$DIAGNOSTIC"
 
 TEST_LOG="$XDG_RUNTIME_DIR/wayland-test.log"
+if [[ -n ${FOSS_RDP_TEST_PORTAL_WLR:-} ]]; then
+    # ext-image-copy-capture can wait for compositor damage. The normal
+    # lifecycle test uses an idle output; explicitly repaint for this test.
+    export SWAYSOCK="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'sway-ipc.*.sock' -print -quit)"
+    (
+        while true; do
+            swaymsg 'output * bg #225588 solid_color' >/dev/null
+            sleep 0.25
+            swaymsg 'output * bg #884422 solid_color' >/dev/null
+            sleep 0.25
+        done
+    ) >"$XDG_RUNTIME_DIR/damage.log" 2>&1 &
+    DAMAGE_PID=$!
+    # Test both capture modes with the private, patched backend. A successful
+    # capture alone is insufficient: assert that neither run silently falls back.
+    for mode in mapped pread; do
+        if [[ $mode == mapped ]]; then
+            unset FOSS_RDP_PIPEWIRE_MEMFD
+        else
+            export FOSS_RDP_PIPEWIRE_MEMFD=pread
+        fi
+        if ! timeout --signal=TERM --kill-after=5s 120s env \
+            CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+            FOSS_RDP_RUN_WAYLAND_TESTS=1 cargo test -j3 -p foss-rdp-core \
+            portal_screencast_returns_a_valid_frame -- --ignored --nocapture >"$TEST_LOG" 2>&1; then
+            cat "$XDG_RUNTIME_DIR/portal-wlr.log" "$XDG_RUNTIME_DIR/sway.log" "$XDG_RUNTIME_DIR/damage.log" "$TEST_LOG"
+            exit 1
+        fi
+        cat "$TEST_LOG"
+        python3 - "$mode" "$TEST_LOG" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+mode, log = sys.argv[1:]
+lines = Path(log).read_text().splitlines()
+expected = "PipeWire MemFd capture path=" + ("mapped" if mode == "mapped" else "pread reason=forced_pread")
+assert expected in lines, expected
+summaries = [json.loads(line.split(" ", 1)[1]) for line in lines if line.startswith("PIPEWIRE_CALLBACK_JSON ")]
+assert len(summaries) == 1, summaries
+counts = summaries[0]
+other = "pread" if mode == "mapped" else "mapped"
+assert counts[f"native_{mode}_frames"] == counts[f"memfd_{mode}_frames"] > 0, counts
+assert counts[f"memfd_{other}_frames"] == 0, counts
+PYTHON
+    done
+    exit 0
+fi
 TEST_PHASE=normal-server-lifecycle
 set +e
 timeout --signal=TERM --kill-after=5s 180s env \

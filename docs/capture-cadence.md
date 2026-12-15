@@ -62,8 +62,9 @@ with `FOSS_RDP_PIPEWIRE_MEMFD=pread` to force the old path for a matched compari
 Keep geometry, content, preset, bitrate, and audio settings fixed.
 
 `memfd_mapped_frames` and `memfd_pread_frames` count successful publications by
-path. `mapped_copy_normalize` times the combined pass; `read` and `normalize`
-now cover only the separate-copy paths. Compare `process_entry_to_slot` across
+path. `mapped_copy` (schema version 2) includes mapping setup, copy and teardown;
+`read` and `normalize` cover the separate-copy paths. Native-layout frames
+skip callback normalization on either MemFd path. Compare `process_entry_to_slot` across
 both runs, along with dequeue cadence and client decode cadence.
 
 While the stream is running, look for `PipeWire MemFd capture path=mapped` or
@@ -79,18 +80,11 @@ in a loop; a truncated frame is not published. Pixel normalization and
 publication policy are unchanged. For portal stacks that allocate unsealable
 `shm_open` buffers, see the separate [experimental portal patch](../tools/portal-shm/README.md).
 
-### Comparing native-layout `pread` with callback normalization
+### Comparing mapped and optimized `pread` capture
 
-For a controlled comparison on the same build, set
-`FOSS_RDP_PIPEWIRE_MEMFD=pread` for both server runs. Leave
-`FOSS_RDP_PIPEWIRE_NORMALIZE` unset in the first run and set it to `legacy`
-for the second. Use the same continuously moving segment, geometry, encoder
-and client settings. The default preserves the native order and stride for
-shared streaming frames with complete rows. The downstream encoder already
-converts those layouts into I420. Truncated trailing padding that is still
-valid for the compact layout uses the legacy normalization path.
-
-`native_pread_frames` is a subset of `memfd_pread_frames`. Those frames do not
-produce samples in the `normalize` histogram. Compare total callback time,
-new publication gaps and decoded frame cadence, not just the normalize bucket.
-The mapped path and encoder policy are unchanged.
+With a portal that supplies shrink-sealed buffers, run default capture against
+`FOSS_RDP_PIPEWIRE_MEMFD=pread` on the same build. `native_mapped_frames` and
+`native_pread_frames` are subsets of the corresponding MemFd path totals.
+Both retain native channel order and stride for full rows; partial trailing
+padding can still use the compact compatibility path. For a runnable isolated
+portal build and test, see [the portal guide](../tools/portal-shm/README.md).
