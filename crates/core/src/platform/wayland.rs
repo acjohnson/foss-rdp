@@ -7,7 +7,7 @@
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ashpd::desktop::screencast::{
     CursorMode, OpenPipeWireRemoteOptions, Screencast, SelectSourcesOptions, SourceType,
@@ -174,7 +174,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
     })?;
 
     let session = PortalResource::new(runtime, session);
-    let shared = Arc::new((Mutex::new(None), Condvar::new()));
+    let shared = Arc::new((Mutex::new(PublicationSlot::default()), Condvar::new()));
     let worker_shared = Arc::clone(&shared);
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -240,7 +240,7 @@ fn initial_pixel_dimensions(capture: &mut dyn Capture) -> Result<(u32, u32), Cap
 fn run_pipewire(
     node_id: u32,
     fd: OwnedFd,
-    shared: Arc<(Mutex<Option<Arc<Frame>>>, Condvar)>,
+    shared: SharedCapture,
     stop: Arc<std::sync::atomic::AtomicBool>,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
@@ -296,15 +296,14 @@ fn run_pipewire(
             }
         })
         .process(|stream, data| {
-            let diagnostic = data
-                .shared
-                .0
-                .lock()
-                .map(|slot| slot.is_none())
-                .unwrap_or(false);
             let Some(mut buffer) = stream.dequeue_buffer() else {
                 return;
             };
+            let arrived = Instant::now();
+            let diagnostic = data.shared.0.lock().is_ok_and(|mut slot| {
+                slot.dequeued.record(arrived);
+                slot.frame.is_none()
+            });
             let Some(plane) = buffer.datas_mut().first_mut() else {
                 return;
             };
@@ -426,7 +425,8 @@ fn run_pipewire(
             };
             let (lock, ready) = &*data.shared;
             if let Ok(mut slot) = lock.lock() {
-                let previous = slot.replace(Arc::new(frame));
+                let previous = slot.frame.replace(Arc::new(frame));
+                slot.published.record(Instant::now());
                 ready.notify_all();
                 drop(slot);
                 if let Some(previous) = previous.and_then(|frame| Arc::try_unwrap(frame).ok()) {
@@ -574,14 +574,64 @@ fn normalize_capture_pixels(
     Some(row_bytes)
 }
 
+type SharedCapture = Arc<(Mutex<PublicationSlot>, Condvar)>;
+
+#[derive(Default)]
+struct Cadence {
+    count: u64,
+    first: Option<Instant>,
+    last: Option<Instant>,
+    max_interval: Duration,
+}
+
+impl Cadence {
+    fn record(&mut self, now: Instant) {
+        self.count += 1;
+        self.first.get_or_insert(now);
+        if let Some(last) = self.last.replace(now) {
+            self.max_interval = self.max_interval.max(now.duration_since(last));
+        }
+    }
+
+    fn span_us(&self) -> u128 {
+        self.first
+            .zip(self.last)
+            .map_or(0, |(first, last)| last.duration_since(first).as_micros())
+    }
+}
+
+#[derive(Default)]
+struct PublicationSlot {
+    frame: Option<Arc<Frame>>,
+    dequeued: Cadence,
+    published: Cadence,
+    observed: Cadence,
+    last_observed_sequence: u64,
+    unobserved_before_latest: u64,
+    repeated_observations: u64,
+}
+
+impl PublicationSlot {
+    fn observe_latest(&mut self, now: Instant) {
+        let sequence = self.published.count;
+        if sequence == self.last_observed_sequence {
+            self.repeated_observations += 1;
+        } else {
+            self.unobserved_before_latest += sequence - self.last_observed_sequence - 1;
+            self.last_observed_sequence = sequence;
+            self.observed.record(now);
+        }
+    }
+}
+
 struct PipeWireData {
     recycled: Vec<u8>,
     format: spa::param::video::VideoInfoRaw,
-    shared: Arc<(Mutex<Option<Arc<Frame>>>, Condvar)>,
+    shared: SharedCapture,
 }
 
 struct WaylandCapture {
-    shared: Arc<(Mutex<Option<Arc<Frame>>>, Condvar)>,
+    shared: SharedCapture,
     worker: Option<JoinHandle<()>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     runtime: &'static Runtime,
@@ -628,12 +678,12 @@ impl Capture for WaylandCapture {
         let mut frame = lock
             .lock()
             .map_err(|e| CaptureError::Failed(e.to_string()))?;
-        while frame.is_none() {
+        while frame.frame.is_none() {
             let (next, timeout) = ready
                 .wait_timeout(frame, Duration::from_secs(15))
                 .map_err(|e| CaptureError::Failed(e.to_string()))?;
             frame = next;
-            if timeout.timed_out() && frame.is_none() {
+            if timeout.timed_out() && frame.frame.is_none() {
                 return Err(CaptureError::Failed(
                     "timed out waiting for the first PipeWire frame".into(),
                 ));
@@ -641,9 +691,11 @@ impl Capture for WaylandCapture {
         }
         let next = Arc::clone(
             frame
+                .frame
                 .as_ref()
                 .ok_or_else(|| failed("PipeWire frame disappeared"))?,
         );
+        frame.observe_latest(Instant::now());
         drop(frame);
         if self.watch.closed() {
             return Err(failed("screen-sharing permission revoked"));
@@ -668,6 +720,22 @@ impl Drop for WaylandCapture {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
+        }
+        if let Ok(slot) = self.shared.0.lock() {
+            eprintln!(
+                concat!(
+                    "PIPEWIRE_CAPTURE_JSON {{\"schema_version\":1,",
+                    "\"buffers_dequeued\":{},\"dequeue_span_us\":{},\"dequeue_max_interval_us\":{},",
+                    "\"frames_published\":{},\"publication_span_us\":{},\"publication_max_interval_us\":{},",
+                    "\"distinct_publications_observed\":{},\"observation_span_us\":{},\"observation_max_interval_us\":{},",
+                    "\"repeated_observations\":{},\"unobserved_before_latest\":{},\"unobserved_tail\":{}}}"
+                ),
+                slot.dequeued.count, slot.dequeued.span_us(), slot.dequeued.max_interval.as_micros(),
+                slot.published.count, slot.published.span_us(), slot.published.max_interval.as_micros(),
+                slot.observed.count, slot.observed.span_us(), slot.observed.max_interval.as_micros(),
+                slot.repeated_observations, slot.unobserved_before_latest,
+                slot.published.count - slot.last_observed_sequence,
+            );
         }
         let _ = self.runtime.block_on(self.session.close());
     }
@@ -941,6 +1009,32 @@ fn input_failed(error: impl std::fmt::Display) -> InputError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capture_cadence_distinguishes_duplicate_polls_and_missed_publications() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut slot = PublicationSlot::default();
+        for ms in [0, 10, 20, 30, 40] {
+            slot.dequeued.record(at(ms));
+        }
+        slot.published.record(at(1));
+        slot.observe_latest(at(2));
+        slot.observe_latest(at(5));
+        slot.published.record(at(11));
+        slot.published.record(at(21));
+        slot.observe_latest(at(22));
+        slot.published.record(at(41));
+        assert_eq!(slot.dequeued.count, 5);
+        assert_eq!(slot.published.count, 4);
+        assert_eq!(slot.observed.count, 2);
+        assert_eq!(slot.repeated_observations, 1);
+        assert_eq!(slot.unobserved_before_latest, 1);
+        assert_eq!(slot.published.count - slot.last_observed_sequence, 1);
+        assert_eq!(slot.dequeued.span_us(), 40_000);
+        assert_eq!(slot.published.max_interval, Duration::from_millis(20));
+        assert_eq!(slot.observed.span_us(), 20_000);
+    }
+
     #[test]
     fn pipewire_normalization_reuses_allocation_and_preserves_visible_pixels() {
         for (swap, opaque, expected) in [
