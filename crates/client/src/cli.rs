@@ -21,6 +21,8 @@ OPTIONS:
       --smoke                Headless handshake, pings and best-effort stream request
       --pings N              Number of smoke-test pings (default 3; requires --smoke)
       --frames N             Headless: decode N frames, then exit (N must be positive)
+      --replay FILE          Play a local H.264 fixture at its declared fixed cadence, no TCP
+      --replay-decode-only   Decode replay as fast as possible without a window
       --view-only            Do not forward input (interactive mode only)
       --max-fps N            Limit viewer refresh rate to 1–240 (interactive mode only)
 
@@ -31,6 +33,16 @@ use [ADDRESS]:PORT.
 ";
 
 const SPECS: &[OptionSpec] = &[
+    OptionSpec {
+        name: "replay",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "replay-decode-only",
+        short: None,
+        takes_value: false,
+    },
     OptionSpec {
         name: "help",
         short: Some('h'),
@@ -119,6 +131,8 @@ pub struct Config {
     pub mode: Mode,
     pub view_only: bool,
     pub max_fps: Option<u32>,
+    pub replay: Option<std::path::PathBuf>,
+    pub replay_decode_only: bool,
 }
 
 pub enum Action {
@@ -202,6 +216,14 @@ where
     if mode != Mode::Interactive && (args.flag("view-only") || max_fps.is_some()) {
         return Err("--view-only and --max-fps apply only to the interactive viewer".into());
     }
+    let replay = args.value("replay").map(std::path::PathBuf::from);
+    let replay_decode_only = args.flag("replay-decode-only");
+    if replay_decode_only && replay.is_none() {
+        return Err("--replay-decode-only requires --replay".into());
+    }
+    if replay.is_some() && (mode != Mode::Interactive || max_fps.is_some()) {
+        return Err("--replay cannot be combined with --smoke, --frames or --max-fps".into());
+    }
     let name = args
         .value("name")
         .map(str::to_owned)
@@ -215,6 +237,8 @@ where
         mode,
         view_only: args.flag("view-only"),
         max_fps,
+        replay,
+        replay_decode_only,
     }))
 }
 
