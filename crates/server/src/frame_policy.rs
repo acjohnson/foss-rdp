@@ -42,8 +42,16 @@ impl FramePolicy {
         }
         let width = frame.width as usize * 4;
         Ok((0..frame.height as usize).any(|y| {
-            frame.data[y * frame.stride..y * frame.stride + width]
-                != previous.data[y * previous.stride..y * previous.stride + width]
+            let current = &frame.data[y * frame.stride..y * frame.stride + width];
+            let previous = &previous.data[y * previous.stride..y * previous.stride + width];
+            current != previous
+                && (!frame.format.has_unused_alpha()
+                    || current
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(previous.as_chunks::<4>().0)
+                        .any(|(a, b)| a[..3] != b[..3]))
         }))
     }
 
@@ -68,6 +76,22 @@ mod tests {
             stride: 12,
             data: vec![0; 24],
             timestamp_us: 1,
+        }
+    }
+
+    #[test]
+    fn native_x_bytes_do_not_trigger_damage() {
+        for format in [PixelFormat::Bgrx8, PixelFormat::Rgbx8] {
+            let mut policy = FramePolicy::new();
+            let mut initial = frame();
+            initial.format = format;
+            policy.encoded(Arc::new(initial.clone()), Duration::ZERO, true);
+            initial.data[3] = 255;
+            initial.data[15] = 255;
+            initial.data[8] = 255; // row padding
+            assert!(!policy.needs_encode(&initial, Duration::ZERO).unwrap());
+            initial.data[13] = 1;
+            assert!(policy.needs_encode(&initial, Duration::ZERO).unwrap());
         }
     }
 

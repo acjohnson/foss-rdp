@@ -235,10 +235,10 @@ impl PreparedI420 {
     ) {
         let dimensions = (self.0.dimensions().0, height);
         match format {
-            PixelFormat::Bgra8 => self
+            PixelFormat::Bgra8 | PixelFormat::Bgrx8 => self
                 .0
                 .write_rgb8_rows(first_row, BgraSliceU8::new(rows, dimensions)),
-            PixelFormat::Rgba8 => self
+            PixelFormat::Rgba8 | PixelFormat::Rgbx8 => self
                 .0
                 .write_rgb8_rows(first_row, RgbaSliceU8::new(rows, dimensions)),
         }
@@ -290,23 +290,28 @@ impl VideoEncoder for OpenH264Encoder {
 
         // OpenH264 wants tightly packed BGRA; repack if the capture backend
         // padded the stride or produced RGBA instead.
-        let packed: Cow<'_, [u8]> = if frame.format == PixelFormat::Bgra8 && frame.stride == w * 4 {
-            Cow::Borrowed(&frame.data)
-        } else {
-            let mut tight = Vec::with_capacity(w * h * 4);
-            for y in 0..h {
-                let row = &frame.data[y * frame.stride..];
-                match frame.format {
-                    PixelFormat::Bgra8 => tight.extend_from_slice(&row[..w * 4]),
-                    PixelFormat::Rgba8 => {
-                        for px in row[..w * 4].as_chunks::<4>().0 {
-                            tight.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        let packed: Cow<'_, [u8]> =
+            if matches!(frame.format, PixelFormat::Bgra8 | PixelFormat::Bgrx8)
+                && frame.stride == w * 4
+            {
+                Cow::Borrowed(&frame.data)
+            } else {
+                let mut tight = Vec::with_capacity(w * h * 4);
+                for y in 0..h {
+                    let row = &frame.data[y * frame.stride..];
+                    match frame.format {
+                        PixelFormat::Bgra8 | PixelFormat::Bgrx8 => {
+                            tight.extend_from_slice(&row[..w * 4])
+                        }
+                        PixelFormat::Rgba8 | PixelFormat::Rgbx8 => {
+                            for px in row[..w * 4].as_chunks::<4>().0 {
+                                tight.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                            }
                         }
                     }
                 }
-            }
-            Cow::Owned(tight)
-        };
+                Cow::Owned(tight)
+            };
 
         let bgra = BgraSliceU8::new(&packed, (w, h));
         // The generic RGBSource path performs per-pixel floating-point
@@ -414,12 +419,17 @@ mod tests {
     fn prepared_rgb_bands_match_whole_frame_i420_conversion() {
         let (width, height) = (66, 18);
         let bytes: Vec<_> = (0..width * height * 4).map(|n| (n * 23) as u8).collect();
-        for format in [PixelFormat::Bgra8, PixelFormat::Rgba8] {
+        for format in [
+            PixelFormat::Bgra8,
+            PixelFormat::Rgba8,
+            PixelFormat::Bgrx8,
+            PixelFormat::Rgbx8,
+        ] {
             let expected = match format {
-                PixelFormat::Bgra8 => {
+                PixelFormat::Bgra8 | PixelFormat::Bgrx8 => {
                     YUVBuffer::from_bgra8_source(BgraSliceU8::new(&bytes, (width, height)))
                 }
-                PixelFormat::Rgba8 => {
+                PixelFormat::Rgba8 | PixelFormat::Rgbx8 => {
                     YUVBuffer::from_rgba8_source(RgbaSliceU8::new(&bytes, (width, height)))
                 }
             };
@@ -863,8 +873,11 @@ mod tests {
                     }
                 }
             }
-            println!("RGBA_CONVERSION_COMPARISON legacy_mean_us={:.1} direct_mean_us={:.1} iterations=150 width=1280 height=720",
-                legacy.as_secs_f64() * 1e6 / 150.0, direct.as_secs_f64() * 1e6 / 150.0);
+            println!(
+                "RGBA_CONVERSION_COMPARISON legacy_mean_us={:.1} direct_mean_us={:.1} iterations=150 width=1280 height=720",
+                legacy.as_secs_f64() * 1e6 / 150.0,
+                direct.as_secs_f64() * 1e6 / 150.0
+            );
         }
     }
     #[test]
@@ -968,9 +981,12 @@ mod tests {
             let source = if index % 2 == 0 { &yuv } else { &alternate_yuv };
             std::hint::black_box(encoder.encode(source).unwrap().to_vec());
         }
-        println!("ENCODER_COST_COMPARISON generic_prepare_mean_us={:.1} contiguous_prepare_mean_us={:.1} native_encode_alternating_mean_us={:.1} iterations=150 width=1280 height=720",
-            generic.as_secs_f64() * 1e6 / 150.0, contiguous.as_secs_f64() * 1e6 / 150.0,
-            start.elapsed().as_secs_f64() * 1e6 / 150.0);
+        println!(
+            "ENCODER_COST_COMPARISON generic_prepare_mean_us={:.1} contiguous_prepare_mean_us={:.1} native_encode_alternating_mean_us={:.1} iterations=150 width=1280 height=720",
+            generic.as_secs_f64() * 1e6 / 150.0,
+            contiguous.as_secs_f64() * 1e6 / 150.0,
+            start.elapsed().as_secs_f64() * 1e6 / 150.0
+        );
     }
     #[test]
     fn fast_preset_preserves_interframes_and_forced_refresh() {
@@ -1065,7 +1081,10 @@ mod tests {
                 );
                 let mae = error as f64 / count as f64;
                 assert!(mae < 35.0, "synthetic color fidelity regression: {mae}");
-                println!("ENCODER_PRESET_COMPARISON preset={preset:?} round={round} mean_encode_us={:.1} bytes={bytes} rgb_mae={mae:.3} decoded_frames={decoded_frames} skipped_inputs={skipped} inputs=12 width=1280 height=720", elapsed.as_secs_f64() * 1e6 / 12.0);
+                println!(
+                    "ENCODER_PRESET_COMPARISON preset={preset:?} round={round} mean_encode_us={:.1} bytes={bytes} rgb_mae={mae:.3} decoded_frames={decoded_frames} skipped_inputs={skipped} inputs=12 width=1280 height=720",
+                    elapsed.as_secs_f64() * 1e6 / 12.0
+                );
             }
         }
     }

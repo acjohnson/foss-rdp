@@ -487,6 +487,60 @@ mod tests {
     }
 
     #[test]
+    fn native_padded_layouts_match_normalized_i420() {
+        use foss_rdp_core::PixelFormat;
+        let (width, height) = (68, 36);
+        let row = width as usize * 4;
+        let stride = row + 12;
+        for format in [
+            PixelFormat::Bgra8,
+            PixelFormat::Rgba8,
+            PixelFormat::Bgrx8,
+            PixelFormat::Rgbx8,
+        ] {
+            let native = Frame {
+                width,
+                height,
+                format,
+                stride,
+                data: (0..stride * height as usize)
+                    .map(|i| (i * 53 + i / 11) as u8)
+                    .collect(),
+                timestamp_us: 0,
+            };
+            let mut normalized = Frame {
+                format: PixelFormat::Bgra8,
+                stride: row,
+                data: Vec::new(),
+                ..native.clone()
+            };
+            for bytes in native.data.chunks_exact(stride) {
+                for &[r, g, b, a] in bytes[..row].as_chunks::<4>().0 {
+                    let alpha = if format.has_unused_alpha() { 255 } else { a };
+                    let pixel = if matches!(format, PixelFormat::Rgba8 | PixelFormat::Rgbx8) {
+                        [b, g, r, alpha]
+                    } else {
+                        [r, g, b, alpha]
+                    };
+                    normalized.data.extend_from_slice(&pixel);
+                }
+            }
+            for cap in [None, Some((34, 18)), Some((40, 20))] {
+                let mut native_scale = FrameScale::new((width, height), cap).unwrap();
+                let mut normalized_scale = FrameScale::new((width, height), cap).unwrap();
+                assert_eq!(
+                    native_scale.prepare_planar(&native).unwrap().planes(),
+                    normalized_scale
+                        .prepare_planar(&normalized)
+                        .unwrap()
+                        .planes(),
+                    "{format:?} {cap:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn supported_sizes_bypass_planar_preparation() {
         let mut scaler = FrameScale::new((2, 2), None).unwrap();
         let frame = Frame {
