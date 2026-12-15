@@ -155,7 +155,17 @@ impl<T> Scheduler<T> {
                 self.stats.fallback = self.stats.fallback.saturating_add(1)
             }
             Some(skew) if skew > TOLERANCE_US => {
-                self.stats.deadline = self.stats.deadline.saturating_add(1)
+                if self.stats.cadence_bypass_active {
+                    self.stats.cadence_bypass_releases =
+                        self.stats.cadence_bypass_releases.saturating_add(1);
+                } else {
+                    self.stats.deadline = self.stats.deadline.saturating_add(1);
+                    // An advancing clock missed alignment even after a newer
+                    // update arrived. Do not pay that deadline on every batch.
+                    if pending.replaced && age >= MAX_HOLD_US {
+                        self.stats.cadence_bypass_active = true;
+                    }
+                }
             }
             Some(skew) if skew < -TOLERANCE_US => {
                 self.stats.late = self.stats.late.saturating_add(1)
@@ -210,7 +220,7 @@ mod tests {
         assert!(!scheduler.pending());
     }
     #[test]
-    fn sustained_audio_lead_no_longer_repeats_video_starvation() {
+    fn sustained_video_lead_no_longer_repeats_video_starvation() {
         let mut scheduler = Scheduler::default();
         ready(&mut scheduler);
         let mut releases = 0;
