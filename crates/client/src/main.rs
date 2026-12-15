@@ -17,7 +17,8 @@ mod replay;
 mod viewer_pacing;
 
 use std::collections::HashSet;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use foss_rdp_client::{
     live::{mailbox::Poll, LiveSession, Options},
