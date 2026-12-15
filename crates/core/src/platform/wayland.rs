@@ -352,28 +352,20 @@ fn run_pipewire(
                 spa::param::video::VideoFormat::BGRx | spa::param::video::VideoFormat::RGBx
             );
             let memfd = plane.type_() == spa::buffer::DataType::MemFd;
-            // MAP_BUFFERS lets PipeWire own the mapping. Borrow only while the
-            // dequeued buffer is held, and never write to the producer's memory.
-            let mapped = if memfd
-                && data.prefer_mapped_memfd
-                && !raw.data.is_null()
-                && max_size <= isize::MAX as usize
-            {
-                // SAFETY: PipeWire supplies the CPU mapping and its length in
-                // spa_data. This read-only borrow ends before buffer requeue;
-                // the checked chunk range lies within the mapping.
-                Some(unsafe {
-                    std::slice::from_raw_parts(raw.data.cast::<u8>().add(chunk_offset), chunk_size)
+            let mapped_start = Instant::now();
+            let mapped = if memfd && data.prefer_mapped_memfd {
+                libc::c_int::try_from(fd).ok().and_then(|fd| {
+                    let offset = map_offset.checked_add(i64::try_from(chunk_offset).ok()?)?;
+                    MemFdMapping::new(fd, offset, chunk_size)
                 })
             } else {
                 None
             };
-            let mapped_start = Instant::now();
             let (pixels, row_bytes, read_time, normalize_time, mapped_time) =
-                if let Some(bytes) = mapped {
+                if let Some(mapping) = mapped {
                     let mut pixels = std::mem::take(&mut data.recycled);
                     let Some(row_bytes) = copy_capture_pixels(
-                        bytes,
+                        mapping.bytes(),
                         &mut pixels,
                         width as usize,
                         height as usize,
@@ -637,6 +629,86 @@ fn normalize_capture_pixels(
         (false, false) => {}
     }
     Some(row_bytes)
+}
+
+struct MemFdMapping {
+    base: std::ptr::NonNull<u8>,
+    mapped_len: usize,
+    prefix: usize,
+    len: usize,
+}
+
+impl MemFdMapping {
+    fn new(fd: libc::c_int, offset: i64, len: usize) -> Option<Self> {
+        if len == 0 || offset < 0 {
+            return None;
+        }
+        // Check the shrink seal before inspecting size so the producer cannot
+        // invalidate a validated range. Unsealed FDs use pread.
+        let seals = unsafe { libc::fcntl(fd, libc::F_GET_SEALS) };
+        if seals < 0 || seals & libc::F_SEAL_SHRINK == 0 {
+            return None;
+        }
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: fstat initializes the output on success.
+        if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        let stat = unsafe { stat.assume_init() };
+        let end = libc::off_t::try_from(offset.checked_add(i64::try_from(len).ok()?)?).ok()?;
+        if stat.st_mode & libc::S_IFMT != libc::S_IFREG || end > stat.st_size {
+            return None;
+        }
+        let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        if page == 0 || !page.is_power_of_two() {
+            return None;
+        }
+        let page = i64::try_from(page).ok()?;
+        let prefix = usize::try_from(offset % page).ok()?;
+        let mapped_len = prefix.checked_add(len)?;
+        if mapped_len > isize::MAX as usize {
+            return None;
+        }
+        let aligned = libc::off_t::try_from(offset - prefix as i64).ok()?;
+        // SAFETY: mapping a checked, sealed FD range as read-only. The mapping
+        // is local to the callback and no view outlives this owner.
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                mapped_len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                fd,
+                aligned,
+            )
+        };
+        if base == libc::MAP_FAILED {
+            return None;
+        }
+        let Some(base) = std::ptr::NonNull::new(base.cast()) else {
+            unsafe { libc::munmap(base, mapped_len) };
+            return None;
+        };
+        Some(Self {
+            base,
+            mapped_len,
+            prefix,
+            len,
+        })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: the range is inside our live mapping. The caller holds the
+        // dequeued buffer while reading, so the producer cannot reuse it yet.
+        unsafe { std::slice::from_raw_parts(self.base.as_ptr().add(self.prefix), self.len) }
+    }
+}
+
+impl Drop for MemFdMapping {
+    fn drop(&mut self) {
+        // SAFETY: this is the original address and length from mmap.
+        unsafe { libc::munmap(self.base.as_ptr().cast(), self.mapped_len) };
+    }
 }
 
 // Copy only visible bytes. Convert channels/alpha as part of the copy, so a
@@ -1176,6 +1248,24 @@ fn input_failed(error: impl std::fmt::Display) -> InputError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn memfd_mapping_requires_seal_and_validates_unaligned_range() {
+        use std::io::Write;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let fd =
+            unsafe { libc::memfd_create(c"foss-capture-test".as_ptr(), libc::MFD_ALLOW_SEALING) };
+        assert!(fd >= 0);
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        file.write_all(b"abcd").unwrap();
+        assert!(MemFdMapping::new(file.as_raw_fd(), 1, 2).is_none());
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, libc::F_SEAL_SHRINK) },
+            0
+        );
+        assert!(MemFdMapping::new(fd, 1, 4).is_none());
+        assert_eq!(MemFdMapping::new(fd, 1, 2).unwrap().bytes(), b"bc");
+    }
+
     #[test]
     fn mapped_copy_matches_legacy_normalization_with_padding_and_alpha() {
         for stride in [8, 12] {

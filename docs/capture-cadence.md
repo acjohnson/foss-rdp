@@ -55,9 +55,9 @@ own code before concluding the source is pacing the stream.
 
 ### Comparing the mapped MemFd path against `pread`
 
-The server automatically uses a read-only view of PipeWire's CPU mapping for
-MemFd when available, copying and normalizing into owned pixels before requeue.
-When no mapping is available it falls back to `pread`. Start the same server
+The server automatically maps a validated, shrink-sealed range read-only for
+MemFd when supported, copying and normalizing into owned pixels before requeue.
+When an FD cannot be safely mapped it falls back to `pread`. Start the same server
 with `FOSS_RDP_PIPEWIRE_MEMFD=pread` to force the old path for a matched comparison.
 Keep geometry, content, preset, bitrate, and audio settings fixed.
 
