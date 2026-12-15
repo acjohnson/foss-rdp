@@ -111,6 +111,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             profiles.push((name, EncoderPreset::Fast, baseline));
         }
     }
+    let fixtures = std::env::var_os("FOSS_RDP_REPLAY_DIR").map(PathBuf::from);
     let mut results = Vec::new();
     for (name, text) in [("scroll-text", true), ("moving-color-tiles", false)] {
         let inputs = prepare(text);
@@ -162,6 +163,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                     outputs.push(packet);
+                }
+                if let Some(dir) = fixtures.as_ref().filter(|_| round == 0) {
+                    std::fs::create_dir_all(dir)?;
+                    foss_rdp_core::codec::replay::write(
+                        std::io::BufWriter::new(std::fs::File::create(
+                            dir.join(format!("{name}-{profile}.frdp")),
+                        )?),
+                        WIDTH as u32,
+                        HEIGHT as u32,
+                        60,
+                        &outputs,
+                    )?;
                 }
                 let mut decoder = OpenH264Decoder::new()?;
                 let mut bytes = 0usize;

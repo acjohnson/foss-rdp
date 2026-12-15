@@ -193,9 +193,28 @@ jobs:
         shell: bash
         timeout-minutes: 4
         run: |
-          cargo run --release -p foss-rdp-server --example prepared_encoder_probe -- \
+          FOSS_RDP_REPLAY_DIR=baseline-results/replay cargo run --release -p foss-rdp-server --example prepared_encoder_probe -- \
             baseline-results/prepared-encoder/report.json target/x264-helper 2>&1 | tee /tmp/prepared-encoder.log || {
             scripts/ci-failure-tail.sh /tmp/prepared-encoder.log
+            exit 1
+          }
+
+      - name: Replay prepared 1200p H.264 locally without TCP
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          (
+            set -e
+            cargo build --release -p foss-rdp-client --features native-gl --bin foss-rdp-client
+            for profile in fast-2t-2s ultrafast; do
+              fixture="baseline-results/replay/scroll-text-$profile.frdp"
+              FOSS_RDP_RUST_RENDERER=gl-yuv target/release/foss-rdp-client --replay "$fixture" --replay-decode-only
+              FOSS_RDP_RUST_RENDERER=gl-yuv xvfb-run -a -s '-screen 0 1920x1200x24' \
+                target/release/foss-rdp-client --replay "$fixture"
+            done
+          ) 2>&1 | tee baseline-results/replay/timing.log || {
+            scripts/ci-failure-tail.sh baseline-results/replay/timing.log
             exit 1
           }
 

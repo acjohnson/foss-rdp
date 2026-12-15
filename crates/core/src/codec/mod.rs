@@ -1,6 +1,7 @@
 //! Video encode/decode abstraction.
 
 pub mod openh264;
+pub mod replay;
 
 pub use openh264::{OpenH264Decoder, OpenH264Encoder};
 

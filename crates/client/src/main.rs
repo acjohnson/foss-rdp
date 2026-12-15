@@ -13,6 +13,7 @@
 mod cli;
 mod input_map;
 mod keyboard;
+mod replay;
 mod viewer_pacing;
 
 use std::collections::HashSet;
@@ -78,6 +79,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(2);
         }
     };
+    if let Some(path) = config.replay.as_deref() {
+        return replay::run(path, config.replay_decode_only);
+    }
     match config.mode {
         cli::Mode::Smoke { pings } => smoke(config, pings),
         cli::Mode::Frames(n) => frames(config, n),
@@ -194,6 +198,53 @@ fn frames(config: cli::Config, count: usize) -> Result<(), Box<dyn std::error::E
     })
 }
 
+#[cfg(all(target_os = "linux", feature = "native-gl"))]
+fn open_gl(
+    window: &Window,
+    renderer_mode: &str,
+    w: usize,
+    h: usize,
+) -> Result<foss_rdp_core::render::native_gl::Renderer, Box<dyn std::error::Error>> {
+    match (
+        window
+            .display_handle()
+            .map_err(|e| format!("display handle: {e}"))?
+            .as_raw(),
+        window
+            .window_handle()
+            .map_err(|e| format!("window handle: {e}"))?
+            .as_raw(),
+    ) {
+        (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(handle)) => {
+            let display = display.display.ok_or("missing Xlib display")?;
+            // SAFETY: window/display stay live until explicit renderer close.
+            Ok(unsafe {
+                foss_rdp_core::render::native_gl::Renderer::window(
+                    w,
+                    h,
+                    renderer_mode == "gl-rgba",
+                    display.as_ptr(),
+                    handle.window,
+                )
+            }?)
+        }
+        (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) => {
+            // SAFETY: system-backed libwayland objects stay live in window;
+            // configure acknowledgement and native resize precede each swap.
+            Ok(unsafe {
+                foss_rdp_core::render::native_gl::Renderer::wayland(
+                    w,
+                    h,
+                    renderer_mode == "gl-rgba",
+                    display.display.as_ptr(),
+                    handle.surface.as_ptr(),
+                )
+            }?)
+        }
+        _ => Err("GL viewer requires native Linux X11 or Wayland handles".into()),
+    }
+}
+
 /// Interactive viewer: window + input forwarding.
 fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let renderer_mode =
@@ -279,44 +330,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     // never outlives the borrowed Xlib display/window and never crosses threads.
     #[cfg(all(target_os = "linux", feature = "native-gl"))]
     let mut gl = if renderer_mode != "software" {
-        match (
-            window
-                .display_handle()
-                .map_err(|e| format!("display handle: {e}"))?
-                .as_raw(),
-            window
-                .window_handle()
-                .map_err(|e| format!("window handle: {e}"))?
-                .as_raw(),
-        ) {
-            (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(handle)) => {
-                let display = display.display.ok_or("missing Xlib display")?;
-                // SAFETY: window/display stay live until explicit renderer close.
-                Some(unsafe {
-                    foss_rdp_core::render::native_gl::Renderer::window(
-                        w,
-                        h,
-                        renderer_mode == "gl-rgba",
-                        display.as_ptr(),
-                        handle.window,
-                    )
-                }?)
-            }
-            (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) => {
-                // SAFETY: system-backed libwayland objects stay live in window;
-                // configure acknowledgement and native resize precede each swap.
-                Some(unsafe {
-                    foss_rdp_core::render::native_gl::Renderer::wayland(
-                        w,
-                        h,
-                        renderer_mode == "gl-rgba",
-                        display.display.as_ptr(),
-                        handle.surface.as_ptr(),
-                    )
-                }?)
-            }
-            _ => return Err("GL viewer requires native Linux X11 or Wayland handles".into()),
-        }
+        Some(open_gl(&window, renderer_mode, w, h)?)
     } else {
         None
     };
