@@ -150,7 +150,9 @@ jobs:
         shell: bash
         timeout-minutes: 2
         run: |
-          xvfb-run -a -s '-screen 0 3840x2400x24 -extension DAMAGE' python3 scripts/probe-oversized-stream.py \
+          # The probe uses short-lived X11 clients and sequential server sessions.
+          # Keep Xvfb alive across gaps with no connected clients.
+          xvfb-run -a -s '-noreset -screen 0 3840x2400x24 -extension DAMAGE' python3 scripts/probe-oversized-stream.py \
             2>&1 | tee /tmp/oversized-stream.log || {
             scripts/ci-failure-tail.sh /tmp/oversized-stream.log
             exit 1
