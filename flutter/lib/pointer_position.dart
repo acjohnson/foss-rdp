@@ -77,6 +77,38 @@ Offset? normalizedDeltaPerLogicalPixel({
   return Offset(1 / fitted.destination.width, 1 / fitted.destination.height);
 }
 
+/// Normalized cursor travel for a finger movement measured in the viewer's
+/// screen space, where [boxSize] is the unzoomed viewer box and [zoom] is the
+/// live scale. The surface paints the BoxFit.contain rect times [zoom], so
+/// one screen pixel is `1 / (fittedWidth * zoom)` of the remote image; the
+/// zoom must divide exactly once because the finger delta never passed
+/// through the transform. Touchpad glides amplify by [sensitivity]; direct
+/// drags use 1.0.
+Offset? normalizedCursorDelta({
+  required Offset fingerDelta,
+  required double zoom,
+  required Size boxSize,
+  required Size imageSize,
+  double sensitivity = 1.0,
+}) {
+  if (!fingerDelta.dx.isFinite ||
+      !fingerDelta.dy.isFinite ||
+      !zoom.isFinite ||
+      !sensitivity.isFinite ||
+      zoom <= 0) {
+    return null;
+  }
+  final ratio = normalizedDeltaPerLogicalPixel(
+    boxSize: boxSize,
+    imageSize: imageSize,
+  );
+  if (ratio == null) return null;
+  return Offset(
+    fingerDelta.dx * ratio.dx * sensitivity / zoom,
+    fingerDelta.dy * ratio.dy * sensitivity / zoom,
+  );
+}
+
 /// Clamp the pan offset of a viewport that shows an [imageSize] BoxFit.contain
 /// paint rect scaled by [zoom] around its center inside a [boxSize] viewer.
 /// Each axis stops at the slide that would uncover the viewer edge on that

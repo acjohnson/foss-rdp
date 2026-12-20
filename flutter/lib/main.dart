@@ -494,11 +494,11 @@ class _ViewerPageState extends State<ViewerPage> {
         // applied after clamping and d = anchor - box center, the pan offset
         // becomes o' = d*(1-m) + m*o (written with the offset on the left of
         // each "*", since Dart has no reversed multiply); d = 0 degrades to
-        // a center-anchored step. Offsets and anchors share the viewer box's
-        // coordinate space, whose origin matches the transform subtree's.
+        // a center-anchored step. The gesture controller reports the midpoint
+        // in the same viewer space the transform chain offsets.
         final box = _viewerKey.currentContext?.findRenderObject();
         if (box is RenderBox && box.hasSize) {
-          final d = _viewerAnchor(pinchMidpoint) - box.size.center(Offset.zero);
+          final d = pinchMidpoint - box.size.center(Offset.zero);
           final m = next / previous;
           _zoomPan = d * (1 - m) + _zoomPan * m;
         }
@@ -528,24 +528,6 @@ class _ViewerPageState extends State<ViewerPage> {
     return clamped ?? Offset.zero;
   }
 
-  /// Maps the pinch midpoint from the surface's logical pixels to the viewer
-  /// box's local space through the live render chain, reproducing the
-  /// fingers' on-screen point; without the render objects it degrades to the
-  /// box center, keeping a center-anchored step.
-  Offset _viewerAnchor(Offset logical) {
-    final surface = _surfaceKey.currentContext?.findRenderObject();
-    final viewer = _viewerKey.currentContext?.findRenderObject();
-    if (surface is RenderBox &&
-        surface.hasSize &&
-        viewer is RenderBox &&
-        viewer.hasSize) {
-      return viewer.globalToLocal(surface.localToGlobal(logical));
-    }
-    return viewer is RenderBox && viewer.hasSize
-        ? viewer.size.center(Offset.zero)
-        : Offset.zero;
-  }
-
   void _glideBy(Offset fingerDelta) {
     _moveCursorBy(
       fingerDelta,
@@ -561,28 +543,23 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   void _moveCursorBy(Offset fingerDelta, {required double sensitivity}) {
-    final renderObject = _surfaceKey.currentContext?.findRenderObject();
+    final viewer = _viewerKey.currentContext?.findRenderObject();
     final image = _image;
-    if (renderObject is! RenderBox || !renderObject.hasSize) return;
-    // The surface box may sit behind a FittedBox transform (texture branch);
-    // express its bounds in screen pixels so the ratio matches the space
-    // finger deltas arrive in.
-    final bounds = MatrixUtils.transformRect(
-      renderObject.getTransformTo(null),
-      Offset.zero & renderObject.size,
-    );
-    final ratio = normalizedDeltaPerLogicalPixel(
-      boxSize: bounds.size,
+    if (viewer is! RenderBox || !viewer.hasSize) return;
+    // Finger deltas arrive in viewer space: the pan and zoom transforms live
+    // on the video subtree below the listener, so they never entered the
+    // delta. The live zoom therefore divides exactly once here.
+    final scaled = normalizedCursorDelta(
+      fingerDelta: fingerDelta,
+      zoom: _zoomScale,
+      boxSize: viewer.size,
       imageSize: Size(
         (image?.width ?? _session.width).toDouble(),
         (image?.height ?? _session.height).toDouble(),
       ),
+      sensitivity: sensitivity,
     );
-    if (ratio == null) return;
-    final scaled = Offset(
-      fingerDelta.dx * ratio.dx * sensitivity,
-      fingerDelta.dy * ratio.dy * sensitivity,
-    );
+    if (scaled == null) return;
     _cursorX = (_cursorX + scaled.dx).clamp(0.0, 1.0).toDouble();
     _cursorY = (_cursorY + scaled.dy).clamp(0.0, 1.0).toDouble();
     _session.pointerMove(_cursorX, _cursorY);
@@ -799,6 +776,18 @@ class _ViewerPageState extends State<ViewerPage> {
     return (logical, position);
   }
 
+  /// Finger position in the viewer's own logical space. The pan and zoom
+  /// transforms sit below the listener on the video subtree, so this point is
+  /// stable while the viewport moves: good for gesture deltas, slop, and tap
+  /// distance, which must not feed a pan back into the cursor.
+  Offset _viewerLocal(PointerEvent event) {
+    final viewer = _viewerKey.currentContext?.findRenderObject();
+    if (viewer is RenderBox && viewer.hasSize) {
+      return viewer.globalToLocal(event.position);
+    }
+    return event.localPosition;
+  }
+
   bool _sendPointer(PointerEvent event) {
     // Touch is owned by the gesture controller; anything reaching here is
     // mouse, stylus or trackpad.
@@ -816,7 +805,7 @@ class _ViewerPageState extends State<ViewerPage> {
       if (map != null && map.$2 != null) {
         _touch.pointerDown(
           event.pointer,
-          logical: map.$1,
+          logical: _viewerLocal(event),
           normalized: map.$2!,
           at: event.timeStamp,
         );
@@ -864,7 +853,11 @@ class _ViewerPageState extends State<ViewerPage> {
     if (event.kind == PointerDeviceKind.touch) {
       final map = _surfaceMap(event, clampOutside: true);
       if (map != null) {
-        _touch.pointerMove(event.pointer, logical: map.$1, normalized: map.$2);
+        _touch.pointerMove(
+          event.pointer,
+          logical: _viewerLocal(event),
+          normalized: map.$2,
+        );
       }
       return;
     }

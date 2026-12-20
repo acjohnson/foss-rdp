@@ -160,6 +160,52 @@ void main() {
     );
   });
 
+  Offset? cursorDelta(
+    Offset finger,
+    double zoom, {
+    double sensitivity = 1.0,
+  }) => normalizedCursorDelta(
+    fingerDelta: finger,
+    zoom: zoom,
+    boxSize: const Size(1000, 1000),
+    imageSize: const Size(1600, 900),
+    sensitivity: sensitivity,
+  );
+
+  test('one screen pixel maps to the zoomed paint rect exactly once', () {
+    // Contain rect is 1000x562.5 at zoom 1: a full-width drag crosses the
+    // whole image and half of it lands at the center.
+    expect(cursorDelta(const Offset(1000, 0), 1.0), const Offset(1, 0));
+    expect(cursorDelta(const Offset(500, 0), 1.0), const Offset(.5, 0));
+    expect(cursorDelta(const Offset(0, 281.25), 1.0), const Offset(0, .5));
+    // At 4x the same finger travel covers a quarter of the image. Dividing
+    // the already-unzoomed surface delta once more would halve this again.
+    expect(cursorDelta(const Offset(500, 0), 4.0), const Offset(.125, 0));
+    expect(cursorDelta(const Offset(0, 281.25), 2.0), const Offset(0, .25));
+  });
+
+  test('touchpad sensitivity amplifies the screen-space rate', () {
+    expect(
+      cursorDelta(const Offset(100, 0), 2.0, sensitivity: 2.0),
+      const Offset(.1, 0),
+    );
+  });
+
+  test('cursor delta rejects degenerate geometry', () {
+    expect(cursorDelta(const Offset(double.nan, 0), 1.0), isNull);
+    expect(cursorDelta(const Offset(10, 0), double.infinity), isNull);
+    expect(cursorDelta(const Offset(10, 0), 0.0), isNull);
+    expect(
+      normalizedCursorDelta(
+        fingerDelta: const Offset(10, 0),
+        zoom: 1,
+        boxSize: Size.zero,
+        imageSize: const Size(10, 10),
+      ),
+      isNull,
+    );
+  });
+
   for (final dpr in [1.0, 2.0]) {
     testWidgets('actual Center/RawImage geometry, toolbar, resize, DPR $dpr', (
       tester,

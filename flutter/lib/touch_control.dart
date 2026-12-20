@@ -35,9 +35,10 @@ class TouchInputCallbacks {
   final void Function(double dx, double dy)? onWheel;
 
   /// Pinch zoom intent: the multiplicative span ratio of this pinch step.
-  /// [midpoint] is the live two-finger centroid in the surface-local logical
-  /// space the controller receives positions in, so the zoom can be anchored
-  /// at the fingers.
+  /// [midpoint] is the live two-finger centroid in the viewer-local logical
+  /// space the controller receives positions in: the pan and zoom transforms
+  /// sit below the listener, so the point is stable as the viewport moves and
+  /// the zoom can be anchored at the fingers.
   final void Function(double multiplier, Offset midpoint)? onZoom;
 }
 
@@ -48,7 +49,7 @@ typedef TouchScheduler =
 
 /// State machine for phone/tablet remote-control gestures.
 ///
-/// Pointers arrive as (id, surface-local logical position, monotonic stamp);
+/// Pointers arrive as (id, viewer-local logical position, monotonic stamp);
 /// direct-mode callbacks also carry the clamped normalized surface point.
 /// Nothing here depends on bindings, timers or rendering, so the gesture
 /// matrix is unit-testable against a captured scheduler.
