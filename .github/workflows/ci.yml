@@ -742,7 +742,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: binaries-${{ env.ASSET_NAME }}
-          path: foss-rdp-${{ env.ASSET_NAME }}.tar.gz
+          path: ${{ env.ASSET_NAME }}.tar.gz
           if-no-files-found: error
 
   # Production ARM64 Flutter compilation/signing/static archive audits run on
