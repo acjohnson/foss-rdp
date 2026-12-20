@@ -6,10 +6,12 @@ the NDK's shared C++ runtime. libc++_shared.so is not a system library on any
 supported Android API, so it must ship beside the bridge inside the APK; a gap
 otherwise surfaces only as a dlopen failure on the device.
 
-This audit enforces three invariants where they are visible:
+This audit enforces four invariants where they are visible:
   - every packaged lib/*.so lives in one of the required ABI directories;
   - each required ABI directory holds the Rust bridge, the Flutter engine and
-    the Flutter AOT snapshot; and
+    the Flutter AOT snapshot;
+  - the merged AndroidManifest.xml requests android.permission.INTERNET, so
+    the Rust TCP transport may open connect() sockets; and
   - for every packaged image, every non-system DT_NEEDED entry is packaged in
     the same ABI directory.
 Additions to the system library allowlist are deliberate, reviewed code
@@ -123,6 +125,19 @@ def _slice(data, section):
     return data[section["offset"]:section["offset"] + section["size"]]
 
 
+def manifest_internet_problem(apk_zip):
+    """Problem string, or None when the merged manifest requests Internet."""
+    if "AndroidManifest.xml" not in apk_zip.namelist():
+        return "AndroidManifest.xml is not packaged in the APK"
+    data = apk_zip.read("AndroidManifest.xml")
+    # Binary AXML string pools encode text as UTF-8 or UTF-16LE.
+    if (b"android.permission.INTERNET" in data
+            or "android.permission.INTERNET".encode("utf-16-le") in data):
+        return None
+    return ("release manifest does not request android.permission.INTERNET "
+            "(raw TCP transport connect() fails on device: os error 1)")
+
+
 def audit_zip(apk_zip, required_abis):
     """Return a list of problems; an empty list means the APK is consistent."""
     problems = []
@@ -161,6 +176,9 @@ def audit_zip(apk_zip, required_abis):
                             ("libapp.so", "Flutter AOT snapshot")):
             if f"lib/{abi}/{image}" not in names:
                 problems.append(f"missing lib/{abi}/{image} ({role} not packaged for {abi})")
+    manifest_problem = manifest_internet_problem(apk_zip)
+    if manifest_problem:
+        problems.append(manifest_problem)
     print(f"ANDROID_APK_AUDIT: native images parsed: {parsed}, packaged: "
           f"{', '.join(sorted(set().union(*images_by_abi.values()))) if images_by_abi else 'none'}",
           flush=True)
@@ -204,6 +222,13 @@ def _elf32_stub():
     return b"\x7fELF" + bytes((1, 1, 1, 0)) + bytes(56)
 
 
+def _manifest_bytes(with_internet):
+    # The audit greps the merged manifest's string pool rather than
+    # structurally parsing binary XML, so a fixture needs the text only.
+    return b"\x03\x00\x08\x00" + (b"android.permission.INTERNET" if with_internet
+                                  else b"com.example.foss_rdp_client")
+
+
 def _packaged_abi(abi, bridge, runtime):
     return {
         f"lib/{abi}/libfoss_rdp_ffi.so": bridge,
@@ -219,6 +244,7 @@ def self_test():
     both = {
         **_packaged_abi("arm64-v8a", bridge, runtime),
         **_packaged_abi("x86_64", bridge, runtime),
+        "AndroidManifest.xml": _manifest_bytes(True),
     }
     cases = [
         ("both declared ABIs complete", dict(both), [], ["arm64-v8a", "x86_64"]),
@@ -244,6 +270,10 @@ def self_test():
          {**both, "lib/armeabi-v7a/libflutter.so": _elf32_stub(),
           "lib/armeabi-v7a/libapp.so": _elf32_stub()},
          ["unexpected ABI"], ["arm64-v8a", "x86_64"]),
+        ("manifest without INTERNET permission",
+         {**{name: elf for name, elf in both.items() if name != "AndroidManifest.xml"},
+          "AndroidManifest.xml": _manifest_bytes(False)},
+         ["does not request android.permission.INTERNET"], ["arm64-v8a", "x86_64"]),
     ]
     for label, entries, expected_fragments, required in cases:
         problems = audit_zip(zipfile.ZipFile(io.BytesIO(_zip_bytes(entries))), required)
@@ -287,7 +317,8 @@ def main():
             print(f"ANDROID_APK_AUDIT: FAIL: {problem}", flush=True)
         return 1
     print(f"ANDROID_APK_AUDIT: OK: every native dependency is packaged or a "
-          f"system library; bridge present for {args.required_abis}", flush=True)
+          f"system library; bridge present for {args.required_abis}; "
+          f"INTERNET permission requested", flush=True)
     return 0
 
 

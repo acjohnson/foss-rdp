@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The generated shell grants android.permission.INTERNET to the debug
+         and profile manifests only. The client's Rust TCP transport connects
+         with the release APK, so release must request it here. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+</manifest>

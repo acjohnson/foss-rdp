@@ -49,6 +49,11 @@ The packaged ABIs are pinned to the pair the Rust bridge targets (`arm64-v8a`,
 `--target-platform android-arm64,android-x64`, and the audit fails the build
 when the APK ships any other ABI, misses the Flutter runtime for a required
 ABI, or leaves an image's non-system dependency outside its own ABI directory.
+`flutter/android/app/src/release/AndroidManifest.xml` is a versioned overlay
+that requests `android.permission.INTERNET` for release: the generated shell
+grants it to debug and profile manifests only, and release connect() calls
+from the Rust transport otherwise fail with os error 1 (operation not
+permitted). The audit refuses an APK whose merged manifest lacks it.
 iOS requires linking the Rust static library into the Runner; the Dart loader
 resolves those symbols from the process image.
 
