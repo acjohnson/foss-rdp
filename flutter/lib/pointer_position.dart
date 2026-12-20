@@ -78,8 +78,8 @@ Offset? normalizedDeltaPerLogicalPixel({
 }
 
 /// Normalized cursor travel for a finger movement measured in the viewer's
-/// screen space, where [boxSize] is the unzoomed viewer box and [zoom] is the
-/// live scale. The surface paints the BoxFit.contain rect times [zoom], so
+/// screen space, where [boxSize] is the surface's unzoomed painted size and
+/// [zoom] is the live scale. The surface paints that rect times [zoom], so
 /// one screen pixel is `1 / (fittedWidth * zoom)` of the remote image; the
 /// zoom must divide exactly once because the finger delta never passed
 /// through the transform. Touchpad glides amplify by [sensitivity]; direct

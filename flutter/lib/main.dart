@@ -5,6 +5,7 @@ import 'package:foss_rdp_texture/foss_rdp_texture.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -544,15 +545,25 @@ class _ViewerPageState extends State<ViewerPage> {
 
   void _moveCursorBy(Offset fingerDelta, {required double sensitivity}) {
     final viewer = _viewerKey.currentContext?.findRenderObject();
+    final surface = _surfaceKey.currentContext?.findRenderObject();
     final image = _image;
     if (viewer is! RenderBox || !viewer.hasSize) return;
+    if (surface is! RenderBox || !surface.hasSize) return;
     // Finger deltas arrive in viewer space: the pan and zoom transforms live
     // on the video subtree below the listener, so they never entered the
-    // delta. The live zoom therefore divides exactly once here.
+    // delta. Measure the painted rect here, though - the texture path paints
+    // its session-sized box through the contain fit while the image path
+    // paints at the image's intrinsic size, and only the transform knows
+    // which. One screen pixel is then paintedWidth / zoom of the remote
+    // image, so the live zoom divides exactly once.
+    final painted = MatrixUtils.transformRect(
+      surface.getTransformTo(viewer),
+      Offset.zero & surface.size,
+    );
     final scaled = normalizedCursorDelta(
       fingerDelta: fingerDelta,
       zoom: _zoomScale,
-      boxSize: viewer.size,
+      boxSize: painted.size / _zoomScale,
       imageSize: Size(
         (image?.width ?? _session.width).toDouble(),
         (image?.height ?? _session.height).toDouble(),
