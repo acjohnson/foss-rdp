@@ -6,16 +6,19 @@ the NDK's shared C++ runtime. libc++_shared.so is not a system library on any
 supported Android API, so it must ship beside the bridge inside the APK; a gap
 otherwise surfaces only as a dlopen failure on the device.
 
-This audit enforces the invariant where it is visible: every non-system
-DT_NEEDED entry of every packaged lib/*.so must be packaged in the same APK,
-and the Rust bridge must exist for each required ABI. Additions to the system
-library allowlist are deliberate, reviewed code changes.
+This audit enforces three invariants where they are visible:
+  - every packaged lib/*.so lives in one of the required ABI directories;
+  - each required ABI directory holds the Rust bridge, the Flutter engine and
+    the Flutter AOT snapshot; and
+  - for every packaged image, every non-system DT_NEEDED entry is packaged in
+    the same ABI directory.
+Additions to the system library allowlist are deliberate, reviewed code
+changes.
 
 Self-test: `scripts/audit-android-apk.py --self-test`
 """
 import argparse
 from pathlib import Path
-import posixpath
 import io
 import struct
 import zipfile
@@ -123,11 +126,24 @@ def _slice(data, section):
 def audit_zip(apk_zip, required_abis):
     """Return a list of problems; an empty list means the APK is consistent."""
     problems = []
+    required = set(required_abis)
     names = set(apk_zip.namelist())
     native_entries = sorted(name for name in names if name.startswith("lib/") and name.endswith(".so"))
-    packaged = {posixpath.basename(name) for name in native_entries}
+    images_by_abi = {}
+    for entry in native_entries:
+        parts = entry.split("/")
+        if len(parts) != 3:
+            problems.append(f"{entry}: unexpected native library placement (expected lib/<abi>/<name>.so)")
+            continue
+        images_by_abi.setdefault(parts[1], set()).add(parts[2])
+    for abi in sorted(set(images_by_abi) - required):
+        problems.append(
+            f"lib/{abi}/: unexpected ABI; packages {', '.join(sorted(images_by_abi[abi]))} "
+            f"(the build must target only {', '.join(sorted(required))})")
     parsed = 0  # native libraries whose dependencies were checked
     for entry in native_entries:
+        parts = entry.split("/")
+        packaged = images_by_abi.get(parts[1], set()) if len(parts) == 3 else set()
         try:
             needed = needed_libraries(apk_zip.read(entry))
         except ValueError as error:
@@ -137,15 +153,17 @@ def audit_zip(apk_zip, required_abis):
         for library in needed:
             if library not in packaged and library not in SYSTEM_LIBRARIES:
                 problems.append(
-                    f"{entry}: needs {library}, which is neither packaged in the APK nor an Android system library")
-    for abi in required_abis:
-        bridge = f"lib/{abi}/libfoss_rdp_ffi.so"
-        if bridge not in names:
-            problems.append(f"missing {bridge} (Rust bridge not packaged for {abi})")
-        elif bridge not in native_entries:
-            problems.append(f"{bridge} is not a recognized native library")
+                    f"{entry}: needs {library}, which is not packaged in the same ABI "
+                    "directory nor an Android system library")
+    for abi in sorted(required):
+        for image, role in (("libfoss_rdp_ffi.so", "Rust bridge"),
+                            ("libflutter.so", "Flutter engine"),
+                            ("libapp.so", "Flutter AOT snapshot")):
+            if f"lib/{abi}/{image}" not in names:
+                problems.append(f"missing lib/{abi}/{image} ({role} not packaged for {abi})")
     print(f"ANDROID_APK_AUDIT: native images parsed: {parsed}, packaged: "
-          f"{', '.join(sorted(packaged)) or 'none'}", flush=True)
+          f"{', '.join(sorted(set().union(*images_by_abi.values()))) if images_by_abi else 'none'}",
+          flush=True)
     return problems
 
 
@@ -181,25 +199,65 @@ def _zip_bytes(entries):
     return buffer.getvalue()
 
 
+def _elf32_stub():
+    # ELF class 1 (32-bit); the audit must refuse these, never parse them.
+    return b"\x7fELF" + bytes((1, 1, 1, 0)) + bytes(56)
+
+
+def _packaged_abi(abi, bridge, runtime):
+    return {
+        f"lib/{abi}/libfoss_rdp_ffi.so": bridge,
+        f"lib/{abi}/libflutter.so": runtime,
+        f"lib/{abi}/libapp.so": runtime,
+        f"lib/{abi}/libc++_shared.so": bridge,
+    }
+
+
 def self_test():
-    bridge = "lib/arm64-v8a/libfoss_rdp_ffi.so"
-    ok_elf = _elf64_with_needed(["libc.so", "libc++_shared.so"])
+    bridge = _elf64_with_needed(["libc.so", "libc++_shared.so"])
+    runtime = _elf64_with_needed([])
+    both = {
+        **_packaged_abi("arm64-v8a", bridge, runtime),
+        **_packaged_abi("x86_64", bridge, runtime),
+    }
     cases = [
-        ("runtime packaged", {bridge: ok_elf, "lib/arm64-v8a/libc++_shared.so": ok_elf}, [], ["arm64-v8a"]),
-        ("runtime missing", {bridge: ok_elf}, ["libc++_shared.so"], ["arm64-v8a"]),
-        ("unknown dependency", {bridge: _elf64_with_needed(["libmissing.so"])},
-         ["libmissing.so"], ["arm64-v8a"]),
-        ("bridge ABI missing", {bridge: ok_elf, "lib/arm64-v8a/libc++_shared.so": ok_elf},
-         ["lib/x86_64/libfoss_rdp_ffi.so"], ["arm64-v8a", "x86_64"]),
-        ("not an ELF", {bridge: b"<plain text>"}, ["not an ELF image"], ["arm64-v8a"]),
+        ("both declared ABIs complete", dict(both), [], ["arm64-v8a", "x86_64"]),
+        ("flutter runtime missing on one ABI",
+         {name: elf for name, elf in both.items() if name != "lib/x86_64/libapp.so"},
+         ["missing lib/x86_64/libapp.so"], ["arm64-v8a", "x86_64"]),
+        ("same-ABI dependency closure",
+         {name: elf for name, elf in both.items() if name != "lib/x86_64/libc++_shared.so"},
+         ["needs libc++_shared.so, which is not packaged in the same ABI"], ["arm64-v8a", "x86_64"]),
+        ("unknown dependency",
+         {**both, "lib/arm64-v8a/libfoss_rdp_ffi.so": _elf64_with_needed(["libmissing.so"])},
+         ["needs libmissing.so"], ["arm64-v8a", "x86_64"]),
+        ("bridge ABI missing",
+         {name: elf for name, elf in both.items() if name != "lib/x86_64/libfoss_rdp_ffi.so"},
+         ["missing lib/x86_64/libfoss_rdp_ffi.so"], ["arm64-v8a", "x86_64"]),
+        ("not an ELF",
+         {**both, "lib/arm64-v8a/libapp.so": b"<plain text>"},
+         ["not an ELF image"], ["arm64-v8a", "x86_64"]),
+        ("32-bit image refused",
+         {**both, "lib/arm64-v8a/libapp.so": _elf32_stub()},
+         ["only 64-bit ELF images are audited"], ["arm64-v8a", "x86_64"]),
+        ("unexpected ABI packaged",
+         {**both, "lib/armeabi-v7a/libflutter.so": _elf32_stub(),
+          "lib/armeabi-v7a/libapp.so": _elf32_stub()},
+         ["unexpected ABI"], ["arm64-v8a", "x86_64"]),
     ]
     for label, entries, expected_fragments, required in cases:
         problems = audit_zip(zipfile.ZipFile(io.BytesIO(_zip_bytes(entries))), required)
-        for fragment in expected_fragments:
-            if not any(fragment in problem for problem in problems):
-                print(f"ANDROID_APK_AUDIT: SELF-TEST FAIL ({label}): expected a problem containing "
-                      f"{fragment!r}, got {problems}", flush=True)
+        if expected_fragments:
+            missing = [fragment for fragment in expected_fragments
+                       if not any(fragment in problem for problem in problems)]
+            if missing:
+                print(f"ANDROID_APK_AUDIT: SELF-TEST FAIL ({label}): no problem matched "
+                      f"{missing!r}, got {problems}", flush=True)
                 return 1
+        elif problems:
+            print(f"ANDROID_APK_AUDIT: SELF-TEST FAIL ({label}): expected no problems, "
+                  f"got {problems}", flush=True)
+            return 1
         print(f"ANDROID_APK_AUDIT: SELF-TEST OK ({label})", flush=True)
     return 0
 
@@ -211,7 +269,8 @@ def main():
         default=Path("flutter/build/app/outputs/flutter-apk/app-release.apk"))
     parser.add_argument(
         "--required-abis", default="arm64-v8a,x86_64",
-        help="comma-separated ABI directories that must contain the Rust bridge")
+        help="comma-separated ABI directories the APK must (and only may) contain; "
+             "each must hold the Rust bridge and the Flutter runtime")
     parser.add_argument("--self-test", action="store_true", help="run the offline synthetic battery")
     args = parser.parse_args()
     if args.self_test:

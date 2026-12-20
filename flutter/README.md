@@ -44,9 +44,13 @@ the target library under `android/app/src/main/jniLibs/<abi>/` next to the
 the NDK's shared C++ runtime, which is not a system library on any supported
 Android API); `scripts/package-android-cxx-runtime.sh` stages both from the
 NDK and `scripts/audit-android-apk.py` verifies the packaged APK keeps them.
-iOS requires
-linking the Rust static library into the Runner; the Dart loader resolves those
-symbols from the process image.
+The packaged ABIs are pinned to the pair the Rust bridge targets (`arm64-v8a`,
+`x86_64`): `scripts/build-android-apk.py` passes
+`--target-platform android-arm64,android-x64`, and the audit fails the build
+when the APK ships any other ABI, misses the Flutter runtime for a required
+ABI, or leaves an image's non-system dependency outside its own ABI directory.
+iOS requires linking the Rust static library into the Runner; the Dart loader
+resolves those symbols from the process image.
 
 The session API connects, requests a stream, decodes H.264 frames on a Rust
 worker, returns RGBA buffers, and queues normalized pointer/keyboard input.
