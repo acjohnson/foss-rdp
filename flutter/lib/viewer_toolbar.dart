@@ -44,7 +44,7 @@ class ViewerTouchToolbar extends StatelessWidget {
         message: keyboardActive ? 'Hide keyboard' : 'Show keyboard',
         icon: Icons.keyboard,
       ),
-      const _gap(),
+      const _Gap(),
       _chip(
         context,
         tap: () => onSticky(2),
@@ -73,19 +73,20 @@ class ViewerTouchToolbar extends StatelessWidget {
         message: 'Super (one-shot)',
         label: 'Super',
       ),
-      const _gap(),
-      _chip(context, tap: () => onQuickKey('escape'), message: 'Escape', label: 'Esc'),
-      _chip(context, tap: () => onQuickKey('tab'), message: 'Tab', label: 'Tab'),
-      const _gap(),
+      const _Gap(),
+      _chip(context, tap: () => onQuickKey('escape'), selected: false, message: 'Escape', label: 'Esc'),
+      _chip(context, tap: () => onQuickKey('tab'), selected: false, message: 'Tab', label: 'Tab'),
+      const _Gap(),
       _chip(
         context,
+        selected: false,
         tap: () =>
             onMode(mode == TouchMode.direct ? TouchMode.touchpad : TouchMode.direct),
         message: 'Input mode: ${mode == TouchMode.direct ? 'Direct' : 'Touchpad'} — tap to switch',
         icon: mode == TouchMode.direct ? Icons.touch_app : Icons.mouse,
       ),
       if (zoomScale > 1)
-        _chip(context, tap: onResetZoom, message: 'Reset zoom', icon: Icons.fit_screen),
+        _chip(context, tap: onResetZoom, selected: false, message: 'Reset zoom', icon: Icons.fit_screen),
     ];
     return Align(
       alignment: Alignment.bottomCenter,
@@ -139,8 +140,8 @@ class ViewerTouchToolbar extends StatelessWidget {
   }
 }
 
-class _gap extends StatelessWidget {
-  const _gap();
+class _Gap extends StatelessWidget {
+  const _Gap();
 
   @override
   Widget build(BuildContext context) => const SizedBox(width: 8);
