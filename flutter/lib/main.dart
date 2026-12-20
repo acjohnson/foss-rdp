@@ -473,14 +473,15 @@ class _ViewerPageState extends State<ViewerPage> {
         // Zoom around the fingers' midpoint: the content point under the
         // anchor stays there across the step. With m the ratio actually
         // applied after clamping and d = anchor - box center, the pan offset
-        // becomes o' = d*(1-m) + m*o; d = 0 degrades to a center-anchored
-        // step. Offsets and anchors share the viewer box's coordinate space,
-        // whose origin matches the transform subtree's.
+        // becomes o' = d*(1-m) + m*o (written with the offset on the left of
+        // each "*", since Dart has no reversed multiply); d = 0 degrades to
+        // a center-anchored step. Offsets and anchors share the viewer box's
+        // coordinate space, whose origin matches the transform subtree's.
         final box = _viewerKey.currentContext?.findRenderObject();
         if (box is RenderBox && box.hasSize) {
           final d = _viewerAnchor(pinchMidpoint) - box.size.center(Offset.zero);
           final m = next / previous;
-          _zoomPan = d * (1 - m) + m * _zoomPan;
+          _zoomPan = d * (1 - m) + _zoomPan * m;
         }
       }
       _zoomScale = next;
