@@ -418,11 +418,17 @@ class _ViewerPageState extends State<ViewerPage> {
           );
           _session.timings.imageCallbacks++;
           _imageSubmission.imageReady();
+          final stale = _image;
           setState(() {
-            _image?.dispose();
             _image = image;
             _frames++;
           });
+          if (stale != null) {
+            // Retire the replaced image only after the frame that switched
+            // to its replacement has painted; a paint scheduled between the
+            // decode callbacks must never draw a disposed image.
+            WidgetsBinding.instance.addPostFrameCallback((_) => stale.dispose());
+          }
         },
         rowBytes: frame.stride,
       );
@@ -903,7 +909,12 @@ class _ViewerPageState extends State<ViewerPage> {
                               offset: _zoomPan,
                               child: Transform.scale(
                                 scale: _zoomScale,
-                                child: _zoomedSurface(),
+                                // Gesture-driven transform edits then only
+                                // recomposite the cached boundary content
+                                // instead of repainting the video surface.
+                                child: RepaintBoundary(
+                                  child: _zoomedSurface(),
+                                ),
                               ),
                             ),
                     ),
