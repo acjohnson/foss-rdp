@@ -12,6 +12,8 @@ void main() {
         imageSize: image,
         clampOutside: drag,
       );
+  Offset? panBounds(Offset delta, double zoom, Size box, Size image) =>
+      clampedZoomPan(pan: delta, zoom: zoom, boxSize: box, imageSize: image);
 
   test('wide image: subtract vertical letterbox before normalizing', () {
     const box = Size(1000, 1000), image = Size(1920, 1080);
@@ -45,6 +47,67 @@ void main() {
     expect(map(Offset.zero, const Size(10, 10), Size.zero), isNull);
     expect(
       map(const Offset(double.nan, 1), const Size(10, 10), const Size(10, 10)),
+      isNull,
+    );
+  });
+
+  test('zoomed pan bounds open exactly where zoom uncovers the viewer', () {
+    const box = Size(1000, 1000), image = Size(1600, 900);
+    // The contain rect is 1000x562.5: width fills at 1.0, height is
+    // letterboxed until zoom passes 1000 / 562.5.
+    expect(panBounds(Offset.zero, 1.0, box, image), Offset.zero);
+    expect(panBounds(const Offset(10, 10), 1.0, box, image), Offset.zero);
+    expect(
+      panBounds(const Offset(10000, 100), 2.0, box, image),
+      const Offset(500, 62.5),
+    );
+    expect(
+      panBounds(const Offset(-10000, -100), 2.0, box, image),
+      const Offset(-500, -62.5),
+    );
+    expect(
+      panBounds(const Offset(2000, 1000), 4.0, box, image),
+      const Offset(1500, 625),
+    );
+  });
+
+  test('zoomed pan bounds keep the bar axis closed while letterboxed', () {
+    const box = Size(500, 1000), image = Size(400, 200);
+    // The contain rect is 500x250: width fills, height opens at zoom 4.
+    expect(
+      panBounds(const Offset(1000, 50), 2.0, box, image),
+      const Offset(250, 0),
+    );
+    expect(
+      panBounds(const Offset(1000, 50), 3.75, box, image),
+      const Offset(687.5, 0),
+    );
+    expect(
+      panBounds(const Offset(1000, 50), 5.0, box, image),
+      const Offset(1000, 50),
+    );
+  });
+
+  test('zoomed pan clamping rejects degenerate geometry', () {
+    expect(
+      panBounds(Offset.zero, 2.0, Size.zero, const Size(10, 10)),
+      isNull,
+    );
+    expect(
+      panBounds(Offset.zero, 2.0, const Size(10, 10), Size.zero),
+      isNull,
+    );
+    expect(
+      panBounds(Offset.zero, 0.0, const Size(10, 10), const Size(10, 10)),
+      isNull,
+    );
+    expect(
+      panBounds(
+        const Offset(double.nan, 0),
+        2.0,
+        const Size(10, 10),
+        const Size(10, 10),
+      ),
       isNull,
     );
   });

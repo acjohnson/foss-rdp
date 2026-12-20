@@ -57,3 +57,42 @@ Offset? normalizedDeltaPerLogicalPixel({
   }
   return Offset(1 / fitted.destination.width, 1 / fitted.destination.height);
 }
+
+/// Clamp the pan offset of a viewport that shows an [imageSize] BoxFit.contain
+/// paint rect scaled by [zoom] around its center inside a [boxSize] viewer.
+/// Each axis stops at the slide that would uncover the viewer edge on that
+/// side, and is zero while the axis is still letterboxed at this zoom, so
+/// panning can never pull empty space into view. Returns null for invalid
+/// geometry.
+Offset? clampedZoomPan({
+  required Offset pan,
+  required double zoom,
+  required Size boxSize,
+  required Size imageSize,
+}) {
+  if (!pan.dx.isFinite ||
+      !pan.dy.isFinite ||
+      !zoom.isFinite ||
+      !boxSize.width.isFinite ||
+      !boxSize.height.isFinite ||
+      !imageSize.width.isFinite ||
+      !imageSize.height.isFinite ||
+      zoom <= 0 ||
+      boxSize.width <= 0 ||
+      boxSize.height <= 0 ||
+      imageSize.width <= 0 ||
+      imageSize.height <= 0) {
+    return null;
+  }
+  final fitted = applyBoxFit(BoxFit.contain, imageSize, boxSize);
+  final limit = Offset(
+    0.5 * (zoom * fitted.destination.width - boxSize.width),
+    0.5 * (zoom * fitted.destination.height - boxSize.height),
+  );
+  final limitX = limit.dx.clamp(0.0, double.infinity).toDouble();
+  final limitY = limit.dy.clamp(0.0, double.infinity).toDouble();
+  return Offset(
+    pan.dx.clamp(-limitX, limitX).toDouble(),
+    pan.dy.clamp(-limitY, limitY).toDouble(),
+  );
+}

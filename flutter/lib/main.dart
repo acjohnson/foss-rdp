@@ -255,6 +255,7 @@ class ViewerPage extends StatefulWidget {
 
 class _ViewerPageState extends State<ViewerPage> {
   final _surfaceKey = GlobalKey();
+  final _viewerKey = GlobalKey();
   Timer? _timer;
   Timer? _audioTimer;
   Map<String, dynamic> _audio = {};
@@ -276,6 +277,7 @@ class _ViewerPageState extends State<ViewerPage> {
   int _stickyModifiers = 0;
   TouchMode _touchMode = TouchMode.direct;
   double _zoomScale = 1.0;
+  Offset _zoomPan = Offset.zero;
   double _cursorX = 0.5;
   double _cursorY = 0.5;
 
@@ -335,7 +337,7 @@ class _ViewerPageState extends State<ViewerPage> {
         onButton: (button, pressed) => _session.pointerButton(button, pressed),
         onMoveAbsolute: (position) => _session.pointerMove(position.dx, position.dy),
         onMoveRelative: _glideBy,
-        onWheel: (dx, dy) => _session.wheel(dx, dy),
+        onWheel: _zoomedPanOrWheel,
         onZoom: _applyZoomIntent,
       ),
     );
@@ -460,8 +462,43 @@ class _ViewerPageState extends State<ViewerPage> {
     if (mounted) {
       setState(() {
         _zoomScale = (_zoomScale * multiplier).clamp(1.0, 4.0).toDouble();
+        _zoomPan = _boundedZoomPan(_zoomPan);
       });
     }
+  }
+
+  /// While zoomed the two-finger pan stream steers the local viewport and
+  /// the view follows the fingers; at 1.0 it is the plain remote wheel.
+  void _zoomedPanOrWheel(double dx, double dy) {
+    if (_zoomScale <= 1.0) {
+      _session.wheel(dx, dy);
+      return;
+    }
+    // The gesture controller already inverted the finger pan for the wheel
+    // axis; undo that inversion so the offset tracks finger travel directly.
+    if (mounted) {
+      setState(() => _zoomPan = _boundedZoomPan(_zoomPan - Offset(dx, dy)));
+    }
+  }
+
+  /// Clamp a tentative pan offset against the viewer box for the current
+  /// zoom; before any geometry is laid out nothing can be uncovered, so the
+  /// offset is zero.
+  Offset _boundedZoomPan(Offset pan) {
+    final renderObject = _viewerKey.currentContext?.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) {
+      return Offset.zero;
+    }
+    final clamped = clampedZoomPan(
+      pan: pan,
+      zoom: _zoomScale,
+      boxSize: renderObject.size,
+      imageSize: Size(
+        (_image?.width ?? _session.width).toDouble(),
+        (_image?.height ?? _session.height).toDouble(),
+      ),
+    );
+    return clamped ?? Offset.zero;
   }
 
   void _glideBy(Offset fingerDelta) {
@@ -515,7 +552,10 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   void _resetZoom() {
-    setState(() => _zoomScale = 1.0);
+    setState(() {
+      _zoomScale = 1.0;
+      _zoomPan = Offset.zero;
+    });
   }
 
   void _toggleKeyboard() {
@@ -810,6 +850,7 @@ class _ViewerPageState extends State<ViewerPage> {
                 onPointerUp: _onPointerUp,
                 onPointerCancel: _onPointerCancel,
                 child: ColoredBox(
+                  key: _viewerKey,
                   color: Colors.black,
                   child: ClipRect(
                     // ClipRect sits OUTSIDE Center so the clip box is the
@@ -825,9 +866,12 @@ class _ViewerPageState extends State<ViewerPage> {
                                 style: TextStyle(color: colors.error),
                               ),
                             )
-                          : Transform.scale(
-                              scale: _zoomScale,
-                              child: _zoomedSurface(),
+                          : Transform.translate(
+                              offset: _zoomPan,
+                              child: Transform.scale(
+                                scale: _zoomScale,
+                                child: _zoomedSurface(),
+                              ),
                             ),
                     ),
                   ),
