@@ -5,7 +5,6 @@ import 'package:foss_rdp_texture/foss_rdp_texture.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
