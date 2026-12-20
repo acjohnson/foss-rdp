@@ -33,3 +33,27 @@ Offset? normalizedImagePosition({
   }
   return Offset(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
 }
+
+/// Normalized units for one logical pixel of finger travel inside the
+/// BoxFit.contain paint rect: the touchpad-glide conversion factor. Only the
+/// rect SIZE matters here, not its position within the letterbox.
+Offset? normalizedDeltaPerLogicalPixel({
+  required Size boxSize,
+  required Size imageSize,
+}) {
+  if (!boxSize.width.isFinite ||
+      !boxSize.height.isFinite ||
+      !imageSize.width.isFinite ||
+      !imageSize.height.isFinite ||
+      boxSize.width <= 0 ||
+      boxSize.height <= 0 ||
+      imageSize.width <= 0 ||
+      imageSize.height <= 0) {
+    return null;
+  }
+  final fitted = applyBoxFit(BoxFit.contain, imageSize, boxSize);
+  if (fitted.destination.width <= 0 || fitted.destination.height <= 0) {
+    return null;
+  }
+  return Offset(1 / fitted.destination.width, 1 / fitted.destination.height);
+}

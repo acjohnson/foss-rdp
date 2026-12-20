@@ -15,7 +15,9 @@ import 'client_metrics.dart';
 import 'pointer_buttons.dart';
 import 'pointer_position.dart';
 import 'remote_scroll_region.dart';
+import 'touch_control.dart';
 import 'video_backend.dart';
+import 'viewer_toolbar.dart';
 
 const buildVersion = String.fromEnvironment(
   'FOSS_RDP_BUILD_VERSION',
@@ -234,11 +236,16 @@ class ViewerPage extends StatefulWidget {
     required this.session,
     this.captureKey,
     this.useNativeTexture,
+    this.showToolbar,
     super.key,
   });
 
   final bool? useNativeTexture;
   final GlobalKey? captureKey;
+
+  /// True forces the touch toolbar (viewer tests); null derives from the
+  /// platform so phones and tablets get controls and desktop does not.
+  final bool? showToolbar;
 
   final NativeSession session;
 
@@ -261,6 +268,20 @@ class _ViewerPageState extends State<ViewerPage> {
   String? _error;
   int _frames = 0;
   int _heldButtons = 0;
+  late final TouchGestureController _touch;
+  late final TextEditingController _imeController;
+  late final FocusNode _imeFocus;
+  String _imeBuffer = '';
+  bool _keyboardActive = false;
+  int _stickyModifiers = 0;
+  TouchMode _touchMode = TouchMode.direct;
+  double _zoomScale = 1.0;
+  double _cursorX = 0.5;
+  double _cursorY = 0.5;
+
+  /// Touch toolbar on phone/tablet; tests force it via [ViewerPage.showToolbar].
+  bool get _showControls =>
+      widget.showToolbar ?? (Platform.isAndroid || Platform.isIOS);
 
   NativeSession get _session => widget.session;
 
@@ -286,6 +307,8 @@ class _ViewerPageState extends State<ViewerPage> {
         }).catchError((Object _) {}));
       }
       if (connection['generation'] != _connection['generation']) {
+        // Stale in-flight gestures would send buttons into a new connection.
+        _touch.reset();
         _startPolling();
       }
       if (mounted) {
@@ -299,6 +322,22 @@ class _ViewerPageState extends State<ViewerPage> {
       _session.timings,
       add: WidgetsBinding.instance.addTimingsCallback,
       remove: WidgetsBinding.instance.removeTimingsCallback,
+    );
+    _imeController = TextEditingController();
+    _imeFocus = FocusNode();
+    _imeFocus.addListener(() {
+      if (!_imeFocus.hasFocus && _keyboardActive && mounted) {
+        setState(() => _keyboardActive = false);
+      }
+    });
+    _touch = TouchGestureController(
+      callbacks: TouchInputCallbacks(
+        onButton: (button, pressed) => _session.pointerButton(button, pressed),
+        onMoveAbsolute: (position) => _session.pointerMove(position.dx, position.dy),
+        onMoveRelative: _glideBy,
+        onWheel: (dx, dy) => _session.wheel(dx, dy),
+        onZoom: _applyZoomIntent,
+      ),
     );
     _initializeRenderer();
   }
@@ -332,6 +371,9 @@ class _ViewerPageState extends State<ViewerPage> {
 
   @override
   void dispose() {
+    _touch.dispose();
+    _imeController.dispose();
+    _imeFocus.dispose();
     _timer?.cancel();
     _audioTimer?.cancel();
     _frameTimings.dispose();
@@ -414,6 +456,114 @@ class _ViewerPageState extends State<ViewerPage> {
     }
   }
 
+  void _applyZoomIntent(double multiplier) {
+    if (mounted) {
+      setState(() {
+        _zoomScale = (_zoomScale * multiplier).clamp(1.0, 4.0).toDouble();
+      });
+    }
+  }
+
+  void _glideBy(Offset fingerDelta) {
+    final renderObject = _surfaceKey.currentContext?.findRenderObject();
+    final image = _image;
+    if (renderObject is! RenderBox || !renderObject.hasSize) return;
+    // The surface box may sit behind a FittedBox transform (texture branch);
+    // express its bounds in screen pixels so the ratio matches the space
+    // finger deltas arrive in.
+    final bounds = MatrixUtils.transformRect(
+      renderObject.getTransformTo(null),
+      Offset.zero & renderObject.size,
+    );
+    final ratio = normalizedDeltaPerLogicalPixel(
+      boxSize: bounds.size,
+      imageSize: Size(
+        (image?.width ?? _session.width).toDouble(),
+        (image?.height ?? _session.height).toDouble(),
+      ),
+    );
+    if (ratio == null) return;
+    final scaled = Offset(
+      fingerDelta.dx * ratio.dx * TouchGestureController.touchpadSensitivity,
+      fingerDelta.dy * ratio.dy * TouchGestureController.touchpadSensitivity,
+    );
+    _cursorX = (_cursorX + scaled.dx).clamp(0.0, 1.0).toDouble();
+    _cursorY = (_cursorY + scaled.dy).clamp(0.0, 1.0).toDouble();
+    _session.pointerMove(_cursorX, _cursorY);
+  }
+
+  void _sendKeysym(int keysym, bool pressed) {
+    final sticky = _stickyModifiers;
+    _session.key(keysym, pressed, _modifiers());
+    if (pressed && sticky != 0 && mounted) {
+      setState(() => _stickyModifiers = 0);
+    }
+  }
+
+  void _tapKey(int keysym) {
+    _sendKeysym(keysym, true);
+    _sendKeysym(keysym, false);
+  }
+
+  void _toggleSticky(int bit) {
+    setState(() => _stickyModifiers ^= bit);
+  }
+
+  void _setMode(TouchMode value) {
+    setState(() => _touchMode = value);
+    _touch.mode = value;
+  }
+
+  void _resetZoom() {
+    setState(() => _zoomScale = 1.0);
+  }
+
+  void _toggleKeyboard() {
+    if (_keyboardActive) {
+      _imeFocus.unfocus();
+      if (mounted) setState(() => _keyboardActive = false);
+      return;
+    }
+    if (mounted) setState(() => _keyboardActive = true);
+    _imeFocus.requestFocus();
+  }
+
+  void _onImeChanged(String text) {
+    final previous = _imeBuffer;
+    // The invisible field must not grow forever. Programmatic value changes
+    // do not fire onChanged, so this flush can never read as a backspace run.
+    if (text.length > 400) {
+      _imeBuffer = '';
+      _imeController.value = const TextEditingValue(
+        text: '',
+        selection: TextSelection.collapsed(offset: 0),
+      );
+      return;
+    }
+    _imeBuffer = text;
+    if (text.length > previous.length) {
+      for (final rune in text.substring(previous.length).runes) {
+        if (rune == 0x0a) {
+          _tapKey(0xff0d);
+          continue;
+        }
+        final keysym = keysymForCharacter(String.fromCharCode(rune));
+        if (keysym != null) _tapKey(keysym);
+      }
+      return;
+    }
+    for (var count = previous.length - text.length; count > 0; count--) {
+      _tapKey(0xff08);
+    }
+  }
+
+  KeyEventResult _onImeKeys(FocusNode node, KeyEvent event) {
+    final keysym = keysymForLogicalKey(event.logicalKey);
+    if (keysym == null) return KeyEventResult.ignored;
+    _sendKeysym(keysym, event is KeyDownEvent || event is KeyRepeatEvent);
+    return KeyEventResult.handled;
+  }
+
   void _toggleAudio() {
     final enabled = _audio['requested'] == true;
     try {
@@ -479,24 +629,51 @@ class _ViewerPageState extends State<ViewerPage> {
     );
   }
 
-  bool _sendPointer(PointerEvent event) {
+  /// Map a global pointer position into surface-local logical pixels plus the
+  /// clamped normalized remote point; null when no surface is painted yet.
+  (Offset, Offset?)? _surfaceMap(
+    PointerEvent event, {
+    required bool clampOutside,
+  }) {
     final renderObject = _surfaceKey.currentContext?.findRenderObject();
     final image = _image;
     if (renderObject is! RenderBox || !renderObject.hasSize || (image == null && _texture == null)) {
-      return false;
+      return null;
     }
+    final logical = renderObject.globalToLocal(event.position);
     final position = normalizedImagePosition(
-      localPosition: renderObject.globalToLocal(event.position),
+      localPosition: logical,
       boxSize: renderObject.size,
       imageSize: Size((image?.width ?? _session.width).toDouble(), (image?.height ?? _session.height).toDouble()),
-      clampOutside: _heldButtons != 0,
+      clampOutside: clampOutside,
     );
+    return (logical, position);
+  }
+
+  bool _sendPointer(PointerEvent event) {
+    // Touch is owned by the gesture controller; anything reaching here is
+    // mouse, stylus or trackpad.
+    if (event.kind == PointerDeviceKind.touch) return false;
+    final map = _surfaceMap(event, clampOutside: _heldButtons != 0);
+    final position = map?.$2;
     if (position == null) return false;
     _session.pointerMove(position.dx, position.dy);
     return true;
   }
 
   void _onPointerDown(PointerDownEvent event) {
+    if (event.kind == PointerDeviceKind.touch) {
+      final map = _surfaceMap(event, clampOutside: true);
+      if (map != null && map.$2 != null) {
+        _touch.pointerDown(
+          event.pointer,
+          logical: map.$1,
+          normalized: map.$2!,
+          at: event.timeStamp,
+        );
+      }
+      return;
+    }
     if (!_sendPointer(event)) return;
     const mask = kPrimaryButton | kSecondaryButton | kTertiaryButton;
     final pressed = event.buttons & mask;
@@ -508,6 +685,10 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   void _onPointerUp(PointerUpEvent event) {
+    if (event.kind == PointerDeviceKind.touch) {
+      _touch.pointerUp(event.pointer, at: event.timeStamp);
+      return;
+    }
     _sendPointer(event);
     // Up events report the buttons that are still held (usually none), so
     // anything we pressed that is no longer set has been released.
@@ -520,10 +701,25 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   void _onPointerCancel(PointerCancelEvent event) {
+    if (event.kind == PointerDeviceKind.touch) {
+      _touch.pointerCancel(event.pointer);
+      return;
+    }
     for (final button in pointerButtonsForMask(_heldButtons)) {
       _session.pointerButton(button, false);
     }
     _heldButtons = 0;
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (event.kind == PointerDeviceKind.touch) {
+      final map = _surfaceMap(event, clampOutside: true);
+      if (map != null) {
+        _touch.pointerMove(event.pointer, logical: map.$1, normalized: map.$2);
+      }
+      return;
+    }
+    _sendPointer(event);
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -537,10 +733,11 @@ class _ViewerPageState extends State<ViewerPage> {
 
   int _modifiers() {
     final keyboard = HardwareKeyboard.instance;
-    return (keyboard.isShiftPressed ? 1 : 0) |
+    final held = (keyboard.isShiftPressed ? 1 : 0) |
         (keyboard.isControlPressed ? 2 : 0) |
         (keyboard.isAltPressed ? 4 : 0) |
         (keyboard.isMetaPressed ? 8 : 0);
+    return held | _stickyModifiers;
   }
 
   void _disconnect() {
@@ -599,57 +796,124 @@ class _ViewerPageState extends State<ViewerPage> {
             ),
           ],
         ),
-        body: RemoteScrollRegion(
-          generation: _connection['generation'],
-          acceptPosition: _sendPointer,
-          sendWheel: (delta) => _session.wheel(delta.dx, delta.dy),
-          child: Listener(
-            behavior: HitTestBehavior.opaque,
-            onPointerHover: _sendPointer,
-            onPointerMove: _sendPointer,
-            onPointerDown: _onPointerDown,
-            onPointerUp: _onPointerUp,
-            onPointerCancel: _onPointerCancel,
-            child: ColoredBox(
-              color: Colors.black,
-              child: Center(
-                child: _error != null
-                    ? Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          _error!,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: colors.error),
-                        ),
-                      )
-                    : _texture != null && _frames > 0
-                    ? RepaintBoundary(
-                        key: widget.captureKey,
-                        child: FittedBox(fit: BoxFit.contain, child: SizedBox(
-                          key: _surfaceKey,
-                          width: _session.width.toDouble(), height: _session.height.toDouble(),
-                          child: Texture(textureId: _texture!.id),
-                        )),
-                      )
-                    : _image == null
-                    ? const Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CircularProgressIndicator(),
-                          SizedBox(height: 16),
-                          Text('Waiting for the first frame…'),
-                        ],
-                      )
-                    : RawImage(
-                        key: _surfaceKey,
-                        image: _image,
-                        fit: BoxFit.contain,
-                      ),
+        body: Stack(
+          children: [
+            RemoteScrollRegion(
+              generation: _connection['generation'],
+              acceptPosition: _sendPointer,
+              sendWheel: (delta) => _session.wheel(delta.dx, delta.dy),
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerHover: _sendPointer,
+                onPointerMove: _onPointerMove,
+                onPointerDown: _onPointerDown,
+                onPointerUp: _onPointerUp,
+                onPointerCancel: _onPointerCancel,
+                child: ColoredBox(
+                  color: Colors.black,
+                  child: ClipRect(
+                    // ClipRect sits OUTSIDE Center so the clip box is the
+                    // whole viewer area; the scaled surface paints beyond the
+                    // letterboxed child and must be cut at the screen edge.
+                    child: Center(
+                      child: _error != null
+                          ? Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Text(
+                                _error!,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: colors.error),
+                              ),
+                            )
+                          : Transform.scale(
+                              scale: _zoomScale,
+                              child: _zoomedSurface(),
+                            ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (_showControls) ..._touchOverlay(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _zoomedSurface() {
+    if (_texture != null && _frames > 0) {
+      return RepaintBoundary(
+        key: widget.captureKey,
+        child: FittedBox(fit: BoxFit.contain, child: SizedBox(
+          key: _surfaceKey,
+          width: _session.width.toDouble(), height: _session.height.toDouble(),
+          child: Texture(textureId: _texture!.id),
+        )),
+      );
+    }
+    if (_image == null) {
+      return const Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CircularProgressIndicator(),
+          SizedBox(height: 16),
+          Text('Waiting for the first frame…'),
+        ],
+      );
+    }
+    return RawImage(
+      key: _surfaceKey,
+      image: _image,
+      fit: BoxFit.contain,
+    );
+  }
+
+  List<Widget> _touchOverlay() {
+    return [
+      Positioned(
+        left: 10,
+        bottom: 64,
+        child: IgnorePointer(
+          child: Opacity(
+            opacity: 0,
+            child: Focus(
+              onKeyEvent: _onImeKeys,
+              child: SizedBox(
+                width: 48,
+                child: TextField(
+                  controller: _imeController,
+                  focusNode: _imeFocus,
+                  keyboardType: TextInputType.multiline,
+                  maxLines: null,
+                  textInputAction: TextInputAction.newline,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  onChanged: _onImeChanged,
+                  decoration: const InputDecoration.collapsed(hintText: ''),
+                  style: const TextStyle(fontSize: 8, color: Colors.transparent),
+                ),
               ),
             ),
           ),
         ),
       ),
-    );
+      Positioned(
+        left: 0,
+        right: 0,
+        bottom: 0,
+        child: ViewerTouchToolbar(
+          mode: _touchMode,
+          onMode: _setMode,
+          stickyModifiers: _stickyModifiers,
+          onSticky: _toggleSticky,
+          onQuickKey: (id) => _tapKey(id == 'escape' ? 0xff1b : 0xff09),
+          keyboardActive: _keyboardActive,
+          onKeyboard: _toggleKeyboard,
+          zoomScale: _zoomScale,
+          onResetZoom: _resetZoom,
+        ),
+      ),
+    ];
   }
 }
