@@ -115,7 +115,6 @@ class TouchGestureController {
     if (_two.isNotEmpty) {
       // One partner of a two-finger gesture already lifted; treat a fresh
       // finger as the replacement partner with re-anchored span.
-      if (pointer != _two.keys.single) return;
       _beginTwo(pointer, logical, at);
       return;
     }
