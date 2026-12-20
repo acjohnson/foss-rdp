@@ -39,7 +39,12 @@ apps, system libraries (including GTK on Linux) are still required.
 
 For a local desktop build, build the Rust library as above and copy it into
 those same locations in the generated Flutter build bundle. On Android, place
-the target library under `android/app/src/main/jniLibs/<abi>/`. iOS requires
+the target library under `android/app/src/main/jniLibs/<abi>/` next to the
+`libc++_shared.so` C++ runtime it links (OpenH264's C++ sources build against
+the NDK's shared C++ runtime, which is not a system library on any supported
+Android API); `scripts/package-android-cxx-runtime.sh` stages both from the
+NDK and `scripts/audit-android-apk.py` verifies the packaged APK keeps them.
+iOS requires
 linking the Rust static library into the Runner; the Dart loader resolves those
 symbols from the process image.
 

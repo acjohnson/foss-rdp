@@ -460,6 +460,9 @@ jobs:
             exit "$code"
           fi
 
+      - name: Package the C++ runtime beside the Rust bridge
+        run: bash scripts/package-android-cxx-runtime.sh
+
       - name: Build APK (bounded Maven rate-limit recovery)
         working-directory: flutter
         shell: bash
@@ -473,6 +476,11 @@ jobs:
             done
             exit "$code"
           fi
+
+      - name: Audit packaged APK dependencies
+        run: |
+          python3 scripts/audit-android-apk.py \
+            --apk flutter/build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload Android build diagnostics (not release assets)
         if: always()
