@@ -419,12 +419,24 @@ async fn handle_client_with_leases(
                     });
                     // The first event only starts initialization. Do not queue
                     // input while a local approval or portal request is open.
-                    if (starting || worker.ready.load(Ordering::Acquire))
-                        && worker.sender.try_send(event).is_err()
-                    {
-                        warn!("input queue unavailable; disabling input for this stream");
-                        input_disabled = true;
-                        drop(input.take());
+                    if starting || worker.ready.load(Ordering::Acquire) {
+                        match worker.sender.try_send(event) {
+                            Ok(()) => {}
+                            // Absolute moves supersede each other. If the
+                            // worker is mid-injection, drop this one instead
+                            // of tearing down a working input stream; the
+                            // newest move wins as soon as the queue drains.
+                            Err(std::sync::mpsc::TrySendError::Full(
+                                InputEvent::PointerMove { .. },
+                            )) => {}
+                            Err(_) => {
+                                warn!(
+                                    "input queue unavailable; disabling input for this stream"
+                                );
+                                input_disabled = true;
+                                drop(input.take());
+                            }
+                        }
                     }
                 }
             }
@@ -800,6 +812,27 @@ impl Drop for InputJob {
     }
 }
 
+/// Collapse a run of queued absolute pointer moves to its newest position.
+/// Moves carry no state, so superseded positions can never be missed; replaying
+/// them would only add portal round-trips and cursor lag. Returns the event to
+/// inject now plus the first stateful event found behind the run, which the
+/// worker injects next so press/release ordering stays intact.
+fn coalesce_pointer_moves(
+    mut event: InputEvent,
+    receiver: &std::sync::mpsc::Receiver<InputEvent>,
+) -> (InputEvent, Option<InputEvent>) {
+    if !matches!(event, InputEvent::PointerMove { .. }) {
+        return (event, None);
+    }
+    loop {
+        match receiver.try_recv() {
+            Ok(next @ InputEvent::PointerMove { .. }) => event = next,
+            Ok(other) => return (event, Some(other)),
+            Err(_) => return (event, None),
+        }
+    }
+}
+
 fn start_input_worker(backend: Option<String>, connection: InputConnection) -> InputJob {
     start_input_worker_with(Arc::clone(&connection.cancelled), move |_| {
         platform::create_input_injector_for_connection(backend.as_deref(), connection)
@@ -848,12 +881,14 @@ fn start_input_worker_with(
         INPUT_WORKER_READY_COUNT.fetch_add(1, Ordering::SeqCst);
         worker_ready.store(true, Ordering::Release);
         let mut inject_failure_streak: u32 = 0;
+        let mut pending: Option<InputEvent> = None;
         loop {
             if worker_cancel.load(Ordering::Acquire) {
                 break;
             }
             match worker_suspension.load(Ordering::Acquire) {
                 1 => {
+                    pending = None;
                     while receiver.try_recv().is_ok() {}
                     if injector.release_all().is_err() {
                         worker_suspension.store(3, Ordering::Release);
@@ -863,6 +898,7 @@ fn start_input_worker_with(
                     continue;
                 }
                 2 => {
+                    pending = None;
                     while receiver.try_recv().is_ok() {}
                     if injector.poll().is_err() {
                         break;
@@ -872,7 +908,11 @@ fn start_input_worker_with(
                 }
                 _ => {}
             }
-            match receiver.recv_timeout(Duration::from_millis(20)) {
+            let received = match pending.take() {
+                Some(event) => Ok(event),
+                None => receiver.recv_timeout(Duration::from_millis(20)),
+            };
+            match received {
                 Ok(event) => {
                     if worker_cancel.load(Ordering::Acquire) {
                         break;
@@ -880,6 +920,11 @@ fn start_input_worker_with(
                     if worker_suspension.load(Ordering::Acquire) != 0 {
                         continue;
                     }
+                    // A slow portal call lets moves pile up. Inject only the
+                    // newest position; retain the first stateful event behind
+                    // the run for the next pass so ordering survives.
+                    let (event, deferred) = coalesce_pointer_moves(event, &receiver);
+                    pending = deferred;
                     if let Err(err) = injector.inject(&event) {
                         // Position and scroll events carry no state: dropping
                         // one is safe because the next absolute pointer move
@@ -1367,6 +1412,64 @@ mod tests {
         let guard = AbortOnDrop(task.abort_handle());
         drop(guard);
         assert!(task.await.unwrap_err().is_cancelled());
+    }
+
+    #[test]
+    fn queued_pointer_moves_collapse_to_the_newest_position() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+        sender
+            .try_send(InputEvent::PointerMove { x: 0.1, y: 0.1 })
+            .unwrap();
+        sender
+            .try_send(InputEvent::PointerMove { x: 0.2, y: 0.2 })
+            .unwrap();
+        sender
+            .try_send(InputEvent::Key {
+                keysym: 0xff0d,
+                pressed: true,
+                modifiers: 0,
+            })
+            .unwrap();
+        let (event, deferred) =
+            coalesce_pointer_moves(InputEvent::PointerMove { x: 0.0, y: 0.0 }, &receiver);
+        assert!(matches!(event, InputEvent::PointerMove { x, y } if x == 0.2 && y == 0.2));
+        assert!(matches!(deferred, Some(InputEvent::Key { .. })));
+    }
+
+    #[test]
+    fn coalescing_keeps_a_stateful_head_and_queued_moves_intact() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+        sender
+            .try_send(InputEvent::PointerMove { x: 0.5, y: 0.5 })
+            .unwrap();
+        let (event, deferred) = coalesce_pointer_moves(
+            InputEvent::PointerButton {
+                button: 1,
+                pressed: true,
+            },
+            &receiver,
+        );
+        assert!(matches!(
+            event,
+            InputEvent::PointerButton {
+                button: 1,
+                pressed: true
+            }
+        ));
+        assert!(deferred.is_none());
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(InputEvent::PointerMove { .. })
+        ));
+    }
+
+    #[test]
+    fn coalescing_returns_the_newest_move_when_the_queue_is_empty() {
+        let (_sender, receiver) = std::sync::mpsc::sync_channel(8);
+        let (event, deferred) =
+            coalesce_pointer_moves(InputEvent::PointerMove { x: 0.7, y: 0.3 }, &receiver);
+        assert!(matches!(event, InputEvent::PointerMove { x, y } if x == 0.7 && y == 0.3));
+        assert!(deferred.is_none());
     }
 
     // Like the portal backend, this mock owns a runtime and blocks during
