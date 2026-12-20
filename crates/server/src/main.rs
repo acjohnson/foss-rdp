@@ -223,6 +223,7 @@ async fn handle_client_with_leases(
     audio_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut input: Option<InputJob> = None;
     let mut input_disabled = false;
+    let mut queue_drop_warned = false;
     let mut job: Option<StreamJob> = None;
     let mut resumable = false;
     let mut resume_offered = false;
@@ -420,19 +421,20 @@ async fn handle_client_with_leases(
                     // The first event only starts initialization. Do not queue
                     // input while a local approval or portal request is open.
                     if starting || worker.ready.load(Ordering::Acquire) {
-                        match worker.sender.try_send(event) {
-                            Ok(()) => {}
-                            // Absolute moves supersede each other. If the
-                            // worker is mid-injection, drop this one instead
-                            // of tearing down a working input stream; the
-                            // newest move wins as soon as the queue drains.
-                            Err(std::sync::mpsc::TrySendError::Full(
-                                InputEvent::PointerMove { .. },
-                            )) => {}
-                            Err(_) => {
-                                warn!(
-                                    "input queue unavailable; disabling input for this stream"
-                                );
+                        match enqueue_input(&worker.sender, event) {
+                            InputQueued::Sent => {}
+                            // The worker is behind. Stateless events are
+                            // superseded by the next one, so dropping them
+                            // keeps the stream alive; warn once so a wedged
+                            // worker leaves a trace instead of a silent freeze.
+                            InputQueued::Dropped => {
+                                if !queue_drop_warned {
+                                    queue_drop_warned = true;
+                                    warn!("input queue full; dropping superseded events");
+                                }
+                            }
+                            InputQueued::Failed => {
+                                warn!("input queue unavailable; disabling input for this stream");
                                 input_disabled = true;
                                 drop(input.take());
                             }
@@ -831,6 +833,42 @@ fn coalesce_pointer_moves(
             Err(_) => return (event, None),
         }
     }
+}
+
+/// Hand one input event to the worker, reporting whether input can continue.
+/// Absolute moves and wheel deltas carry no state and are superseded by the
+/// next event of their kind, so a full queue may drop them instead of tearing
+/// the stream down; buttons and keys must be delivered or the injected
+/// held-state desynchronizes.
+fn enqueue_input(
+    sender: &std::sync::mpsc::SyncSender<InputEvent>,
+    event: InputEvent,
+) -> InputQueued {
+    match sender.try_send(event) {
+        Ok(()) => InputQueued::Sent,
+        Err(std::sync::mpsc::TrySendError::Full(event)) => {
+            if matches!(
+                event,
+                InputEvent::PointerMove { .. } | InputEvent::Wheel { .. }
+            ) {
+                InputQueued::Dropped
+            } else {
+                InputQueued::Failed
+            }
+        }
+        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => InputQueued::Failed,
+    }
+}
+
+/// Outcome of handing one event to the input worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputQueued {
+    Sent,
+    /// A stateless event was dropped: the worker is behind, and the next
+    /// event of the same kind carries the newer state.
+    Dropped,
+    /// The queue is closed, or a stateful event could not be delivered.
+    Failed,
 }
 
 fn start_input_worker(backend: Option<String>, connection: InputConnection) -> InputJob {
@@ -1470,6 +1508,34 @@ mod tests {
             coalesce_pointer_moves(InputEvent::PointerMove { x: 0.7, y: 0.3 }, &receiver);
         assert!(matches!(event, InputEvent::PointerMove { x, y } if x == 0.7 && y == 0.3));
         assert!(deferred.is_none());
+    }
+
+    #[test]
+    fn a_full_queue_drops_stateless_events_but_not_stateful_ones() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        sender
+            .try_send(InputEvent::PointerMove { x: 0.0, y: 0.0 })
+            .unwrap();
+
+        let move_event = InputEvent::PointerMove { x: 1.0, y: 1.0 };
+        let wheel = InputEvent::Wheel { dx: 1.0, dy: 1.0 };
+        let key = InputEvent::Key {
+            keysym: 0x61,
+            pressed: true,
+            modifiers: 0,
+        };
+        let button = InputEvent::PointerButton {
+            button: 1,
+            pressed: true,
+        };
+        assert_eq!(enqueue_input(&sender, move_event), InputQueued::Dropped);
+        assert_eq!(enqueue_input(&sender, wheel), InputQueued::Dropped);
+        assert_eq!(enqueue_input(&sender, key), InputQueued::Failed);
+        assert_eq!(enqueue_input(&sender, button), InputQueued::Failed);
+
+        // A disconnected worker is still fatal: nothing can be injected.
+        drop(receiver);
+        assert_eq!(enqueue_input(&sender, move_event), InputQueued::Failed);
     }
 
     // Like the portal backend, this mock owns a runtime and blocks during
