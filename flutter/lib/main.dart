@@ -354,10 +354,11 @@ class _ViewerPageState extends State<ViewerPage> {
             _dragCursorBy(delta);
           }
         },
-        // Two fingers stay the plain remote wheel at every zoom; the zoomed
-        // viewport is steered by the cursor-follow pan instead of a
-        // two-finger pan gesture.
-        onWheel: (dx, dy) => _session.wheel(dx, dy),
+        // Two fingers stay the plain remote wheel at every zoom. The pan
+        // delta arrives in viewer pixels, so the live zoom divides it back
+        // down to the surface units the protocol scrolls in.
+        onWheel: (dx, dy) =>
+            _session.wheel(dx / _zoomScale, dy / _zoomScale),
         onZoom: _applyZoomIntent,
       ),
     );
