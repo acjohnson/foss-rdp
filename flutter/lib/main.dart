@@ -910,12 +910,13 @@ class _ViewerPageState extends State<ViewerPage> {
                               offset: _zoomPan,
                               child: Transform.scale(
                                 scale: _zoomScale,
-                                // Gesture-driven transform edits then only
-                                // recomposite the cached boundary content
-                                // instead of repainting the video surface.
-                                child: RepaintBoundary(
-                                  child: _zoomedSurface(),
-                                ),
+                                // No RepaintBoundary here: it would cache the
+                                // video at letterbox scale and the zoom
+                                // transform would then resample that cache a
+                                // second time with a drifting subpixel phase
+                                // while panning - the reported shimmer. A
+                                // direct paint resamples the frame once.
+                                child: _zoomedSurface(),
                               ),
                             ),
                     ),
@@ -955,6 +956,9 @@ class _ViewerPageState extends State<ViewerPage> {
       key: _surfaceKey,
       image: _image,
       fit: BoxFit.contain,
+      // Mipmapped sampling for the wide letterbox decimation; bilinear-only
+      // (low) aliases text and fine detail on every frame.
+      filterQuality: ui.FilterQuality.medium,
     );
   }
 
