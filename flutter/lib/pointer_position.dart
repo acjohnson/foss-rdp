@@ -34,6 +34,25 @@ Offset? normalizedImagePosition({
   return Offset(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
 }
 
+/// The inverse of [normalizedImagePosition]: the box-local logical pixel at
+/// which the image fraction [normalized] paints under BoxFit.contain. Only
+/// the paint rect matters; the letterbox margins cancel out symmetrically.
+Offset logicalPositionFromNormalized({
+  required Offset normalized,
+  required Size boxSize,
+  required Size imageSize,
+}) {
+  final fitted = applyBoxFit(BoxFit.contain, imageSize, boxSize);
+  final rect = Alignment.center.inscribe(
+    fitted.destination,
+    Offset.zero & boxSize,
+  );
+  return Offset(
+    rect.left + normalized.dx * rect.width,
+    rect.top + normalized.dy * rect.height,
+  );
+}
+
 /// Normalized units for one logical pixel of finger travel inside the
 /// BoxFit.contain paint rect: the touchpad-glide conversion factor. Only the
 /// rect SIZE matters here, not its position within the letterbox.

@@ -42,6 +42,54 @@ void main() {
     },
   );
 
+  Offset forward(Offset fraction, Size box, Size image) =>
+      logicalPositionFromNormalized(
+        normalized: fraction,
+        boxSize: box,
+        imageSize: image,
+      );
+
+  test('forward map places fractions inside the contain rect', () {
+    const box = Size(1000, 1000), image = Size(1920, 1080);
+    // Inverse of the wide-image expectations above: the contain rect is
+    // 1000x562.5, centered with a 218.75 top letterbox.
+    expect(forward(Offset.zero, box, image), const Offset(0, 218.75));
+    expect(
+      forward(const Offset(1, 1), box, image),
+      const Offset(1000, 781.25),
+    );
+    expect(
+      forward(const Offset(.25, .25), box, image),
+      const Offset(250, 359.375),
+    );
+    const portraitBox = Size(1000, 500), portraitImage = Size(500, 1000);
+    expect(
+      forward(Offset.zero, portraitBox, portraitImage),
+      const Offset(375, 0),
+    );
+    expect(
+      forward(const Offset(1, 1), portraitBox, portraitImage),
+      const Offset(625, 500),
+    );
+  });
+
+  test('forward map and map round-trip across letterbox orientations', () {
+    // Binary-exact fractions only, so equality survives float round-trips.
+    const box = Size(1000, 1000), image = Size(1920, 1080);
+    const portraitBox = Size(500, 1000), landscapeImage = Size(1600, 900);
+    for (final fraction in [
+      Offset.zero,
+      const Offset(.25, .25),
+      const Offset(.5, .5),
+      const Offset(1, 1),
+    ]) {
+      final local = forward(fraction, box, image);
+      expect(map(local, box, image), fraction);
+      final portraitLocal = forward(fraction, portraitBox, landscapeImage);
+      expect(map(portraitLocal, portraitBox, landscapeImage), fraction);
+    }
+  });
+
   test('reject missing image geometry and non-finite coordinates', () {
     expect(map(Offset.zero, Size.zero, const Size(10, 10)), isNull);
     expect(map(Offset.zero, const Size(10, 10), Size.zero), isNull);

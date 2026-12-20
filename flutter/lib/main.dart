@@ -335,9 +335,28 @@ class _ViewerPageState extends State<ViewerPage> {
     _touch = TouchGestureController(
       callbacks: TouchInputCallbacks(
         onButton: (button, pressed) => _session.pointerButton(button, pressed),
-        onMoveAbsolute: (position) => _session.pointerMove(position.dx, position.dy),
-        onMoveRelative: _glideBy,
-        onWheel: _zoomedPanOrWheel,
+        // Press jumps also re-sync the tracked cursor: direct drags map
+        // their deltas from this baseline onward.
+        onMoveAbsolute: (position) {
+          _cursorX = position.dx;
+          _cursorY = position.dy;
+          _session.pointerMove(position.dx, position.dy);
+        },
+        // Direct drags stream deltas too (the press jump re-anchors the
+        // cursor): touchpad glides keep their amplified rate, direct drags
+        // map at the plain press-jump rate, and a zoomed viewport follows
+        // the cursor with a minimal edge pan, NoMachine-style.
+        onMoveRelative: (delta) {
+          if (_touchMode == TouchMode.touchpad) {
+            _glideBy(delta);
+          } else {
+            _dragCursorBy(delta);
+          }
+        },
+        // Two fingers stay the plain remote wheel at every zoom; the zoomed
+        // viewport is steered by the cursor-follow pan instead of a
+        // two-finger pan gesture.
+        onWheel: (dx, dy) => _session.wheel(dx, dy),
         onZoom: _applyZoomIntent,
       ),
     );
@@ -489,20 +508,6 @@ class _ViewerPageState extends State<ViewerPage> {
     });
   }
 
-  /// While zoomed the two-finger pan stream steers the local viewport and
-  /// the view follows the fingers; at 1.0 it is the plain remote wheel.
-  void _zoomedPanOrWheel(double dx, double dy) {
-    if (_zoomScale <= 1.0) {
-      _session.wheel(dx, dy);
-      return;
-    }
-    // The gesture controller already inverted the finger pan for the wheel
-    // axis; undo that inversion so the offset tracks finger travel directly.
-    if (mounted) {
-      setState(() => _zoomPan = _boundedZoomPan(_zoomPan - Offset(dx, dy)));
-    }
-  }
-
   /// Clamp a tentative pan offset against the viewer box for the current
   /// zoom; before any geometry is laid out nothing can be uncovered, so the
   /// offset is zero.
@@ -542,6 +547,20 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   void _glideBy(Offset fingerDelta) {
+    _moveCursorBy(
+      fingerDelta,
+      sensitivity: TouchGestureController.touchpadSensitivity,
+    );
+  }
+
+  /// Direct-mode drag: cursor deltas at the same proportional rate a press
+  /// jump uses (sensitivity 1.0), the NoMachine-style zoomed-drag model
+  /// where the viewport follows the cursor instead of the fingers.
+  void _dragCursorBy(Offset fingerDelta) {
+    _moveCursorBy(fingerDelta, sensitivity: 1.0);
+  }
+
+  void _moveCursorBy(Offset fingerDelta, {required double sensitivity}) {
     final renderObject = _surfaceKey.currentContext?.findRenderObject();
     final image = _image;
     if (renderObject is! RenderBox || !renderObject.hasSize) return;
@@ -561,12 +580,62 @@ class _ViewerPageState extends State<ViewerPage> {
     );
     if (ratio == null) return;
     final scaled = Offset(
-      fingerDelta.dx * ratio.dx * TouchGestureController.touchpadSensitivity,
-      fingerDelta.dy * ratio.dy * TouchGestureController.touchpadSensitivity,
+      fingerDelta.dx * ratio.dx * sensitivity,
+      fingerDelta.dy * ratio.dy * sensitivity,
     );
     _cursorX = (_cursorX + scaled.dx).clamp(0.0, 1.0).toDouble();
     _cursorY = (_cursorY + scaled.dy).clamp(0.0, 1.0).toDouble();
     _session.pointerMove(_cursorX, _cursorY);
+    _panToFollowCursor();
+  }
+
+  /// Zoomed-viewport cursor follow, NoMachine-style: pan by the smallest
+  /// shift that keeps the remote cursor inside a margin around the screen
+  /// edge, so a single drag sweeps the whole desktop screen by screen. A
+  /// no-op at or below 1.0, where nothing is uncovered.
+  void _panToFollowCursor() {
+    if (!mounted || _zoomScale <= 1.0) return;
+    final surface = _surfaceKey.currentContext?.findRenderObject();
+    final viewer = _viewerKey.currentContext?.findRenderObject();
+    if (surface is! RenderBox ||
+        !surface.hasSize ||
+        viewer is! RenderBox ||
+        !viewer.hasSize) {
+      return;
+    }
+    final local = logicalPositionFromNormalized(
+      normalized: Offset(_cursorX, _cursorY),
+      boxSize: surface.size,
+      imageSize: Size(
+        (_image?.width ?? _session.width).toDouble(),
+        (_image?.height ?? _session.height).toDouble(),
+      ),
+    );
+    final onScreen = viewer.globalToLocal(surface.localToGlobal(local));
+    const inset = 48.0;
+    final bounds = ui.Rect.fromLTWH(
+      inset,
+      inset,
+      (viewer.size.width - 2 * inset).clamp(0.0, double.infinity).toDouble(),
+      (viewer.size.height - 2 * inset).clamp(0.0, double.infinity).toDouble(),
+    );
+    if (bounds.contains(onScreen)) return;
+    // The pan offset sits outside the scale in the transform chain, so it
+    // translates the frame 1:1 on screen: the on-screen excess maps
+    // directly onto the pan shift, then clamps against the zoom range.
+    final shift = Offset(
+      onScreen.dx < bounds.left
+          ? onScreen.dx - bounds.left
+          : onScreen.dx > bounds.right
+              ? onScreen.dx - bounds.right
+              : 0.0,
+      onScreen.dy < bounds.top
+          ? onScreen.dy - bounds.top
+          : onScreen.dy > bounds.bottom
+              ? onScreen.dy - bounds.bottom
+              : 0.0,
+    );
+    setState(() => _zoomPan = _boundedZoomPan(_zoomPan - shift));
   }
 
   void _sendKeysym(int keysym, bool pressed) {

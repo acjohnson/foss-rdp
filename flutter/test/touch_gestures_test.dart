@@ -87,10 +87,12 @@ void main() {
     );
     h.controller.pointerMove(1, logical: const Offset(140, 100), normalized: const Offset(0.7, 0.5));
     expect(h.clock.armed, isFalse);
-    expect(h.bus.ops, ['abs', 'abs']);
+    expect(h.bus.ops, ['abs']);
+    expect(h.bus.rels, [const Offset(40, 0)]);
     h.controller.pointerMove(1, logical: const Offset(160, 120), normalized: const Offset(0.8, 0.6));
     h.controller.pointerUp(1, at: const Duration(milliseconds: 200));
-    expect(h.bus.ops, ['abs', 'abs', 'abs']);
+    expect(h.bus.ops, ['abs']);
+    expect(h.bus.rels, [const Offset(40, 0), const Offset(20, 20)]);
   });
 
   test('double-tap-hold drags with the left button', () {
@@ -110,7 +112,8 @@ void main() {
     );
     expect(h.bus.ops, ['abs', 'btn1:d', 'btn1:u', 'btn1:d']);
     h.controller.pointerMove(1, logical: const Offset(200, 190), normalized: const Offset(0.8, 0.75));
-    expect(h.bus.ops.last, 'abs');
+    expect(h.bus.ops.last, 'btn1:d');
+    expect(h.bus.rels.single, const Offset(88, 86));
     h.controller.pointerUp(1, at: const Duration(milliseconds: 700));
     expect(h.bus.ops.last, 'btn1:u');
   });
@@ -305,7 +308,8 @@ void main() {
     );
     h.clock.fire();
     h.controller.pointerMove(1, logical: const Offset(120, 100), normalized: const Offset(0.9, 0.5));
-    expect(h.bus.ops, ['abs', 'btn3:d', 'abs']);
+    expect(h.bus.ops, ['abs', 'btn3:d']);
+    expect(h.bus.rels.single, const Offset(20, 0));
     h.controller.pointerUp(1, at: const Duration(milliseconds: 400));
     expect(h.bus.ops.last, 'btn3:u');
   });

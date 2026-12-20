@@ -171,8 +171,13 @@ class TouchGestureController {
       }
       if (_mode == TouchMode.touchpad) {
         callbacks.onMoveRelative?.call(delta);
-      } else if (_moved && normalized != null) {
-        callbacks.onMoveAbsolute?.call(normalized);
+      } else if (_moved) {
+        // Direct drags stream their finger deltas; the viewer jumps the
+        // cursor once on the press and then maps the deltas itself, so a
+        // zoomed drag can carry the cursor past the visible viewport and
+        // the zoomed viewport follows with a minimal pan. A per-move
+        // absolute jump would fight that follow-pan mapping.
+        callbacks.onMoveRelative?.call(delta);
       }
       _logical = logical;
       return;
