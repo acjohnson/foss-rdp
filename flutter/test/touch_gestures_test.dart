@@ -153,19 +153,22 @@ void main() {
     final h = _Harness();
     h.controller.pointerDown(1, logical: const Offset(0, 0), normalized: const Offset(0, 0), at: Duration.zero);
     h.controller.pointerDown(2, logical: const Offset(60, 0), normalized: const Offset(0.1, 0), at: const Duration(milliseconds: 10));
-    // Gentle parallel drift stays under the engagement threshold: no wheel
-    // noise, and a scroll must never be mistaken for a pinch.
+    // Gentle parallel drift: engagement itself never emits, so there is no
+    // wheel noise on the crossing, and a scroll must never be mistaken for
+    // a pinch.
     h.controller.pointerMove(1, logical: const Offset(0, 30));
     h.controller.pointerMove(2, logical: const Offset(60, 30));
     expect(h.bus.wheels, isEmpty);
     expect(h.bus.zooms, isEmpty);
-    // Crossing the engagement drift silently re-anchors the wheel baseline.
+    // Post-engagement every finger move emits one incremental wheel step,
+    // the inverted centroid move since the last anchor, so a move-pair
+    // yields two half-steps that sum to the pair's full drift.
     h.controller.pointerMove(1, logical: const Offset(0, 60));
     h.controller.pointerMove(2, logical: const Offset(60, 60));
-    expect(h.bus.wheels.single.dy, closeTo(-15, 1e-9));
+    expect(h.bus.wheels, [const Offset(0, -15), const Offset(0, -15)]);
     h.controller.pointerMove(1, logical: const Offset(0, 70));
     h.controller.pointerMove(2, logical: const Offset(60, 70));
-    expect(h.bus.wheels.last.dy, closeTo(-5, 1e-9));
+    expect(h.bus.wheels, [const Offset(0, -15), const Offset(0, -15), const Offset(0, -5), const Offset(0, -5)]);
     expect(h.bus.zooms, isEmpty);
     h.controller.pointerUp(1, at: const Duration(milliseconds: 600));
     h.controller.pointerUp(2, at: const Duration(milliseconds: 610));
