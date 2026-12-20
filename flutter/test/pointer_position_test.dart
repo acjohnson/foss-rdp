@@ -178,8 +178,9 @@ void main() {
     expect(cursorDelta(const Offset(1000, 0), 1.0), const Offset(1, 0));
     expect(cursorDelta(const Offset(500, 0), 1.0), const Offset(.5, 0));
     expect(cursorDelta(const Offset(0, 281.25), 1.0), const Offset(0, .5));
-    // At 4x the same finger travel covers a quarter of the image. Dividing
-    // the already-unzoomed surface delta once more would halve this again.
+    // At 4x the same finger travel covers a quarter of the image, i.e. the
+    // zoom divides on top of the contain fit. A second division would cut
+    // this to 0.031 - the double-zoom bug.
     expect(cursorDelta(const Offset(500, 0), 4.0), const Offset(.125, 0));
     expect(cursorDelta(const Offset(0, 281.25), 2.0), const Offset(0, .25));
   });
