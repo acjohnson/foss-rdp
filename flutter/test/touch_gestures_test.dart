@@ -25,13 +25,17 @@ class _Bus {
   final rels = <Offset>[];
   final wheels = <Offset>[];
   final zooms = <double>[];
+  final zoomAnchors = <Offset>[];
 
   TouchInputCallbacks callbacks() => TouchInputCallbacks(
     onButton: (button, pressed) => ops.add('btn$button:${pressed ? 'd' : 'u'}'),
     onMoveAbsolute: (position) => ops.add('abs'),
     onMoveRelative: (delta) => rels.add(delta),
     onWheel: (dx, dy) => wheels.add(Offset(dx, dy)),
-    onZoom: (multiplier) => zooms.add(multiplier),
+    onZoom: (multiplier, midpoint) {
+      zooms.add(multiplier);
+      zoomAnchors.add(midpoint);
+    },
   );
 }
 
@@ -160,6 +164,7 @@ void main() {
     h.controller.pointerMove(2, logical: const Offset(60, 30));
     expect(h.bus.wheels, isEmpty);
     expect(h.bus.zooms, isEmpty);
+    expect(h.bus.zoomAnchors, isEmpty);
     // Post-engagement every finger move emits one incremental wheel step,
     // the inverted centroid move since the last anchor, so a move-pair
     // yields two half-steps that sum to the pair's full drift.
@@ -170,6 +175,7 @@ void main() {
     h.controller.pointerMove(2, logical: const Offset(60, 70));
     expect(h.bus.wheels, [const Offset(0, -15), const Offset(0, -15), const Offset(0, -5), const Offset(0, -5)]);
     expect(h.bus.zooms, isEmpty);
+    expect(h.bus.zoomAnchors, isEmpty);
     h.controller.pointerUp(1, at: const Duration(milliseconds: 600));
     h.controller.pointerUp(2, at: const Duration(milliseconds: 610));
     expect(h.bus.ops, ['abs']);
@@ -182,10 +188,15 @@ void main() {
     h.controller.pointerMove(1, logical: const Offset(-5, 0));
     h.controller.pointerMove(2, logical: const Offset(105, 0));
     expect(h.bus.zooms.single, closeTo(1.1, 1e-9));
+    // The spread midpoint holds at (50, 0) across the step, and the zoom
+    // intent must carry it so the viewer can anchor the step at the fingers.
+    expect(h.bus.zoomAnchors.single, const Offset(50, 0));
     h.controller.pointerMove(1, logical: const Offset(-10, 0));
     h.controller.pointerMove(2, logical: const Offset(110, 0));
     expect(h.bus.zooms, hasLength(2));
     expect(h.bus.zooms.last, closeTo(120 / 110, 1e-9));
+    expect(h.bus.zoomAnchors, hasLength(2));
+    expect(h.bus.zoomAnchors.last, const Offset(50, 0));
     h.controller.pointerUp(1, at: const Duration(milliseconds: 500));
     h.controller.pointerUp(2, at: const Duration(milliseconds: 510));
     expect(h.bus.ops, ['abs']);

@@ -35,7 +35,10 @@ class TouchInputCallbacks {
   final void Function(double dx, double dy)? onWheel;
 
   /// Pinch zoom intent: the multiplicative span ratio of this pinch step.
-  final void Function(double multiplier)? onZoom;
+  /// [midpoint] is the live two-finger centroid in the surface-local logical
+  /// space the controller receives positions in, so the zoom can be anchored
+  /// at the fingers.
+  final void Function(double multiplier, Offset midpoint)? onZoom;
 }
 
 /// Scheduling seam: production schedules a real Timer; tests drive the
@@ -193,7 +196,7 @@ class TouchGestureController {
     final spanRatio = _twoSpan0 > 0 ? span / _twoSpan0 : 1.0;
     if (bothMoved && (spanRatio - 1).abs() > pinchStepThreshold) {
       _twoMoved = true;
-      callbacks.onZoom?.call(spanRatio);
+      callbacks.onZoom?.call(spanRatio, centroid);
       _twoSpan0 = span;
     }
     if (_twoLastCentroid != null) {

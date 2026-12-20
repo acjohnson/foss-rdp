@@ -458,13 +458,28 @@ class _ViewerPageState extends State<ViewerPage> {
     }
   }
 
-  void _applyZoomIntent(double multiplier) {
-    if (mounted) {
-      setState(() {
-        _zoomScale = (_zoomScale * multiplier).clamp(1.0, 4.0).toDouble();
-        _zoomPan = _boundedZoomPan(_zoomPan);
-      });
-    }
+  void _applyZoomIntent(double multiplier, Offset pinchMidpoint) {
+    if (!mounted) return;
+    setState(() {
+      final previous = _zoomScale;
+      final next = (previous * multiplier).clamp(1.0, 4.0).toDouble();
+      if (next != previous) {
+        // Zoom around the fingers' midpoint: the content point under the
+        // anchor stays there across the step. With m the ratio actually
+        // applied after clamping and d = anchor - box center, the pan offset
+        // becomes o' = d*(1-m) + m*o; d = 0 degrades to a center-anchored
+        // step. Offsets and anchors share the viewer box's coordinate space,
+        // whose origin matches the transform subtree's.
+        final box = _viewerKey.currentContext?.findRenderObject();
+        if (box is RenderBox && box.hasSize) {
+          final d = _viewerAnchor(pinchMidpoint) - box.size.center(Offset.zero);
+          final m = next / previous;
+          _zoomPan = d * (1 - m) + m * _zoomPan;
+        }
+      }
+      _zoomScale = next;
+      _zoomPan = _boundedZoomPan(_zoomPan);
+    });
   }
 
   /// While zoomed the two-finger pan stream steers the local viewport and
@@ -499,6 +514,24 @@ class _ViewerPageState extends State<ViewerPage> {
       ),
     );
     return clamped ?? Offset.zero;
+  }
+
+  /// Maps the pinch midpoint from the surface's logical pixels to the viewer
+  /// box's local space through the live render chain, reproducing the
+  /// fingers' on-screen point; without the render objects it degrades to the
+  /// box center, keeping a center-anchored step.
+  Offset _viewerAnchor(Offset logical) {
+    final surface = _surfaceKey.currentContext?.findRenderObject();
+    final viewer = _viewerKey.currentContext?.findRenderObject();
+    if (surface is RenderBox &&
+        surface.hasSize &&
+        viewer is RenderBox &&
+        viewer.hasSize) {
+      return viewer.globalToLocal(surface.localToGlobal(logical));
+    }
+    return viewer is RenderBox && viewer.hasSize
+        ? viewer.size.center(Offset.zero)
+        : Offset.zero;
   }
 
   void _glideBy(Offset fingerDelta) {
