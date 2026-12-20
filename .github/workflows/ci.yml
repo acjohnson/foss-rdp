@@ -460,6 +460,9 @@ jobs:
             exit "$code"
           fi
 
+      - name: Package the C++ runtime beside the Rust bridge
+        run: bash scripts/package-android-cxx-runtime.sh
+
       - name: Build APK (bounded Maven rate-limit recovery)
         working-directory: flutter
         shell: bash
@@ -473,6 +476,11 @@ jobs:
             done
             exit "$code"
           fi
+
+      - name: Audit packaged APK dependencies
+        run: |
+          python3 scripts/audit-android-apk.py \
+            --apk flutter/build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload Android build diagnostics (not release assets)
         if: always()
@@ -668,6 +676,71 @@ jobs:
         with:
           name: foss-rdp-flutter-windows-x86_64
           path: foss-rdp-flutter-windows-x86_64.zip
+          if-no-files-found: error
+
+  # Native arm64 gate for the binaries the Linux release asset ships. Flutter
+  # is absent by design: the Flutter release index publishes x64 Linux SDK
+  # archives only (dart_sdk_arch: x64 on every entry), so the arm64 desktop
+  # client bundle cannot be built on an arm64 host. The build artifact feeds
+  # no release asset; collect-release-assets ignores its evidence bucket.
+  linux-arm64:
+    name: Linux arm64 native build (build-only)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-arm64
+
+      - name: Provision cached Linux build dependencies
+        uses: ./.github/actions/cached-apt
+        with:
+          profile: base
+
+      - name: Build native arm64 Linux binaries
+        shell: bash
+        run: |
+          set -o pipefail
+          code=0
+          cargo build --release -p foss-rdp-server -p foss-rdp-client --features foss-rdp-client/native-gl -p foss-rdp-ffi 2>&1 | tee /tmp/linux-arm64-rust.log || code=$?
+          if [ "$code" -ne 0 ]; then
+            scripts/ci-failure-tail.sh /tmp/linux-arm64-rust.log
+            exit "$code"
+          fi
+          test -f target/release/libfoss_rdp_ffi.so
+
+      - name: Package the arm64 archive and receive version receipts from it
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          commit="$(git rev-parse HEAD)"
+          mkdir -p pkg/lib
+          cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
+          cp target/release/libfoss_rdp_ffi.so pkg/lib/libfoss_rdp_ffi.so
+          cp scripts/diagnose-wayland.py scripts/wayland-input-test.html scripts/install-linux-launcher.py pkg/
+          cp -R assets/icons pkg/icons
+          tar czf foss-rdp-linux-aarch64.tar.gz -C pkg .
+          extracted="$(mktemp -d)"
+          tar xzf foss-rdp-linux-aarch64.tar.gz -C "$extracted"
+          # Run the receipts against the archived binaries so the packaging
+          # itself is proven, not only the build (same equality as the
+          # x86_64 package step).
+          for binary in foss-rdp-server foss-rdp-client; do
+            reported="$("$extracted/$binary" --version | tr -d '\r')"
+            test "$reported" = "$binary $version (${commit:0:12})"
+            echo "linux-arm64 receipt: $reported"
+          done
+          test -f "$extracted/lib/libfoss_rdp_ffi.so"
+
+      - name: Upload arm64 native build (not a release asset)
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64-build
+          path: foss-rdp-linux-aarch64.tar.gz
           if-no-files-found: error
 
   # Production ARM64 Flutter compilation/signing/static archive audits run on

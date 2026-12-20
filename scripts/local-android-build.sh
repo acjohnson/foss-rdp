@@ -8,4 +8,6 @@ sed -i -E "s/ndkVersion = (flutter\.ndkVersion|\"[^\"]*\")/ndkVersion = \"$versi
 grep -F "ndkVersion = \"$version\"" flutter/android/app/build.gradle.kts
 cargo ndk -t arm64-v8a -t x86_64 -o flutter/android/app/src/main/jniLibs \
     build --locked --release -p foss-rdp-ffi
+bash scripts/package-android-cxx-runtime.sh
 (cd flutter; python3 ../scripts/build-android-apk.py --log-dir ../.local-ci/android-apk-logs)
+python3 scripts/audit-android-apk.py --apk flutter/build/app/outputs/flutter-apk/app-release.apk

@@ -24,6 +24,16 @@ use crate::input::{InputError, InputInjector};
 use foss_rdp_protocol::InputEvent;
 use futures_util::StreamExt;
 
+// The capture loop only sees the boolean outcome of the closure watch; print
+// the actual terminal cause with the portal kind so operator logs can
+// distinguish a real portal `Closed` signal (compositor or user revocation)
+// from a watch stream that ended without one.
+fn portal_closure_receipt(label: &str, reason: &str) {
+    eprintln!(
+        "PORTAL_SESSION_CLOSED {{\"schema_version\":1,\"label\":\"{label}\",\"reason\":\"{reason}\"}}"
+    );
+}
+
 struct PortalWatch {
     closed: Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::JoinHandle<()>,
@@ -32,6 +42,7 @@ impl PortalWatch {
     async fn new<T: ashpd::desktop::SessionPortal + Send + Sync + 'static>(
         runtime: &Runtime,
         session: Arc<ashpd::desktop::Session<T>>,
+        label: &'static str,
     ) -> Result<Self, String> {
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = Arc::clone(&closed);
@@ -41,7 +52,10 @@ impl PortalWatch {
                 Ok(stream) => {
                     futures_util::pin_mut!(stream);
                     let _ = ready.send(Ok(()));
-                    let _ = stream.next().await;
+                    match stream.next().await {
+                        Some(_) => portal_closure_receipt(label, "portal-closed-signal"),
+                        None => portal_closure_receipt(label, "closure-watch-stream-ended"),
+                    }
                 }
                 Err(error) => {
                     let _ = ready.send(Err(error.to_string()));
@@ -124,7 +138,7 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
                     .await
                     .map_err(|error| failed(format!("{phase}: {error}")))?,
             );
-            let watch = PortalWatch::new(runtime, Arc::clone(&session))
+            let watch = PortalWatch::new(runtime, Arc::clone(&session), "screencast")
                 .await
                 .map_err(|error| failed(format!("{phase}: {error}")))?;
             phase = "selecting screen sources";
@@ -1131,7 +1145,7 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
                 .await
                 .map_err(input_failed)?,
         );
-        let watch = PortalWatch::new(runtime, Arc::clone(&session))
+        let watch = PortalWatch::new(runtime, Arc::clone(&session), "remote-desktop")
             .await
             .map_err(input_failed)?;
         portal

@@ -14,6 +14,12 @@ RATE_LIMIT = re.compile(
     r"repo1\.maven\.org/maven2/|plugins\.gradle\.org/m2/|dl\.google\.com/)[^'\n]+'"
     r"[^\n]*Received status code 429\b", re.IGNORECASE)
 BACKOFF_SECONDS = (30, 60)
+# cargo ndk builds the Rust bridge for arm64-v8a and x86_64 only (see the
+# flutter-android CI job and scripts/local-android-build.sh), and the APK
+# audit rejects every other ABI; Flutter's release defaults would otherwise
+# package armeabi-v7a engine images the bridge can never serve. These are
+# Flutter platform monikers (android-x64 maps to the x86_64 ABI).
+TARGET_PLATFORMS = 'android-arm64,android-x64'
 
 
 def rate_limited(path):
@@ -27,7 +33,8 @@ def rate_limited(path):
 def run_flutter(log):
     define = subprocess.check_output([sys.executable, str(Path(__file__).with_name('flutter-build-version.py'))], text=True).strip()
     with log.open('w') as output:
-        process = subprocess.Popen(['flutter', 'build', 'apk', '--release', define],
+        process = subprocess.Popen(['flutter', 'build', 'apk', '--release',
+                                    '--target-platform', TARGET_PLATFORMS, define],
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, errors='replace')
         try:
