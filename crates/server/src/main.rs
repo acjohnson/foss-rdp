@@ -31,6 +31,10 @@ use tracing::{info, warn};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Consecutive stateless injection failures (pointer moves, wheel deltas)
+/// tolerated before input is disabled for the stream.
+const INPUT_INJECTION_TOLERANCE: u32 = 32;
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = env::args_os()
@@ -843,6 +847,7 @@ fn start_input_worker_with(
         #[cfg(test)]
         INPUT_WORKER_READY_COUNT.fetch_add(1, Ordering::SeqCst);
         worker_ready.store(true, Ordering::Release);
+        let mut inject_failure_streak: u32 = 0;
         loop {
             if worker_cancel.load(Ordering::Acquire) {
                 break;
@@ -876,9 +881,34 @@ fn start_input_worker_with(
                         continue;
                     }
                     if let Err(err) = injector.inject(&event) {
-                        warn!("input injection failed; disabling input for this stream: {err}");
-                        break;
+                        // Position and scroll events carry no state: dropping
+                        // one is safe because the next absolute pointer move
+                        // supersedes it, and a backend may reject events only
+                        // briefly. Button and key failures stay fatal because
+                        // dropping one desynchronizes the held-identity set.
+                        match event {
+                            InputEvent::PointerMove { .. } | InputEvent::Wheel { .. } => {
+                                inject_failure_streak += 1;
+                                if inject_failure_streak == 1 {
+                                    warn!(
+                                        "input injection failed; dropping stateless events while injection recovers: {err}"
+                                    );
+                                }
+                                if inject_failure_streak >= INPUT_INJECTION_TOLERANCE {
+                                    warn!(
+                                        "input injection failed for {INPUT_INJECTION_TOLERANCE} consecutive stateless events; disabling input for this stream"
+                                    );
+                                    break;
+                                }
+                                continue;
+                            }
+                            _ => {
+                                warn!("input injection failed; disabling input for this stream: {err}");
+                                break;
+                            }
+                        }
                     }
+                    inject_failure_streak = 0;
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if let Err(err) = injector.poll() {

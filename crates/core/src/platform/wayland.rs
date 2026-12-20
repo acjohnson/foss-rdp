@@ -1210,6 +1210,15 @@ struct PortalInput {
     watch: PortalWatch,
 }
 
+/// Maps a normalized pointer coordinate onto Mutter's remote-desktop
+/// viewport, whose range check rejects a position that lands exactly on the
+/// far edge ("Invalid position"), so normalized 1.0 resolves to the last
+/// pixel's position instead of the boundary.
+fn portal_position(coordinate: f32, size: f64) -> f64 {
+    let size = size.max(1.0);
+    (coordinate.clamp(0.0, 1.0) as f64 * size).min(size - 1.0)
+}
+
 impl InputInjector for PortalInput {
     fn poll(&mut self) -> Result<(), InputError> {
         if self.watch.closed() {
@@ -1278,8 +1287,8 @@ impl InputInjector for PortalInput {
                     .notify_pointer_motion_absolute(
                         session,
                         self.stream_id,
-                        x.clamp(0.0, 1.0) as f64 * self.width,
-                        y.clamp(0.0, 1.0) as f64 * self.height,
+                        portal_position(x, self.width),
+                        portal_position(y, self.height),
                         Default::default(),
                     )
                     .await
@@ -1705,5 +1714,15 @@ mod tests {
         input
             .inject(&InputEvent::PointerMove { x: 0.5, y: 0.5 })
             .expect("inject portal pointer event");
+    }
+
+    #[test]
+    fn portal_position_maps_the_far_edge_pixel_instead_of_the_boundary() {
+        assert_eq!(portal_position(0.0, 2240.0), 0.0);
+        assert_eq!(portal_position(0.5, 2240.0), 1120.0);
+        assert_eq!(portal_position(1.0, 2240.0), 2239.0);
+        assert_eq!(portal_position(1.0, 1400.0), 1399.0);
+        assert_eq!(portal_position(-0.25, 2240.0), 0.0);
+        assert_eq!(portal_position(1.0, 1.0), 0.0);
     }
 }
