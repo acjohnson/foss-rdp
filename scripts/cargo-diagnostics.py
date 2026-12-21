@@ -55,7 +55,10 @@ def main() -> int:
     else:
         tail = (result.stdout + "\n" + result.stderr).splitlines()[-100:]
         print("\n".join(tail))
-        detail = "\n".join(tail)[-3500:]
+        # The stderr compiler/runner chatter can otherwise hide test panics
+        # from annotations when the full job log is unavailable.
+        stdout_tail = "\n".join(result.stdout.splitlines()[-50:])[-3000:]
+        detail = stdout_tail + "\n" + "\n".join(tail)[-500:]
         detail = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
         print("::error::Cargo command failed; diagnostic tail: " + detail)
     return result.returncode
