@@ -4,9 +4,9 @@ const GLYPH_WIDTH: usize = 5;
 const GLYPH_HEIGHT: usize = 7;
 const GLYPH_ADVANCE: usize = GLYPH_WIDTH + 1;
 /// Opaque, so drawing the same banner twice leaves the pixels unchanged.
-const BAND: u32 = 0x1B22_29;
-const CONNECTING_INK: u32 = 0xFFC2_4B;
-const CLOSED_INK: u32 = 0xF2_6B_6B;
+const BAND: u32 = 0x001B_2229;
+const CONNECTING_INK: u32 = 0x00FF_C24B;
+const CLOSED_INK: u32 = 0x00F2_6B6B;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -218,14 +218,14 @@ mod tests {
     #[test]
     fn the_band_covers_the_top_and_leaves_the_frame_below() {
         let (width, height) = (320, 40);
-        let mut buf = vec![0xFF_FFFFu32; width * height];
+        let mut buf = vec![0x00FF_FFFFu32; width * height];
         let notice = notice("reconnecting", Some("video stalled"), 2).unwrap();
         draw(&notice, &mut buf, width);
         assert!(buf[..width].iter().all(|pixel| *pixel == BAND));
-        assert!(buf.iter().any(|pixel| *pixel == CONNECTING_INK));
+        assert!(buf.contains(&CONNECTING_INK));
         assert!(buf[height / 2 * width..]
             .iter()
-            .all(|pixel| *pixel == 0xFF_FFFF));
+            .all(|pixel| *pixel == 0x00FF_FFFF));
         let once = buf.clone();
         draw(&notice, &mut buf, width);
         assert_eq!(buf, once);
