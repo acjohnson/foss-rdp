@@ -188,11 +188,10 @@ macro_rules! backend {
             impl Dispatch<$Offer, ()> for State {
                 fn event(state: &mut Self, offer: &$Offer, event: $offer::Event,
                     _: &(), _: &Connection, _: &QueueHandle<Self>) {
-                    if let $offer::Event::Offer { mime_type } = event {
-                        if MIME_TYPES.contains(&mime_type.as_str()) {
-                            let types = state.offers.entry(offer.id()).or_default();
-                            if !types.contains(&mime_type) { types.push(mime_type); }
-                        }
+                    let $offer::Event::Offer { mime_type } = event;
+                    if MIME_TYPES.contains(&mime_type.as_str()) {
+                        let types = state.offers.entry(offer.id()).or_default();
+                        if !types.contains(&mime_type) { types.push(mime_type); }
                     }
                 }
             }
@@ -214,7 +213,6 @@ macro_rules! backend {
                             }
                             source.destroy();
                         }
-                        _ => {}
                     }
                 }
             }

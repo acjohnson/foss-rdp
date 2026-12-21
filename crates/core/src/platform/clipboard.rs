@@ -1,7 +1,9 @@
 //! Text-only desktop clipboard adapters. Clipboard contents must not enter
 //! process arguments or diagnostic text.
 
-use foss_rdp_protocol::clipboard::{ClipboardBackend, ClipboardText, MAX_TEXT_BYTES};
+#[cfg(any(not(target_os = "linux"), test))]
+use foss_rdp_protocol::clipboard::MAX_TEXT_BYTES;
+use foss_rdp_protocol::clipboard::{ClipboardBackend, ClipboardText};
 #[cfg(target_os = "windows")]
 use std::{
     io::{Read, Write},
