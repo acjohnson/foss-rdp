@@ -415,6 +415,7 @@ async fn handle_client_with_leases(
                                 peer,
                                 cancelled: Arc::clone(&stream.input_cancel),
                                 monitor: stream.monitor.clone(),
+                                pixel_size: Some(stream.pixel_size),
                             },
                         )
                     });
@@ -585,6 +586,10 @@ struct StreamJob {
     stop: Arc<AtomicBool>,
     input_cancel: Arc<AtomicBool>,
     monitor: Option<WaylandMonitor>,
+    /// Frame geometry of the captured desktop in pixels. Pointer positions on
+    /// a scaled desktop live in this space, while the portal reports and
+    /// range-checks a smaller logical stream size.
+    pixel_size: (u32, u32),
     handle: tokio::task::JoinHandle<()>,
     finished: oneshot::Receiver<()>,
 }
@@ -721,13 +726,14 @@ async fn start_stream_with_capture(
                     session_id,
                 },
                 stream_info,
+                (source_width, source_height),
             ))
         };
         match setup() {
-            Ok((capture, video, stream_info)) => {
+            Ok((capture, video, stream_info, pixel_size)) => {
                 // If the session disappeared during setup, drop capture here.
                 if ready_tx
-                    .send(Ok((capture.wayland_monitor(), stream_info)))
+                    .send(Ok((capture.wayland_monitor(), stream_info, pixel_size)))
                     .is_ok()
                 {
                     drop(tx);

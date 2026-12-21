@@ -20,6 +20,10 @@ pub struct InputConnection {
     pub peer: SocketAddr,
     pub cancelled: Arc<AtomicBool>,
     pub monitor: Option<WaylandMonitor>,
+    /// Frame geometry of the captured desktop in pixels. On a scaled desktop
+    /// the portal reports a smaller logical stream size than this, so pointer
+    /// positions beyond the reported box need relative motion to reach.
+    pub pixel_size: Option<(u32, u32)>,
 }
 
 /// Modifier bitfield used by [`InputEvent::Key`].

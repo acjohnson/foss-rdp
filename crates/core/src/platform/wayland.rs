@@ -1125,10 +1125,16 @@ impl Drop for WaylandCapture {
 }
 
 /// Initialize the RemoteDesktop portal and hold its authorized session.
-pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
+///
+/// `frame_size` is the captured desktop's pixel geometry. The portal reports
+/// and range-checks monitor sizes in logical coordinates, which on a scaled
+/// desktop are smaller than the space pointer positions live in.
+pub(crate) fn open_input(
+    frame_size: Option<(u32, u32)>,
+) -> Result<Box<dyn InputInjector>, InputError> {
     use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
     let runtime = portal_runtime().map_err(input_failed)?;
-    let (portal, session, stream_id, width, height, watch) = runtime.block_on(async {
+    let (portal, session, stream_id, portal_size, frame, watch) = runtime.block_on(async {
         use ashpd::desktop::screencast::{
             CursorMode, Screencast, SelectSourcesOptions, SourceType,
         };
@@ -1176,13 +1182,22 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
         let stream = response.streams().first().ok_or(InputError::Failed(
             "portal returned no screen streams".into(),
         ))?;
-        let (width, height) = stream.size().unwrap_or((1, 1));
+        let (portal_width, portal_height) = stream.size().unwrap_or((1, 1));
+        let portal_size = (portal_width.max(1) as f64, portal_height.max(1) as f64);
+        let frame = pointer_space(portal_size, frame_size);
+        tracing::info!(
+            portal_width = portal_size.0,
+            portal_height = portal_size.1,
+            frame_width = frame.0,
+            frame_height = frame.1,
+            "remote desktop input: portal box vs pointer space"
+        );
         Ok::<_, InputError>((
             portal,
             session,
             stream.pipe_wire_node_id(),
-            width.max(1) as f64,
-            height.max(1) as f64,
+            portal_size,
+            frame,
             watch,
         ))
     })?;
@@ -1191,8 +1206,8 @@ pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
         portal: PortalResource::new(runtime, portal),
         session: PortalResource::new(runtime, session),
         stream_id,
-        width,
-        height,
+        portal_size,
+        frame,
         held: Vec::new(),
         watch,
     }))
@@ -1204,10 +1219,47 @@ struct PortalInput {
     session:
         PortalResource<Arc<ashpd::desktop::Session<ashpd::desktop::remote_desktop::RemoteDesktop>>>,
     stream_id: u32,
-    width: f64,
-    height: f64,
+    /// Stream size the portal reported, and the range it accepts absolute
+    /// positions in.
+    portal_size: (f64, f64),
+    /// Space injected pointer positions live in: the captured frame's pixels
+    /// whenever the desktop is scaled, otherwise the portal's own size.
+    frame: (f64, f64),
     held: Vec<InputEvent>,
     watch: PortalWatch,
+}
+
+/// Pointer space the compositor uses for injected positions.
+///
+/// The portal reports monitor sizes in logical coordinates and range-checks
+/// absolute positions against them, but a scaled desktop's pointer space is
+/// the physical one (2240 pixels behind a 1680-wide report at 1.33x). The
+/// frame size wins whenever it is larger, so a scaled layout still maps 1:1;
+/// an unscaled layout agrees either way, and before the first frame arrives
+/// the portal size is the only option.
+fn pointer_space(portal_size: (f64, f64), frame: Option<(u32, u32)>) -> (f64, f64) {
+    match frame {
+        Some((width, height)) if width > 1 && height > 1 => (
+            f64::from(width).max(portal_size.0),
+            f64::from(height).max(portal_size.1),
+        ),
+        _ => (portal_size.0.max(1.0), portal_size.1.max(1.0)),
+    }
+}
+
+/// Split a pointer target into the absolute position the portal accepts and
+/// the relative motion that carries it past the reported box.
+///
+/// `check_position` rejects an absolute position at or beyond the reported
+/// stream size, which on a scaled desktop is the logical size, so absolute
+/// motion alone stops a quarter short of the far edge on a 1.33x display.
+/// Relative motion is never range-checked and moves the pointer by exactly the
+/// remainder, and because every pointer event re-sends the absolute part the
+/// result stays a function of the target alone rather than of history.
+fn pointer_steps(target: (f64, f64), portal_size: (f64, f64)) -> ((f64, f64), (f64, f64)) {
+    let limit = (portal_size.0.max(1.0) - 1.0, portal_size.1.max(1.0) - 1.0);
+    let absolute = (target.0.min(limit.0), target.1.min(limit.1));
+    (absolute, (target.0 - absolute.0, target.1 - absolute.1))
 }
 
 /// Maps a normalized pointer coordinate onto Mutter's remote-desktop
@@ -1283,16 +1335,36 @@ impl InputInjector for PortalInput {
         let session = &self.session;
         let result = self.runtime.block_on(async {
             match *event {
-                InputEvent::PointerMove { x, y } => portal
-                    .notify_pointer_motion_absolute(
-                        session,
-                        self.stream_id,
-                        portal_position(x, self.width),
-                        portal_position(y, self.height),
-                        Default::default(),
-                    )
-                    .await
-                    .map_err(input_failed),
+                InputEvent::PointerMove { x, y } => {
+                    let target = (
+                        portal_position(x, self.frame.0),
+                        portal_position(y, self.frame.1),
+                    );
+                    let (absolute, residual) = pointer_steps(target, self.portal_size);
+                    portal
+                        .notify_pointer_motion_absolute(
+                            session,
+                            self.stream_id,
+                            absolute.0,
+                            absolute.1,
+                            Default::default(),
+                        )
+                        .await
+                        .map_err(input_failed)?;
+                    if residual.0 <= 0.0 && residual.1 <= 0.0 {
+                        Ok(())
+                    } else {
+                        portal
+                            .notify_pointer_motion(
+                                session,
+                                residual.0,
+                                residual.1,
+                                Default::default(),
+                            )
+                            .await
+                            .map_err(input_failed)
+                    }
+                }
                 InputEvent::PointerButton { button, pressed } => {
                     if !(1..=9).contains(&button) {
                         return Err(InputError::Failed(format!(
@@ -1710,7 +1782,7 @@ mod tests {
             );
             return;
         }
-        let mut input = open_input().expect("open portal remote desktop input");
+        let mut input = open_input(None).expect("open portal remote desktop input");
         input
             .inject(&InputEvent::PointerMove { x: 0.5, y: 0.5 })
             .expect("inject portal pointer event");
@@ -1724,5 +1796,41 @@ mod tests {
         assert_eq!(portal_position(1.0, 1400.0), 1399.0);
         assert_eq!(portal_position(-0.25, 2240.0), 0.0);
         assert_eq!(portal_position(1.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn scaled_desktop_reaches_the_far_edge_by_relative_motion() {
+        // 1.33x scaling on a 2240x1400 panel: the portal reports and
+        // range-checks 1680x1050 logical pixels, and absolute motion alone
+        // stops the pointer 25% short of the right edge.
+        let portal = (1680.0, 1050.0);
+        assert_eq!(pointer_space(portal, Some((2240, 1400))), (2240.0, 1400.0));
+        assert_eq!(portal_position(1.0, 1680.0), 1679.0);
+
+        let (absolute, residual) = pointer_steps((2239.0, 1399.0), portal);
+        assert_eq!(absolute, (1679.0, 1049.0));
+        assert_eq!(residual, (560.0, 350.0));
+
+        // Targets inside the reported box stay pure absolute motion.
+        assert_eq!(
+            pointer_steps((1120.0, 700.0), portal),
+            ((1120.0, 700.0), (0.0, 0.0))
+        );
+
+        // An unscaled desktop needs no relative motion at all.
+        assert_eq!(
+            pointer_space((1920.0, 1200.0), Some((1920, 1200))),
+            (1920.0, 1200.0)
+        );
+        assert_eq!(
+            pointer_steps((1919.0, 1199.0), (1920.0, 1200.0)),
+            ((1919.0, 1199.0), (0.0, 0.0))
+        );
+
+        // Before the first frame arrives the portal size is the only option,
+        // and a degenerate size never yields an empty pointer space.
+        assert_eq!(pointer_space(portal, None), portal);
+        assert_eq!(pointer_space((0.0, 0.0), Some((0, 0))), (1.0, 1.0));
+        assert_eq!(pointer_space((0.0, 0.0), Some((2240, 1400))), (2240.0, 1400.0));
     }
 }
