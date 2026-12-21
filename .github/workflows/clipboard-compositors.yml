@@ -47,15 +47,16 @@ jobs:
             -w /work debian:forky-slim bash -euc '
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends "$COMPOSITOR_PACKAGE" dbus-daemon \
-                wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 xvfb xauth
+                wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 xvfb xauth \
+                >/tmp/clipboard-apt.log 2>&1 || { tail -n 14 /tmp/clipboard-apt.log; exit 1; }
               dpkg-query -W "$COMPOSITOR_PACKAGE"
               useradd --create-home tester
               exec runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh "$DESKTOP"
             ' 2>&1 | tee /tmp/clipboard-compositor.log || {
-              while IFS= read -r line; do
-                line=${line//'%'/'%25'}
-                line=${line//$'\r'/'%0D'}
-                echo "::error title=Compositor test::$line"
-              done < <(tail -n 20 /tmp/clipboard-compositor.log)
+              detail=$(tail -c 2500 /tmp/clipboard-compositor.log)
+              detail=${detail//'%'/'%25'}
+              detail=${detail//$'\r'/'%0D'}
+              detail=${detail//$'\n'/'%0A'}
+              echo "::error title=Compositor test::$detail"
               exit 1
             }
