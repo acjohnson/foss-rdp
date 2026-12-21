@@ -183,10 +183,7 @@ PYTHON
     exit 0
 fi
 TEST_PHASE=native-wayland-clipboard
-if ! timeout --signal=TERM --kill-after=5s 180s env \
-    CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
-    FOSS_RDP_TEST_WAYLAND_CLIPBOARD=1 cargo test -j3 -p foss-rdp-core \
-    native_wayland_clipboard_round_trip -- --ignored --nocapture >"$TEST_LOG" 2>&1; then
+if ! scripts/test-wayland-clipboard-ci.sh >"$TEST_LOG" 2>&1; then
     cat "$TEST_LOG"
     exit 1
 fi

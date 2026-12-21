@@ -257,7 +257,7 @@ jobs:
               exit 1
             }
 
-      - name: Test Wayland input (headless labwc)
+      - name: Test Wayland input and clipboard (headless labwc)
         if: runner.os == 'Linux'
         timeout-minutes: 4
         run: scripts/test-labwc-headless.sh

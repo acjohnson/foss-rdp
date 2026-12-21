@@ -2130,6 +2130,7 @@ mod tests {
 mod clipboard_test {
     use super::*;
     use foss_rdp_client::{live, Client};
+    use foss_rdp_protocol::clipboard::ClipboardBackend as _;
     use std::sync::Mutex;
 
     struct Memory(Arc<Mutex<ClipboardText>>);
@@ -2163,10 +2164,31 @@ mod clipboard_test {
     #[tokio::test]
     #[ignore = "requires isolated X11; exercised by Linux workspace CI under Xvfb"]
     async fn real_server_and_shared_viewer_sync_clipboard() {
+        let remote = Arc::new(Mutex::new(text("server baseline")));
+        run(Memory(remote.clone()), Some(Box::new(Memory(remote)))).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated Wayland data-control and Xvfb for video"]
+    async fn production_server_syncs_native_wayland_clipboard() {
+        if env::var_os("FOSS_RDP_TEST_WAYLAND_CLIPBOARD").is_none() {
+            return;
+        }
+        assert_eq!(env::var("FOSS_RDP_SERVER_CLIPBOARD").as_deref(), Ok("1"));
+        assert!(env::var_os("WAYLAND_DISPLAY").is_some());
+        // An independent local desktop app owns this selection. The server
+        // must detect and open a separate production data-control connection.
+        let mut remote = platform::clipboard::SystemClipboard::detect().expect("Wayland clipboard");
+        remote.write_text(&text("server baseline")).unwrap();
+        run(remote, None).await;
+    }
+
+    async fn run(
+        mut remote: impl foss_rdp_protocol::clipboard::ClipboardBackend<Error = ()> + Send + 'static,
+        injected: Option<ClipboardBackend>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let remote = Arc::new(Mutex::new(text("server baseline")));
-        let backend = Memory(remote.clone());
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let cli::Action::Run(config) = cli::parse_args(
@@ -2178,13 +2200,12 @@ mod clipboard_test {
             .unwrap() else {
                 panic!("expected server configuration")
             };
-            handle_client_with_clipboard(
-                stream,
-                Arc::new(config),
-                Arc::new(SessionLeases::default()),
-                Some(Box::new(backend)),
-            )
-            .await
+            let leases = Arc::new(SessionLeases::default());
+            if let Some(backend) = injected {
+                handle_client_with_clipboard(stream, Arc::new(config), leases, Some(backend)).await
+            } else {
+                handle_client_with_leases(stream, Arc::new(config), leases).await
+            }
         });
         // Build, run and drop the viewer runtime outside the test's Tokio runtime.
         let viewer_test = tokio::task::spawn_blocking(move || {
@@ -2220,10 +2241,10 @@ mod clipboard_test {
                     assert!(viewer.set_clipboard(true));
                     wait(|| viewer.clipboard_active()).await;
                     assert!(!viewer.observe_clipboard(text("client baseline")));
-                    assert_eq!(*remote.lock().unwrap(), text("server baseline"));
+                    assert_eq!(remote.read_text(), Ok(Some(text("server baseline"))));
                     assert!(viewer.observe_clipboard(text("client copy")));
-                    wait(|| *remote.lock().unwrap() == text("client copy")).await;
-                    *remote.lock().unwrap() = text("server copy");
+                    wait(|| remote.read_text() == Ok(Some(text("client copy")))).await;
+                    remote.write_text(&text("server copy")).unwrap();
                     let mut received = None;
                     wait(|| {
                         received = viewer.take_clipboard();
@@ -2237,7 +2258,10 @@ mod clipboard_test {
                     assert!(!viewer.observe_clipboard(text("server copy")));
                     assert!(viewer.set_clipboard(false));
                     assert!(!viewer.observe_clipboard(text("after opt-out")));
-                    assert_eq!(*remote.lock().unwrap(), text("server copy"));
+                    assert_eq!(remote.read_text(), Ok(Some(text("server copy"))));
+                    remote.write_text(&text("after server opt-out")).unwrap();
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    assert!(viewer.take_clipboard().is_none());
                 });
         });
         viewer_test.await.unwrap();

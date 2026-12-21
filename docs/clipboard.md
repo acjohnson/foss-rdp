@@ -44,3 +44,14 @@ The X11 backend uses an in-process X11 selection owner and does not require
 `wl-paste` programs are needed. Compositors that expose neither usable
 protocol leave native clipboard sharing disabled; ScreenCast permission does
 not grant this access. Windows uses Win32 `CF_UNICODETEXT` directly, without PowerShell or WinForms.
+
+### Wayland CI coverage
+
+The isolated Sway and labwc runs exercise native clipboard ownership and text
+transfer between independent data-control clients. They also run the production
+server connection handler with an independent clipboard owner on the same
+compositor and the shared viewer connected over TCP. Xvfb supplies video for
+that test so portal authorization cannot masquerade as clipboard authorization.
+These tests cover both directions, the initial baseline, echo suppression and
+opt-out. They do not establish coverage of compositors that lack data-control
+or require additional authorization.
