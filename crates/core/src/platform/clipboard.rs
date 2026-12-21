@@ -1,18 +1,9 @@
 //! Text-only desktop clipboard adapters. Clipboard contents must not enter
 //! process arguments or diagnostic text.
 
-#[cfg(any(not(target_os = "linux"), test))]
+#[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
 use foss_rdp_protocol::clipboard::MAX_TEXT_BYTES;
 use foss_rdp_protocol::clipboard::{ClipboardBackend, ClipboardText};
-#[cfg(target_os = "windows")]
-use std::{
-    io::{Read, Write},
-    path::PathBuf,
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
-
 #[derive(Clone)]
 pub struct SystemClipboard(Backend);
 
@@ -25,16 +16,7 @@ enum Backend {
     #[cfg(target_os = "macos")]
     Macos,
     #[cfg(target_os = "windows")]
-    Helpers(Helpers),
-}
-
-#[cfg(target_os = "windows")]
-#[derive(Clone)]
-struct Helpers {
-    read: PathBuf,
-    read_args: &'static [&'static str],
-    write: PathBuf,
-    write_args: &'static [&'static str],
+    Windows,
 }
 
 impl SystemClipboard {
@@ -54,65 +36,9 @@ impl SystemClipboard {
         #[cfg(target_os = "macos")]
         return Some(Self(Backend::Macos));
         #[cfg(target_os = "windows")]
-        return Self::from_helpers(
-            "powershell.exe",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-STA",
-                "-Command",
-                "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; if (![Windows.Forms.Clipboard]::ContainsText()) { exit 1 }; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Write([Windows.Forms.Clipboard]::GetText())",
-            ],
-            "powershell.exe",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-STA",
-                "-Command",
-                "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); $text=[Console]::In.ReadToEnd(); if ($text.Length -eq 0) { [Windows.Forms.Clipboard]::Clear() } else { [Windows.Forms.Clipboard]::SetText($text) }",
-            ],
-        );
+        return super::clipboard_windows::available().then_some(Self(Backend::Windows));
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         None
-    }
-
-    #[cfg(target_os = "windows")]
-    fn from_helpers(
-        read: &str,
-        read_args: &'static [&'static str],
-        write: &str,
-        write_args: &'static [&'static str],
-    ) -> Option<Self> {
-        let find = |name: &str| {
-            std::env::split_paths(&std::env::var_os("PATH")?)
-                .filter(|path| path.is_absolute())
-                .map(|path| path.join(name))
-                .find(|path| path.is_file())
-        };
-        Some(Self(Backend::Helpers(Helpers {
-            read: find(read)?,
-            read_args,
-            write: find(write)?,
-            write_args,
-        })))
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn wait_for_helper(child: &mut std::process::Child) -> Result<(), ()> {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return if status.success() { Ok(()) } else { Err(()) };
-            }
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(());
-            }
-        }
     }
 }
 
@@ -128,7 +54,7 @@ impl ClipboardBackend for SystemClipboard {
             #[cfg(target_os = "macos")]
             Backend::Macos => macos::read(),
             #[cfg(target_os = "windows")]
-            Backend::Helpers(clipboard) => clipboard.read_text(),
+            Backend::Windows => super::clipboard_windows::read(),
         }
     }
 
@@ -141,53 +67,8 @@ impl ClipboardBackend for SystemClipboard {
             #[cfg(target_os = "macos")]
             Backend::Macos => macos::write(text),
             #[cfg(target_os = "windows")]
-            Backend::Helpers(clipboard) => clipboard.write_text(text),
+            Backend::Windows => super::clipboard_windows::write(text),
         }
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl ClipboardBackend for Helpers {
-    type Error = ();
-
-    fn read_text(&mut self) -> Result<Option<ClipboardText>, ()> {
-        let mut child = Command::new(&self.read)
-            .args(self.read_args)
-            .env("LC_ALL", "en_US.UTF-8")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| ())?;
-        let stdout = child.stdout.take().expect("piped stdout");
-        let output = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stdout
-                .take((MAX_TEXT_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)?;
-            Ok::<_, std::io::Error>(bytes)
-        });
-        wait_for_helper(&mut child)?;
-        let bytes = output.join().map_err(|_| ())?.map_err(|_| ())?;
-        Ok(String::from_utf8(bytes)
-            .ok()
-            .and_then(|text| ClipboardText::try_from(text).ok()))
-    }
-
-    fn write_text(&mut self, text: &ClipboardText) -> Result<(), ()> {
-        let mut child = Command::new(&self.write)
-            .args(self.write_args)
-            .env("LC_ALL", "en_US.UTF-8")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| ())?;
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        let bytes = String::from(text.clone()).into_bytes();
-        let input = thread::spawn(move || stdin.write_all(&bytes));
-        wait_for_helper(&mut child)?;
-        input.join().map_err(|_| ())?.map_err(|_| ())
     }
 }
 

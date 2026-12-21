@@ -43,4 +43,4 @@ The X11 backend uses an in-process X11 selection owner and does not require
 `wlr-data-control-unstable-v1` protocol where available. No `wl-copy` or
 `wl-paste` programs are needed. Compositors that expose neither usable
 protocol leave native clipboard sharing disabled; ScreenCast permission does
-not grant this access. Windows currently uses PowerShell with WinForms.
+not grant this access. Windows uses Win32 `CF_UNICODETEXT` directly, without PowerShell or WinForms.
