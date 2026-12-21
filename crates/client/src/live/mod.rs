@@ -61,6 +61,8 @@ struct ViewerClipboard {
     supported: bool,
     sync: ClipboardSync,
     pending: Option<ClipboardText>,
+    delivery_id: u64,
+    in_flight: Option<(u64, ClipboardText)>,
 }
 
 struct ClipboardReset<'a>(&'a Mutex<ViewerClipboard>);
@@ -250,6 +252,7 @@ impl LiveSession {
             if !enabled {
                 state.sync.set_local(false);
                 state.pending = None;
+                state.in_flight = None;
                 self.congested.store(true, Ordering::Release);
             }
             return false;
@@ -257,6 +260,7 @@ impl LiveSession {
         state.sync.set_local(enabled);
         if !enabled {
             state.pending = None;
+            state.in_flight = None;
         }
         true
     }
@@ -267,6 +271,9 @@ impl LiveSession {
         let Ok(slot) = self.commands.try_reserve() else {
             return false;
         };
+        if state.in_flight.is_some() {
+            return false;
+        }
         if let Some(update) = state.sync.observe_local(text) {
             slot.send(Command::ClipboardText(state.generation, update));
             return true;
@@ -274,11 +281,43 @@ impl LiveSession {
         false
     }
 
+    /// Reserve a remote write for an asynchronous OS clipboard API.
+    pub fn take_clipboard(&self) -> Option<(u64, u64, ClipboardText)> {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.sync.can_transfer() || state.in_flight.is_some() {
+            return None;
+        }
+        let text = state.pending.take()?;
+        state.delivery_id = state.delivery_id.wrapping_add(1);
+        let id = state.delivery_id;
+        state.in_flight = Some((id, text.clone()));
+        Some((state.generation, id, text))
+    }
+
+    /// Acknowledge the exact asynchronous write. Stale completions must not
+    /// alter the baseline after opt-out, disconnect, or a generation change.
+    pub fn finish_clipboard(&self, generation: u64, id: u64, written: bool) {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation != generation
+            || state
+                .in_flight
+                .as_ref()
+                .is_none_or(|(active, _)| *active != id)
+        {
+            return;
+        }
+        if let Some((_, text)) = state.in_flight.take() {
+            if written {
+                state.sync.record_remote_write(text);
+            }
+        }
+    }
+
     /// Apply the latest remote value synchronously. A failed OS write does
     /// not update the echo-suppression baseline.
     pub fn apply_clipboard(&self, write: impl FnOnce(&ClipboardText) -> bool) -> bool {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.sync.can_transfer() {
+        if !state.sync.can_transfer() || state.in_flight.is_some() {
             return false;
         }
         let Some(text) = state.pending.take() else {
@@ -617,7 +656,7 @@ async fn run_connected(
                     Ok(Some(ServerMessage::ClipboardConsent { enabled })) => {
                         let mut state = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner());
                         state.sync.set_peer(enabled);
-                        if !enabled { state.pending = None; }
+                        if !enabled { state.pending = None; state.in_flight = None; }
                     }
                     Ok(Some(ServerMessage::ClipboardUpdate { text })) => {
                         let mut state = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner());

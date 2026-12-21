@@ -246,10 +246,14 @@ class ViewerPage extends StatefulWidget {
   State<ViewerPage> createState() => _ViewerPageState();
 }
 
-class _ViewerPageState extends State<ViewerPage> {
+class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   final _surfaceKey = GlobalKey();
   Timer? _timer;
   Timer? _audioTimer;
+  Timer? _clipboardTimer;
+  bool _clipboardRequested = false;
+  bool _clipboardBusy = false;
+  int _clipboardEpoch = 0;
   Map<String, dynamic> _audio = {};
   Map<String, dynamic> _connection = {};
   late final FrameTimingsSubscription _frameTimings;
@@ -267,6 +271,11 @@ class _ViewerPageState extends State<ViewerPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _clipboardTimer = Timer.periodic(
+      const Duration(milliseconds: 300),
+      (_) => unawaited(_syncClipboard()),
+    );
     final submissionClock = Stopwatch()..start();
     _imageSubmission = ImageFrameSubmission(
       _session.timings,
@@ -286,6 +295,7 @@ class _ViewerPageState extends State<ViewerPage> {
         }).catchError((Object _) {}));
       }
       if (connection['generation'] != _connection['generation']) {
+        _cancelClipboard();
         _startPolling();
       }
       if (mounted) {
@@ -333,6 +343,9 @@ class _ViewerPageState extends State<ViewerPage> {
   @override
   void dispose() {
     _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _clipboardTimer?.cancel();
+    _cancelClipboard();
     _audioTimer?.cancel();
     _frameTimings.dispose();
     _imageSubmission.dispose();
@@ -411,6 +424,64 @@ class _ViewerPageState extends State<ViewerPage> {
     } finally {
       frame?.dispose();
       _creatingImage = false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && _clipboardRequested && mounted) {
+      setState(_cancelClipboard);
+    }
+  }
+
+  void _cancelClipboard() {
+    if (!_clipboardRequested) return;
+    _clipboardEpoch++;
+    _clipboardRequested = false;
+    _session.setClipboard(false);
+  }
+
+  void _toggleClipboard() {
+    if (_clipboardRequested) {
+      setState(_cancelClipboard);
+    } else if (_session.setClipboard(true)) {
+      setState(() {
+        _clipboardEpoch++;
+        _clipboardRequested = true;
+      });
+    }
+  }
+
+  Future<void> _syncClipboard() async {
+    if (!_clipboardRequested || _clipboardBusy ||
+        (_session.clipboardFlags & 2) == 0 ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    _clipboardBusy = true;
+    final epoch = _clipboardEpoch;
+    final generation = _session.connectionStatus['generation'];
+    try {
+      final update = _session.takeClipboard();
+      if (update != null) {
+        var written = false;
+        try {
+          await Clipboard.setData(ClipboardData(text: update.text));
+          written = true;
+        } finally {
+          _session.finishClipboard(update.generation, update.id, written);
+        }
+      } else {
+        final local = await Clipboard.getData(Clipboard.kTextPlain);
+        if (mounted && epoch == _clipboardEpoch && local?.text != null &&
+            generation == _session.connectionStatus['generation']) {
+          _session.observeClipboard(local!.text!);
+        }
+      }
+    } on PlatformException {
+      if (mounted) setState(_cancelClipboard);
+    } finally {
+      _clipboardBusy = false;
     }
   }
 
@@ -571,6 +642,16 @@ class _ViewerPageState extends State<ViewerPage> {
                 ),
               ),
             ),
+            if ((_session.clipboardFlags & 1) != 0)
+              IconButton(
+                tooltip: _clipboardRequested
+                    ? 'Disable clipboard sharing'
+                    : 'Enable clipboard sharing for this session',
+                onPressed: _toggleClipboard,
+                icon: Icon(
+                  _clipboardRequested ? Icons.content_paste : Icons.content_copy,
+                ),
+              ),
             if (_audio['available'] == true)
               IconButton(
                 tooltip: _audio['error'] != null

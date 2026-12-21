@@ -2011,7 +2011,16 @@ mod clipboard_test {
                     assert!(viewer.observe_clipboard(text("client copy")));
                     wait(|| *remote.lock().unwrap() == text("client copy")).await;
                     *remote.lock().unwrap() = text("server copy");
-                    wait(|| viewer.apply_clipboard(|value| *value == text("server copy"))).await;
+                    let mut received = None;
+                    wait(|| {
+                        received = viewer.take_clipboard();
+                        received.is_some()
+                    })
+                    .await;
+                    let (generation, id, update) = received.unwrap();
+                    assert_eq!(update, text("server copy"));
+                    assert!(viewer.take_clipboard().is_none());
+                    viewer.finish_clipboard(generation, id, true);
                     assert!(!viewer.observe_clipboard(text("server copy")));
                     assert!(viewer.set_clipboard(false));
                     assert!(!viewer.observe_clipboard(text("after opt-out")));

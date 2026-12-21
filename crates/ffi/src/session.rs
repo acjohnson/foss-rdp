@@ -345,6 +345,55 @@ pub unsafe extern "C" fn frdp_session_observe_clipboard(
     i32::from(session.live.observe_clipboard(text))
 }
 
+/// Reserve the latest remote clipboard write. Returns an owned UTF-8 string
+/// (free with `frdp_string_free`) or null. Complete a non-null result with
+/// `frdp_session_finish_clipboard`, even when the platform write fails.
+/// # Safety
+/// `session` must be null or a synchronized live session handle. Both output
+/// pointers must be valid, separate writable `u64` locations, or null.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_take_clipboard(
+    session: *const FrdpSession,
+    generation: *mut u64,
+    delivery_id: *mut u64,
+) -> *mut c_char {
+    if generation.is_null() || delivery_id.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Some(session) = (unsafe { session.as_ref() }) else {
+        return std::ptr::null_mut();
+    };
+    let Some((epoch, id, text)) = session.live.take_clipboard() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(text) = std::ffi::CString::new(String::from(text)) else {
+        session.live.finish_clipboard(epoch, id, false);
+        return std::ptr::null_mut();
+    };
+    unsafe {
+        generation.write(epoch);
+        delivery_id.write(id);
+    }
+    text.into_raw()
+}
+
+/// Complete a reserved remote clipboard write.
+/// # Safety
+/// `session` must be null or a synchronized live session handle.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_finish_clipboard(
+    session: *const FrdpSession,
+    generation: u64,
+    delivery_id: u64,
+    written: u8,
+) {
+    if let Some(session) = unsafe { session.as_ref() } {
+        session
+            .live
+            .finish_clipboard(generation, delivery_id, written != 0);
+    }
+}
+
 /// Release a decoded frame returned by `frdp_session_poll_frame`.
 ///
 /// # Safety

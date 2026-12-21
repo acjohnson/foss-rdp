@@ -55,6 +55,12 @@ int32_t frdp_session_set_clipboard(const FrdpSession *session, uint8_t enabled);
 /* Returns 1 queued, 0 unchanged/inactive, or -1 invalid arguments. */
 int32_t frdp_session_observe_clipboard(const FrdpSession *session,
                                        const uint8_t *data, size_t len);
+/* Free a non-null result with frdp_string_free and acknowledge the write. */
+char *frdp_session_take_clipboard(const FrdpSession *session,
+                                  uint64_t *generation, uint64_t *delivery_id);
+void frdp_session_finish_clipboard(const FrdpSession *session,
+                                   uint64_t generation, uint64_t delivery_id,
+                                   uint8_t written);
 
 /* Input APIs return 0 when queued and -1 for invalid/closed sessions. */
 int32_t frdp_session_pointer_move(FrdpSession *session, float x, float y);
