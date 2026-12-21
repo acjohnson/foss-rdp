@@ -31,6 +31,10 @@ use tracing::{info, warn};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Consecutive stateless injection failures (pointer moves, wheel deltas)
+/// tolerated before input is disabled for the stream.
+const INPUT_INJECTION_TOLERANCE: u32 = 32;
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = env::args_os()
@@ -258,6 +262,7 @@ async fn handle_client_with_clipboard(
     audio_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut input: Option<InputJob> = None;
     let mut input_disabled = false;
+    let mut queue_drop_warned = false;
     let mut job: Option<StreamJob> = None;
     let mut resumable = false;
     let mut resume_offered = false;
@@ -487,17 +492,31 @@ async fn handle_client_with_clipboard(
                                 peer,
                                 cancelled: Arc::clone(&stream.input_cancel),
                                 monitor: stream.monitor.clone(),
+                                pixel_size: Some(stream.pixel_size),
                             },
                         )
                     });
                     // The first event only starts initialization. Do not queue
                     // input while a local approval or portal request is open.
-                    if (starting || worker.ready.load(Ordering::Acquire))
-                        && worker.sender.try_send(event).is_err()
-                    {
-                        warn!("input queue unavailable; disabling input for this stream");
-                        input_disabled = true;
-                        drop(input.take());
+                    if starting || worker.ready.load(Ordering::Acquire) {
+                        match enqueue_input(&worker.sender, event) {
+                            InputQueued::Sent => {}
+                            // The worker is behind. Stateless events are
+                            // superseded by the next one, so dropping them
+                            // keeps the stream alive; warn once so a wedged
+                            // worker leaves a trace instead of a silent freeze.
+                            InputQueued::Dropped => {
+                                if !queue_drop_warned {
+                                    queue_drop_warned = true;
+                                    warn!("input queue full; dropping superseded events");
+                                }
+                            }
+                            InputQueued::Failed => {
+                                warn!("input queue unavailable; disabling input for this stream");
+                                input_disabled = true;
+                                drop(input.take());
+                            }
+                        }
                     }
                 }
             }
@@ -644,6 +663,10 @@ struct StreamJob {
     stop: Arc<AtomicBool>,
     input_cancel: Arc<AtomicBool>,
     monitor: Option<WaylandMonitor>,
+    /// Frame geometry of the captured desktop in pixels. Pointer positions on
+    /// a scaled desktop live in this space, while the portal reports and
+    /// range-checks a smaller logical stream size.
+    pixel_size: (u32, u32),
     handle: tokio::task::JoinHandle<()>,
     finished: oneshot::Receiver<()>,
 }
@@ -780,13 +803,14 @@ async fn start_stream_with_capture(
                     session_id,
                 },
                 stream_info,
+                (source_width, source_height),
             ))
         };
         match setup() {
-            Ok((capture, video, stream_info)) => {
+            Ok((capture, video, stream_info, pixel_size)) => {
                 // If the session disappeared during setup, drop capture here.
                 if ready_tx
-                    .send(Ok((capture.wayland_monitor(), stream_info)))
+                    .send(Ok((capture.wayland_monitor(), stream_info, pixel_size)))
                     .is_ok()
                 {
                     drop(tx);
@@ -807,13 +831,14 @@ async fn start_stream_with_capture(
         }
     });
     match ready_rx.await {
-        Ok(Ok((monitor, info))) => Ok(StreamJob {
+        Ok(Ok((monitor, info, pixel_size))) => Ok(StreamJob {
             route,
             refresh,
             info,
             stop,
             input_cancel,
             monitor,
+            pixel_size,
             handle,
             finished: finished_rx,
         }),
@@ -873,6 +898,63 @@ impl Drop for InputJob {
     }
 }
 
+/// Collapse a run of queued absolute pointer moves to its newest position.
+/// Moves carry no state, so superseded positions can never be missed; replaying
+/// them would only add portal round-trips and cursor lag. Returns the event to
+/// inject now plus the first stateful event found behind the run, which the
+/// worker injects next so press/release ordering stays intact.
+fn coalesce_pointer_moves(
+    mut event: InputEvent,
+    receiver: &std::sync::mpsc::Receiver<InputEvent>,
+) -> (InputEvent, Option<InputEvent>) {
+    if !matches!(event, InputEvent::PointerMove { .. }) {
+        return (event, None);
+    }
+    loop {
+        match receiver.try_recv() {
+            Ok(next @ InputEvent::PointerMove { .. }) => event = next,
+            Ok(other) => return (event, Some(other)),
+            Err(_) => return (event, None),
+        }
+    }
+}
+
+/// Hand one input event to the worker, reporting whether input can continue.
+/// Absolute moves and wheel deltas carry no state and are superseded by the
+/// next event of their kind, so a full queue may drop them instead of tearing
+/// the stream down; buttons and keys must be delivered or the injected
+/// held-state desynchronizes.
+fn enqueue_input(
+    sender: &std::sync::mpsc::SyncSender<InputEvent>,
+    event: InputEvent,
+) -> InputQueued {
+    match sender.try_send(event) {
+        Ok(()) => InputQueued::Sent,
+        Err(std::sync::mpsc::TrySendError::Full(event)) => {
+            if matches!(
+                event,
+                InputEvent::PointerMove { .. } | InputEvent::Wheel { .. }
+            ) {
+                InputQueued::Dropped
+            } else {
+                InputQueued::Failed
+            }
+        }
+        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => InputQueued::Failed,
+    }
+}
+
+/// Outcome of handing one event to the input worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputQueued {
+    Sent,
+    /// A stateless event was dropped: the worker is behind, and the next
+    /// event of the same kind carries the newer state.
+    Dropped,
+    /// The queue is closed, or a stateful event could not be delivered.
+    Failed,
+}
+
 fn start_input_worker(backend: Option<String>, connection: InputConnection) -> InputJob {
     start_input_worker_with(Arc::clone(&connection.cancelled), move |_| {
         platform::create_input_injector_for_connection(backend.as_deref(), connection)
@@ -920,12 +1002,15 @@ fn start_input_worker_with(
         #[cfg(test)]
         INPUT_WORKER_READY_COUNT.fetch_add(1, Ordering::SeqCst);
         worker_ready.store(true, Ordering::Release);
+        let mut inject_failure_streak: u32 = 0;
+        let mut pending: Option<InputEvent> = None;
         loop {
             if worker_cancel.load(Ordering::Acquire) {
                 break;
             }
             match worker_suspension.load(Ordering::Acquire) {
                 1 => {
+                    pending = None;
                     while receiver.try_recv().is_ok() {}
                     if injector.release_all().is_err() {
                         worker_suspension.store(3, Ordering::Release);
@@ -935,6 +1020,7 @@ fn start_input_worker_with(
                     continue;
                 }
                 2 => {
+                    pending = None;
                     while receiver.try_recv().is_ok() {}
                     if injector.poll().is_err() {
                         break;
@@ -944,7 +1030,11 @@ fn start_input_worker_with(
                 }
                 _ => {}
             }
-            match receiver.recv_timeout(Duration::from_millis(20)) {
+            let received = match pending.take() {
+                Some(event) => Ok(event),
+                None => receiver.recv_timeout(Duration::from_millis(20)),
+            };
+            match received {
                 Ok(event) => {
                     if worker_cancel.load(Ordering::Acquire) {
                         break;
@@ -952,10 +1042,40 @@ fn start_input_worker_with(
                     if worker_suspension.load(Ordering::Acquire) != 0 {
                         continue;
                     }
+                    // A slow portal call lets moves pile up. Inject only the
+                    // newest position; retain the first stateful event behind
+                    // the run for the next pass so ordering survives.
+                    let (event, deferred) = coalesce_pointer_moves(event, &receiver);
+                    pending = deferred;
                     if let Err(err) = injector.inject(&event) {
-                        warn!("input injection failed; disabling input for this stream: {err}");
-                        break;
+                        // Position and scroll events carry no state: dropping
+                        // one is safe because the next absolute pointer move
+                        // supersedes it, and a backend may reject events only
+                        // briefly. Button and key failures stay fatal because
+                        // dropping one desynchronizes the held-identity set.
+                        match event {
+                            InputEvent::PointerMove { .. } | InputEvent::Wheel { .. } => {
+                                inject_failure_streak += 1;
+                                if inject_failure_streak == 1 {
+                                    warn!(
+                                        "input injection failed; dropping stateless events while injection recovers: {err}"
+                                    );
+                                }
+                                if inject_failure_streak >= INPUT_INJECTION_TOLERANCE {
+                                    warn!(
+                                        "input injection failed for {INPUT_INJECTION_TOLERANCE} consecutive stateless events; disabling input for this stream"
+                                    );
+                                    break;
+                                }
+                                continue;
+                            }
+                            _ => {
+                                warn!("input injection failed; disabling input for this stream: {err}");
+                                break;
+                            }
+                        }
                     }
+                    inject_failure_streak = 0;
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if let Err(err) = injector.poll() {
@@ -1414,6 +1534,92 @@ mod tests {
         let guard = AbortOnDrop(task.abort_handle());
         drop(guard);
         assert!(task.await.unwrap_err().is_cancelled());
+    }
+
+    #[test]
+    fn queued_pointer_moves_collapse_to_the_newest_position() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+        sender
+            .try_send(InputEvent::PointerMove { x: 0.1, y: 0.1 })
+            .unwrap();
+        sender
+            .try_send(InputEvent::PointerMove { x: 0.2, y: 0.2 })
+            .unwrap();
+        sender
+            .try_send(InputEvent::Key {
+                keysym: 0xff0d,
+                pressed: true,
+                modifiers: 0,
+            })
+            .unwrap();
+        let (event, deferred) =
+            coalesce_pointer_moves(InputEvent::PointerMove { x: 0.0, y: 0.0 }, &receiver);
+        assert!(matches!(event, InputEvent::PointerMove { x, y } if x == 0.2 && y == 0.2));
+        assert!(matches!(deferred, Some(InputEvent::Key { .. })));
+    }
+
+    #[test]
+    fn coalescing_keeps_a_stateful_head_and_queued_moves_intact() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+        sender
+            .try_send(InputEvent::PointerMove { x: 0.5, y: 0.5 })
+            .unwrap();
+        let (event, deferred) = coalesce_pointer_moves(
+            InputEvent::PointerButton {
+                button: 1,
+                pressed: true,
+            },
+            &receiver,
+        );
+        assert!(matches!(
+            event,
+            InputEvent::PointerButton {
+                button: 1,
+                pressed: true
+            }
+        ));
+        assert!(deferred.is_none());
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(InputEvent::PointerMove { .. })
+        ));
+    }
+
+    #[test]
+    fn coalescing_returns_the_newest_move_when_the_queue_is_empty() {
+        let (_sender, receiver) = std::sync::mpsc::sync_channel(8);
+        let (event, deferred) =
+            coalesce_pointer_moves(InputEvent::PointerMove { x: 0.7, y: 0.3 }, &receiver);
+        assert!(matches!(event, InputEvent::PointerMove { x, y } if x == 0.7 && y == 0.3));
+        assert!(deferred.is_none());
+    }
+
+    #[test]
+    fn a_full_queue_drops_stateless_events_but_not_stateful_ones() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        sender
+            .try_send(InputEvent::PointerMove { x: 0.0, y: 0.0 })
+            .unwrap();
+
+        let move_event = InputEvent::PointerMove { x: 1.0, y: 1.0 };
+        let wheel = InputEvent::Wheel { dx: 1.0, dy: 1.0 };
+        let key = InputEvent::Key {
+            keysym: 0x61,
+            pressed: true,
+            modifiers: 0,
+        };
+        let button = InputEvent::PointerButton {
+            button: 1,
+            pressed: true,
+        };
+        assert_eq!(enqueue_input(&sender, move_event), InputQueued::Dropped);
+        assert_eq!(enqueue_input(&sender, wheel), InputQueued::Dropped);
+        assert_eq!(enqueue_input(&sender, key), InputQueued::Failed);
+        assert_eq!(enqueue_input(&sender, button), InputQueued::Failed);
+
+        // A disconnected worker is still fatal: nothing can be injected.
+        drop(receiver);
+        assert_eq!(enqueue_input(&sender, move_event), InputQueued::Failed);
     }
 
     // Like the portal backend, this mock owns a runtime and blocks during

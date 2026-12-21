@@ -62,7 +62,7 @@ pub fn create_input_injector(backend: Option<&str>) -> Result<Box<dyn InputInjec
     match selected_backend(backend) {
         "x11" => Ok(Box::new(X11Input::open()?)),
         "wayland" => {
-            let result = super::wayland::open_input();
+            let result = super::wayland::open_input(None);
             if backend.is_none() {
                 report_missing_portal_capabilities(result, super::wayland_input_probe::probe)
             } else {
@@ -85,7 +85,7 @@ pub fn create_input_injector_for_connection(
     if backend.is_none() && selected_backend(backend) == "wayland" {
         let monitor = connection.monitor.clone();
         select_connection_input(
-            super::wayland::open_input(),
+            super::wayland::open_input(connection.pixel_size),
             || super::wayland_input_probe::probe_monitor(monitor.as_ref()),
             || super::wlroots_input::open(connection),
         )
