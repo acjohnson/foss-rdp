@@ -117,7 +117,9 @@ struct DxgiCapture {
     context: ID3D11DeviceContext,
     output: IDXGIOutput,
     output1: IDXGIOutput1,
-    duplication: IDXGIOutputDuplication,
+    /// `None` only while the duplicator is being replaced: `DuplicateOutput`
+    /// refuses an output that this process is still duplicating.
+    duplication: Option<IDXGIOutputDuplication>,
     staging: ID3D11Texture2D,
     width: u32,
     height: u32,
@@ -246,7 +248,7 @@ impl DxgiCapture {
             context,
             output,
             output1,
-            duplication,
+            duplication: Some(duplication),
             staging,
             width,
             height,
@@ -257,8 +259,18 @@ impl DxgiCapture {
     /// Recreate the duplication after the desktop invalidated it, following any
     /// display size change with a matching staging texture.
     fn restart(&mut self) -> Result<(), CaptureError> {
-        self.duplication = duplicate_output(&self.output1, &self.device)?;
+        // Release the invalidated duplicator first: while it is alive this
+        // process still counts as duplicating the output, and DuplicateOutput
+        // answers E_INVALIDARG to every attempt.
+        self.duplication = None;
+        let duplication = duplicate_output(&self.output1, &self.device)?;
         let (staging, width, height) = create_staging(&self.device, &self.output)?;
+        tracing::info!(
+            width,
+            height,
+            "desktop duplication restarted after the desktop invalidated it"
+        );
+        self.duplication = Some(duplication);
         self.staging = staging;
         self.width = width;
         self.height = height;
@@ -306,9 +318,15 @@ impl DxgiCapture {
     fn acquire(&mut self, timeout_ms: u32) -> Result<Option<Frame>, CaptureError> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
-        let acquired = unsafe {
-            self.duplication
-                .AcquireNextFrame(timeout_ms, &mut info, &mut resource)
+        let acquired = match self.duplication.as_ref() {
+            Some(duplication) => unsafe {
+                duplication.AcquireNextFrame(timeout_ms, &mut info, &mut resource)
+            },
+            None => {
+                return Err(CaptureError::Failed(
+                    "desktop duplication is being replaced".into(),
+                ));
+            }
         };
         if let Err(error) = acquired {
             return match classify_acquire_failure(error.code().0) {
@@ -342,7 +360,9 @@ impl DxgiCapture {
             unsafe { self.context.CopyResource(&self.staging, &texture) };
             self.read_staging()
         })();
-        unsafe { self.duplication.ReleaseFrame() }.map_err(|e| failed_at("ReleaseFrame", e))?;
+        if let Some(duplication) = self.duplication.as_ref() {
+            unsafe { duplication.ReleaseFrame() }.map_err(|e| failed_at("ReleaseFrame", e))?;
+        }
         let frame = result?;
         self.has_frame = true;
         Ok(Some(frame))
