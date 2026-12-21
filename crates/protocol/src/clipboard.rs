@@ -1,0 +1,99 @@
+//! Shared wire types and consent gate for optional text clipboard sharing.
+
+use serde::{Deserialize, Serialize};
+
+pub const CAPABILITY: &str = "clipboard-text-v1";
+pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ClipboardText(String);
+
+impl TryFrom<String> for ClipboardText {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text.len() > MAX_TEXT_BYTES {
+            return Err("clipboard text exceeds byte limit");
+        }
+        if text.contains('\0') {
+            return Err("clipboard text contains NUL");
+        }
+        Ok(Self(text))
+    }
+}
+
+impl From<ClipboardText> for String {
+    fn from(text: ClipboardText) -> Self {
+        text.0
+    }
+}
+
+impl std::fmt::Debug for ClipboardText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClipboardText([redacted])")
+    }
+}
+
+/// Connection-local consent. Create a fresh gate on every connection,
+/// including resumed streams; never inherit opt-in from a detached transport.
+#[derive(Default)]
+pub struct ClipboardConsent {
+    supported: bool,
+    local_enabled: bool,
+    peer_enabled: bool,
+}
+
+impl ClipboardConsent {
+    pub fn negotiate(&mut self, capability: Option<&str>) {
+        *self = Self {
+            supported: capability == Some(CAPABILITY),
+            ..Self::default()
+        };
+    }
+
+    pub fn set_local(&mut self, enabled: bool) {
+        self.local_enabled = enabled && self.supported;
+    }
+
+    pub fn set_peer(&mut self, enabled: bool) {
+        self.peer_enabled = enabled && self.supported;
+    }
+
+    pub fn can_transfer(&self) -> bool {
+        self.supported && self.local_enabled && self.peer_enabled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_limits_are_bytes_and_payloads_are_redacted() {
+        let text = "é".repeat(MAX_TEXT_BYTES / 2);
+        let value = ClipboardText::try_from(text.clone()).unwrap();
+        assert_eq!(serde_json::to_string(&value).unwrap(), format!("\"{text}\""));
+        assert_eq!(format!("{value:?}"), "ClipboardText([redacted])");
+        assert!(ClipboardText::try_from(format!("{text}a")).is_err());
+        assert!(serde_json::from_str::<ClipboardText>("\"a\\u0000b\"").is_err());
+    }
+
+    #[test]
+    fn only_negotiated_mutual_consent_enables_transfers() {
+        let mut gate = ClipboardConsent::default();
+        gate.set_local(true);
+        gate.set_peer(true);
+        assert!(!gate.can_transfer());
+        gate.negotiate(Some(CAPABILITY));
+        gate.set_peer(true);
+        assert!(!gate.can_transfer());
+        gate.set_local(true);
+        assert!(gate.can_transfer());
+        gate.set_local(false);
+        assert!(!gate.can_transfer());
+        gate.set_local(true);
+        gate.negotiate(Some(CAPABILITY));
+        assert!(!gate.can_transfer());
+    }
+}

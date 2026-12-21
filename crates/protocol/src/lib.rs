@@ -12,6 +12,7 @@
 //! layer makes that a localized change).
 
 pub mod audio;
+pub mod clipboard;
 pub mod framing;
 pub mod messages;
 
