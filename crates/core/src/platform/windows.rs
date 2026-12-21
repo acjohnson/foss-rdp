@@ -331,8 +331,8 @@ impl DxgiCapture {
             // desktop under us. CopyResource silently drops a copy between
             // mismatched sizes, so follow the surface instead of handing back
             // stale geometry.
-            let desc =
-                unsafe { texture.GetDesc() }.map_err(|e| failed_at("GetDesc(texture)", e))?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { texture.GetDesc(&mut desc) };
             if (desc.Width, desc.Height) != (self.width, self.height) {
                 self.staging = create_staging_texture(&self.device, desc.Width, desc.Height)?;
                 self.width = desc.Width;
