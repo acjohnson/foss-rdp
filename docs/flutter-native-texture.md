@@ -126,3 +126,11 @@ lifecycle API) before another GL-storage experiment; allocation avoidance alone
 has not demonstrated progress toward 120 fps. Encoding also remains over the
 8.33 ms budget in the measured 720p software fixture. Changing the default or
 claiming 120 fps from these results would be unjustified.
+
+The native texture snapshot also distinguishes raster callbacks that reuse the
+current frame (`raster_repeats`) from callbacks before any frame is available
+(`raster_empty`). `pending` is zero or one. At each native snapshot, submissions
+are accounted for by fresh raster acquisitions, superseded frames, and pending
+frames. `submit_to_raster_mean_us` and `submit_to_raster_max_us` cover acquired
+frames only, from native submission to the raster callback; they exclude time
+spent decoding, polling, and presenting. Neither counter measures scanout.

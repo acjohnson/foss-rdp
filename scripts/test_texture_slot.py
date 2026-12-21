@@ -24,21 +24,27 @@ int main() {
   {
     FrameSlot slot(release);
     assert(slot.raster() == nullptr);
-    auto* a = frame(1); assert(slot.submit(a));
-    assert(slot.raster() == a); assert(freed == 0);
+    const auto start = FrameSlot::Clock::now();
+    using namespace std::chrono_literals;
+    auto* a = frame(1); assert(slot.submit(a, start));
+    assert(slot.raster(start + 10us) == a); assert(freed == 0);
     auto* b = frame(2); assert(slot.submit(b));
-    auto* c = frame(3); assert(slot.submit(c));
+    auto* c = frame(3); assert(slot.submit(c, start + 50us));
     assert(freed == 1); // pending b only; raster's a must remain alive
     assert(a->data[0] == 1);
+    assert(slot.raster(start + 90us) == c); assert(freed == 2);
     assert(slot.raster() == c); assert(freed == 2);
-    assert(slot.raster() == c); assert(freed == 2);
-    uint64_t submitted, superseded, rasterized;
-    slot.counts(&submitted,&superseded,&rasterized);
-    assert(submitted == 3 && superseded == 1 && rasterized == 2);
+    const auto stats = slot.counts();
+    assert(stats.submitted == 3 && stats.superseded == 1 && stats.rasterized == 2);
+    assert(stats.raster_repeats == 1 && stats.raster_empty == 1 && stats.pending == 0);
+    assert(stats.wait_sum_us == 50 && stats.wait_max_us == 40);
     auto* bad = frame(4); bad->stride = 9;
     assert(!slot.submit(bad)); release(bad); // rejection retains caller ownership
     assert(!slot.submit(nullptr));
     assert(slot.submit(frame(5)));
+    const auto pending = slot.counts();
+    assert(pending.pending == 1);
+    assert(pending.submitted == pending.pending + pending.superseded + pending.rasterized);
   }
   assert(freed == 5); // current and pending both released at final texture drop
   {
