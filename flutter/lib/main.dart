@@ -499,7 +499,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && _clipboardRequested && mounted) {
+    if ((Platform.isAndroid || Platform.isIOS) &&
+        state != AppLifecycleState.resumed &&
+        _clipboardRequested &&
+        mounted) {
       setState(_cancelClipboard);
     }
   }
@@ -525,7 +528,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   Future<void> _syncClipboard() async {
     if (!_clipboardRequested || _clipboardBusy ||
         (_session.clipboardFlags & 2) == 0 ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        ((Platform.isAndroid || Platform.isIOS) &&
+            WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)) {
       return;
     }
     _clipboardBusy = true;

@@ -300,7 +300,10 @@ pub unsafe extern "C" fn frdp_session_clipboard_flags(session: *const FrdpSessio
 /// # Safety
 /// `session` must be null or a synchronized live session handle.
 #[no_mangle]
-pub unsafe extern "C" fn frdp_session_set_clipboard(session: *const FrdpSession, enabled: u8) -> i32 {
+pub unsafe extern "C" fn frdp_session_set_clipboard(
+    session: *const FrdpSession,
+    enabled: u8,
+) -> i32 {
     let Some(session) = (unsafe { session.as_ref() }) else {
         return -1;
     };
