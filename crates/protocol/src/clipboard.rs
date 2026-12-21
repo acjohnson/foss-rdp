@@ -65,9 +65,85 @@ impl ClipboardConsent {
     }
 }
 
+/// Tracks the last known local text only while sync is enabled. A fresh
+/// baseline prevents enabling sync from exporting existing clipboard data.
+#[derive(Default)]
+pub struct ClipboardSync {
+    consent: ClipboardConsent,
+    baseline: Option<ClipboardText>,
+}
+
+impl ClipboardSync {
+    pub fn negotiate(&mut self, capability: Option<&str>) {
+        self.consent.negotiate(capability);
+        self.baseline = None;
+    }
+
+    pub fn set_local(&mut self, enabled: bool) {
+        self.consent.set_local(enabled);
+        self.clear_if_disabled();
+    }
+
+    pub fn set_peer(&mut self, enabled: bool) {
+        self.consent.set_peer(enabled);
+        self.clear_if_disabled();
+    }
+
+    pub fn can_transfer(&self) -> bool {
+        self.consent.can_transfer()
+    }
+
+    /// Feed successful platform reads, not transient clipboard errors.
+    pub fn observe_local(&mut self, text: ClipboardText) -> Option<ClipboardText> {
+        if !self.can_transfer() || self.baseline.as_ref() == Some(&text) {
+            return None;
+        }
+        self.baseline.replace(text.clone()).map(|_| text)
+    }
+
+    /// Call only after a successful, consent-checked platform write. That
+    /// write must be serialized with local observations and consent changes.
+    pub fn record_remote_write(&mut self, text: ClipboardText) {
+        if self.can_transfer() {
+            self.baseline = Some(text);
+        }
+    }
+
+    fn clear_if_disabled(&mut self) {
+        if !self.can_transfer() {
+            self.baseline = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_suppresses_initial_text_and_remote_echo_across_opt_out_and_reconnect() {
+        let text = |value: &str| ClipboardText::try_from(value.to_owned()).unwrap();
+        let mut sync = ClipboardSync::default();
+        sync.negotiate(Some(CAPABILITY));
+        sync.set_local(true);
+        assert_eq!(sync.observe_local(text("before consent")), None);
+        sync.set_peer(true);
+        assert_eq!(sync.observe_local(text("initial")), None);
+        assert_eq!(sync.observe_local(text("new")), Some(text("new")));
+        assert_eq!(sync.observe_local(text("new")), None);
+        sync.record_remote_write(text("remote"));
+        assert_eq!(sync.observe_local(text("remote")), None);
+        sync.set_peer(false);
+        sync.record_remote_write(text("ignored"));
+        sync.set_peer(true);
+        assert_eq!(sync.observe_local(text("changed while disabled")), None);
+        sync.negotiate(Some(CAPABILITY));
+        assert!(!sync.can_transfer());
+        sync.set_local(true);
+        sync.set_peer(true);
+        assert_eq!(sync.observe_local(text("reconnected")), None);
+        assert_eq!(sync.observe_local(text("")), Some(text("")));
+    }
 
     #[test]
     fn text_limits_are_bytes_and_payloads_are_redacted() {
