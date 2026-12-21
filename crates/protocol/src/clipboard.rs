@@ -73,7 +73,10 @@ mod tests {
     fn text_limits_are_bytes_and_payloads_are_redacted() {
         let text = "é".repeat(MAX_TEXT_BYTES / 2);
         let value = ClipboardText::try_from(text.clone()).unwrap();
-        assert_eq!(serde_json::to_string(&value).unwrap(), format!("\"{text}\""));
+        assert_eq!(
+            serde_json::to_string(&value).unwrap(),
+            format!("\"{text}\"")
+        );
         assert_eq!(format!("{value:?}"), "ClipboardText([redacted])");
         assert!(ClipboardText::try_from(format!("{text}a")).is_err());
         assert!(serde_json::from_str::<ClipboardText>("\"a\\u0000b\"").is_err());
