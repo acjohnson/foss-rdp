@@ -116,9 +116,121 @@ impl ClipboardSync {
     }
 }
 
+/// A clipboard endpoint whose platform calls run on the platform's owning
+/// thread. No read or write is performed until the current stream has mutual
+/// consent. Keep one endpoint per connection, never per resumable lease.
+pub struct ClipboardEndpoint<B> {
+    backend: B,
+    sync: ClipboardSync,
+}
+
+/// Implementations must distinguish a non-text clipboard from a failed read;
+/// neither should be converted to an empty-text update.
+pub trait ClipboardBackend {
+    type Error;
+
+    fn read_text(&mut self) -> Result<Option<ClipboardText>, Self::Error>;
+    fn write_text(&mut self, text: &ClipboardText) -> Result<(), Self::Error>;
+}
+
+impl<B: ClipboardBackend> ClipboardEndpoint<B> {
+    pub fn new(backend: B) -> Self {
+        Self {
+            backend,
+            sync: ClipboardSync::default(),
+        }
+    }
+
+    /// Begin a stream, or end it with `None`. Both operations clear consent
+    /// and the cached clipboard text, even on the same connection.
+    pub fn reset(&mut self, capability: Option<&str>) {
+        self.sync.negotiate(capability);
+    }
+
+    pub fn set_local(&mut self, enabled: bool) {
+        self.sync.set_local(enabled);
+    }
+
+    pub fn set_peer(&mut self, enabled: bool) {
+        self.sync.set_peer(enabled);
+    }
+
+    pub fn poll(&mut self) -> Result<Option<ClipboardText>, B::Error> {
+        if !self.sync.can_transfer() {
+            return Ok(None);
+        }
+        Ok(self
+            .backend
+            .read_text()?
+            .and_then(|text| self.sync.observe_local(text)))
+    }
+
+    pub fn receive(&mut self, text: ClipboardText) -> Result<bool, B::Error> {
+        if !self.sync.can_transfer() {
+            return Ok(false);
+        }
+        self.backend.write_text(&text)?;
+        self.sync.record_remote_write(text);
+        Ok(true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn endpoints_transfer_in_both_directions_only_while_enabled() {
+        struct Memory {
+            text: ClipboardText,
+            reads: usize,
+            writes: usize,
+        }
+        impl ClipboardBackend for Memory {
+            type Error = std::convert::Infallible;
+
+            fn read_text(&mut self) -> Result<Option<ClipboardText>, Self::Error> {
+                self.reads += 1;
+                Ok(Some(self.text.clone()))
+            }
+
+            fn write_text(&mut self, text: &ClipboardText) -> Result<(), Self::Error> {
+                self.writes += 1;
+                self.text = text.clone();
+                Ok(())
+            }
+        }
+        let text = |value: &str| ClipboardText::try_from(value.to_owned()).unwrap();
+        let endpoint = |initial| {
+            ClipboardEndpoint::new(Memory {
+                text: text(initial),
+                reads: 0,
+                writes: 0,
+            })
+        };
+        let mut client = endpoint("client secret");
+        let mut server = endpoint("server secret");
+        for side in [&mut client, &mut server] {
+            side.reset(Some(CAPABILITY));
+            side.set_local(true);
+            assert_eq!(side.poll().unwrap(), None);
+            assert!(!side.receive(text("unsolicited")).unwrap());
+            assert_eq!((side.backend.reads, side.backend.writes), (0, 0));
+            side.set_peer(true);
+            assert_eq!(side.poll().unwrap(), None);
+        }
+        client.backend.text = text("client copy");
+        assert!(server.receive(client.poll().unwrap().unwrap()).unwrap());
+        assert_eq!(server.backend.text, text("client copy"));
+        assert_eq!(server.poll().unwrap(), None);
+        server.backend.text = text("server copy");
+        assert!(client.receive(server.poll().unwrap().unwrap()).unwrap());
+        assert_eq!(client.backend.text, text("server copy"));
+        assert_eq!(client.poll().unwrap(), None);
+        server.reset(None);
+        assert!(!server.receive(text("late update")).unwrap());
+        assert_eq!(server.backend.text, text("server copy"));
+    }
 
     #[test]
     fn sync_suppresses_initial_text_and_remote_echo_across_opt_out_and_reconnect() {
