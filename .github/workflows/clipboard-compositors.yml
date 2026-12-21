@@ -7,6 +7,7 @@ on:
       - 'Cargo.toml'
       - 'crates/**'
       - 'scripts/clipboard-ci/**'
+      - 'tools/gnome-clipboard/**'
       - '.github/workflows/clipboard-compositors.yml'
 permissions:
   contents: read
@@ -46,8 +47,10 @@ jobs:
             -v "$PWD:/work:ro" -v /tmp/foss-clipboard-fixtures:/fixtures:ro \
             -w /work debian:forky-slim bash -euc '
               apt-get update -qq
+              extras=()
+              if [[ "$DESKTOP" == gnome ]]; then extras=(gnome-shell libglib2.0-bin); fi
               apt-get install -y -qq --no-install-recommends "$COMPOSITOR_PACKAGE" dbus-daemon \
-                wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 libcap2-bin xvfb xauth \
+                "${extras[@]}" wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 libcap2-bin xvfb xauth \
                 >/tmp/clipboard-apt.log 2>&1 || { tail -n 14 /tmp/clipboard-apt.log; exit 1; }
               dpkg-query -W "$COMPOSITOR_PACKAGE"
               # KWin ships with cap_sys_nice, outside the default container
@@ -57,6 +60,13 @@ jobs:
                 if [[ -n $(getcap "$kwin") ]]; then setcap -r "$kwin"; fi
               fi
               useradd --create-home tester
+              if [[ "$DESKTOP" == gnome ]]; then
+                mkdir -p /run/dbus
+                dbus-daemon --system --fork
+                dpkg-query -W gnome-shell
+                runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome
+                exec runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome-bridge
+              fi
               exec runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh "$DESKTOP"
             ' 2>&1 | tee /tmp/clipboard-compositor.log || {
               detail=$(tail -c 2500 /tmp/clipboard-compositor.log)

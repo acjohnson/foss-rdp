@@ -16,6 +16,17 @@ case "${1:?compositor required}" in
         command=(mutter --headless --wayland --virtual-monitor 640x480)
         mode=unavailable
         ;;
+    gnome-bridge)
+        export XDG_CURRENT_DESKTOP=GNOME
+        export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data"
+        extensions="$XDG_DATA_HOME/gnome-shell/extensions"
+        mkdir -p "$extensions"
+        cp -R tools/gnome-clipboard/foss-rdp-clipboard@foss-rdp "$extensions/"
+        gsettings set org.gnome.shell disable-user-extensions false
+        gsettings set org.gnome.shell enabled-extensions "['foss-rdp-clipboard@foss-rdp']"
+        command=(gnome-shell --headless --wayland --virtual-monitor 640x480)
+        mode=gnome-bridge
+        ;;
     *) exit 2 ;;
 esac
 "${command[@]}" > "$XDG_RUNTIME_DIR/compositor.log" 2>&1 &
@@ -39,4 +50,13 @@ for _ in $(seq 1 100); do
 done
 [[ -n "$socket" ]]
 export WAYLAND_DISPLAY="${socket##*/}"
+if [[ "$mode" == gnome-bridge ]]; then
+    bridge="$XDG_RUNTIME_DIR/foss-rdp-clipboard-${WAYLAND_DISPLAY}.sock"
+    for _ in $(seq 1 100); do
+        [[ ! -S "$bridge" ]] || break
+        kill -0 "$pid"
+        sleep 0.1
+    done
+    [[ -S "$bridge" ]] || { echo 'GNOME Shell extension did not start its clipboard bridge' >&2; exit 1; }
+fi
 timeout -k 5s 75s bash scripts/clipboard-ci/run-fixtures.sh "$mode" /fixtures

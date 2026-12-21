@@ -15,8 +15,13 @@ else
     if [[ "$mode" == ext ]]; then
         grep -E 'interface: .ext_data_control_manager_v1' "$XDG_RUNTIME_DIR/clipboard-globals.log"
     fi
-    FOSS_RDP_TEST_WAYLAND_CLIPBOARD=1 \
-        "$fixtures/foss_rdp_core" native_wayland_clipboard_round_trip --ignored --nocapture
+    if [[ "$mode" == gnome-bridge ]]; then
+        FOSS_RDP_TEST_GNOME_CLIPBOARD=1 \
+            "$fixtures/foss_rdp_core" native_gnome_clipboard_round_trip --ignored --nocapture
+    else
+        FOSS_RDP_TEST_WAYLAND_CLIPBOARD=1 \
+            "$fixtures/foss_rdp_core" native_wayland_clipboard_round_trip --ignored --nocapture
+    fi
     FOSS_RDP_SERVER_CLIPBOARD=1 FOSS_RDP_TEST_WAYLAND_CLIPBOARD=1 \
         xvfb-run -a -s '-screen 0 640x480x24 -noreset' \
         "$fixtures/foss-rdp-server" production_server_syncs_native_wayland_clipboard --ignored --nocapture

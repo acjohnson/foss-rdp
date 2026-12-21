@@ -313,7 +313,8 @@ jobs:
             echo "ASSET_NAME=foss-rdp-${version}-windows-x86_64" >> "$GITHUB_ENV"
           else
             cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
-            cp scripts/diagnose-wayland.py scripts/wayland-input-test.html scripts/install-linux-launcher.py pkg/
+            cp scripts/diagnose-wayland.py scripts/wayland-input-test.html scripts/install-linux-launcher.py docs/clipboard.md pkg/
+            cp -R tools/gnome-clipboard pkg/gnome-clipboard
             cp -R assets/icons pkg/icons
             echo "ASSET_NAME=foss-rdp-${version}-linux-x86_64" >> "$GITHUB_ENV"
             tar czf "foss-rdp-${version}-linux-x86_64.tar.gz" -C pkg .
@@ -727,7 +728,8 @@ jobs:
           mkdir -p pkg/lib
           cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
           cp target/release/libfoss_rdp_ffi.so pkg/lib/libfoss_rdp_ffi.so
-          cp scripts/diagnose-wayland.py scripts/wayland-input-test.html scripts/install-linux-launcher.py pkg/
+          cp scripts/diagnose-wayland.py scripts/wayland-input-test.html scripts/install-linux-launcher.py docs/clipboard.md pkg/
+          cp -R tools/gnome-clipboard pkg/gnome-clipboard
           cp -R assets/icons pkg/icons
           tar czf "foss-rdp-${version}-linux-aarch64.tar.gz" -C pkg .
           extracted="$(mktemp -d)"

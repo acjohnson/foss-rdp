@@ -13,6 +13,8 @@ enum Backend {
     X11(super::clipboard_x11::X11Clipboard),
     #[cfg(target_os = "linux")]
     Wayland(super::clipboard_wayland::WaylandClipboard),
+    #[cfg(target_os = "linux")]
+    Gnome(super::clipboard_gnome::GnomeClipboard),
     #[cfg(target_os = "macos")]
     Macos,
     #[cfg(target_os = "windows")]
@@ -26,7 +28,8 @@ impl SystemClipboard {
         {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                 return super::clipboard_wayland::WaylandClipboard::new()
-                    .map(|clipboard| Self(Backend::Wayland(clipboard)));
+                    .map(|clipboard| Self(Backend::Wayland(clipboard)))
+                    .or_else(|| super::clipboard_gnome::GnomeClipboard::detect().map(|clipboard| Self(Backend::Gnome(clipboard))));
             }
             if std::env::var_os("DISPLAY").is_some() {
                 return super::clipboard_x11::X11Clipboard::new()
@@ -51,6 +54,8 @@ impl ClipboardBackend for SystemClipboard {
             Backend::X11(clipboard) => clipboard.read(),
             #[cfg(target_os = "linux")]
             Backend::Wayland(clipboard) => clipboard.read(),
+            #[cfg(target_os = "linux")]
+            Backend::Gnome(clipboard) => clipboard.read(),
             #[cfg(target_os = "macos")]
             Backend::Macos => macos::read(),
             #[cfg(target_os = "windows")]
@@ -64,6 +69,8 @@ impl ClipboardBackend for SystemClipboard {
             Backend::X11(clipboard) => clipboard.write(text),
             #[cfg(target_os = "linux")]
             Backend::Wayland(clipboard) => clipboard.write(text),
+            #[cfg(target_os = "linux")]
+            Backend::Gnome(clipboard) => clipboard.write(text),
             #[cfg(target_os = "macos")]
             Backend::Macos => macos::write(text),
             #[cfg(target_os = "windows")]
@@ -109,6 +116,23 @@ mod macos {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated GNOME Shell with the clipboard extension enabled"]
+    fn native_gnome_clipboard_round_trip() {
+        if std::env::var_os("FOSS_RDP_TEST_GNOME_CLIPBOARD").is_none() {
+            return;
+        }
+        let mut first = SystemClipboard::detect().expect("GNOME Shell clipboard bridge");
+        let mut second = SystemClipboard::detect().expect("second GNOME Shell clipboard connection");
+        assert!(matches!(&first.0, Backend::Gnome(_)));
+        for value in ["héllo GNOME 📝\n\n", "", &"é".repeat(MAX_TEXT_BYTES / 2)] {
+            let text = ClipboardText::try_from(value.to_owned()).unwrap();
+            first.write_text(&text).expect("write GNOME clipboard");
+            assert_eq!(second.read_text(), Ok(Some(text)));
+            std::mem::swap(&mut first, &mut second);
+        }
+    }
 
     #[test]
     #[ignore = "requires an isolated X11 clipboard; runs under workspace CI Xvfb"]

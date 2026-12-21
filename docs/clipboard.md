@@ -55,3 +55,24 @@ that test so portal authorization cannot masquerade as clipboard authorization.
 These tests cover both directions, the initial baseline, echo suppression and
 opt-out. They do not establish coverage of compositors that lack data-control
 or require additional authorization.
+
+### GNOME Wayland
+
+GNOME Shell does not normally expose either clipboard data-control protocol.
+Install the bundled, opt-in Foss RDP Clipboard Shell extension on any GNOME
+machine that needs native clipboard access. From the extracted Linux archive:
+
+```sh
+extensions="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions"
+mkdir -p "$extensions"
+cp -R gnome-clipboard/foss-rdp-clipboard@foss-rdp "$extensions/"
+```
+
+Log out and back in if Shell has not discovered the extension, then enable it
+in Extensions or run `gnome-extensions enable foss-rdp-clipboard@foss-rdp`.
+From a source checkout, copy from `tools/gnome-clipboard/` instead. The bridge
+only exposes bounded plain text through a same-user socket in the private
+session runtime directory. It is never installed or enabled automatically.
+The normal server and viewer opt-ins still apply. Disable the extension to
+remove the bridge. Without it, the clipboard stays unavailable and video and
+input continue to work as before.

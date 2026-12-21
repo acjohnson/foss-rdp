@@ -14,6 +14,8 @@
 ))]
 pub mod clipboard;
 #[cfg(target_os = "linux")]
+mod clipboard_gnome;
+#[cfg(target_os = "linux")]
 mod clipboard_wayland;
 #[cfg(target_os = "windows")]
 mod clipboard_windows;
