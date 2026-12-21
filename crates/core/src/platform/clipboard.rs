@@ -229,7 +229,8 @@ mod tests {
     #[ignore = "requires an isolated X11 clipboard; runs under workspace CI Xvfb"]
     fn x11_clipboard_preserves_utf8_and_newlines() {
         let first = super::super::clipboard_x11::X11Clipboard::new().expect("first X11 clipboard");
-        let second = super::super::clipboard_x11::X11Clipboard::new().expect("second X11 clipboard");
+        let second =
+            super::super::clipboard_x11::X11Clipboard::new().expect("second X11 clipboard");
         let text = ClipboardText::try_from("héllo 📝\n\n".to_owned()).unwrap();
         first.write(&text).expect("claim X11 clipboard");
         assert_eq!(second.read(), Ok(Some(text)));

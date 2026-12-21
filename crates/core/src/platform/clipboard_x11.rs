@@ -4,8 +4,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ConnectionExt, CreateWindowAux, EventMask, PropMode, Property, SelectionNotifyEvent,
-    SelectionRequestEvent, Window, WindowClass, SELECTION_NOTIFY_EVENT,
+    Atom, AtomEnum, ConnectionExt, CreateWindowAux, EventMask, PropMode, Property,
+    SelectionNotifyEvent, SelectionRequestEvent, Window, WindowClass, SELECTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -76,7 +76,12 @@ impl Selection {
         let root = conn.setup().roots[screen].root;
         let window = window(&conn, root)?;
         let atom = |name: &[u8]| -> Result<Atom, ()> {
-            Ok(conn.intern_atom(false, name).map_err(|_| ())?.reply().map_err(|_| ())?.atom)
+            Ok(conn
+                .intern_atom(false, name)
+                .map_err(|_| ())?
+                .reply()
+                .map_err(|_| ())?
+                .atom)
         };
         Ok(Self {
             root,
@@ -95,8 +100,12 @@ impl Selection {
     fn run(&mut self, commands: &Receiver<Command>) {
         loop {
             match commands.recv_timeout(TICK) {
-                Ok(Command::Read(reply)) => { let _ = reply.send(self.read()); }
-                Ok(Command::Write(text, reply)) => { let _ = reply.send(self.write(text)); }
+                Ok(Command::Read(reply)) => {
+                    let _ = reply.send(self.read());
+                }
+                Ok(Command::Write(text, reply)) => {
+                    let _ = reply.send(self.write(text));
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -121,19 +130,38 @@ impl Selection {
     }
 
     fn serve(&self, request: SelectionRequestEvent) {
-        let property = if request.property == NONE { request.target } else { request.property };
+        let property = if request.property == NONE {
+            request.target
+        } else {
+            request.property
+        };
         let mut accepted = false;
         if let Some(text) = &self.text {
             if request.target == self.targets {
-                accepted = self.conn.change_property32(
-                    PropMode::REPLACE, request.requestor, property, AtomEnum::ATOM,
-                    &[self.targets, self.utf8, self.mime],
-                ).ok().is_some_and(|cookie| cookie.check().is_ok());
+                accepted = self
+                    .conn
+                    .change_property32(
+                        PropMode::REPLACE,
+                        request.requestor,
+                        property,
+                        AtomEnum::ATOM,
+                        &[self.targets, self.utf8, self.mime],
+                    )
+                    .ok()
+                    .is_some_and(|cookie| cookie.check().is_ok());
             } else if request.target == self.utf8 || request.target == self.mime {
                 let value = String::from(text.clone());
-                accepted = self.conn.change_property8(
-                    PropMode::REPLACE, request.requestor, property, request.target, value.as_bytes(),
-                ).ok().is_some_and(|cookie| cookie.check().is_ok());
+                accepted = self
+                    .conn
+                    .change_property8(
+                        PropMode::REPLACE,
+                        request.requestor,
+                        property,
+                        request.target,
+                        value.as_bytes(),
+                    )
+                    .ok()
+                    .is_some_and(|cookie| cookie.check().is_ok());
             }
         }
         let notify = SelectionNotifyEvent {
@@ -145,12 +173,20 @@ impl Selection {
             target: request.target,
             property: if accepted { property } else { NONE },
         };
-        let _ = self.conn.send_event(false, request.requestor, EventMask::NO_EVENT, notify);
+        let _ = self
+            .conn
+            .send_event(false, request.requestor, EventMask::NO_EVENT, notify);
         let _ = self.conn.flush();
     }
 
     fn owner(&self) -> Result<Window, ()> {
-        Ok(self.conn.get_selection_owner(self.clipboard).map_err(|_| ())?.reply().map_err(|_| ())?.owner)
+        Ok(self
+            .conn
+            .get_selection_owner(self.clipboard)
+            .map_err(|_| ())?
+            .reply()
+            .map_err(|_| ())?
+            .owner)
     }
 
     fn write(&mut self, text: ClipboardText) -> Result<(), ()> {
@@ -158,22 +194,35 @@ impl Selection {
         while let Some(event) = self.conn.poll_for_event().map_err(|_| ())? {
             self.event(event);
         }
-        self.conn.set_selection_owner(self.window, self.clipboard, CURRENT_TIME)
-            .map_err(|_| ())?.check().map_err(|_| ())?;
-        if self.owner()? != self.window { return Err(()); }
+        self.conn
+            .set_selection_owner(self.window, self.clipboard, CURRENT_TIME)
+            .map_err(|_| ())?
+            .check()
+            .map_err(|_| ())?;
+        if self.owner()? != self.window {
+            return Err(());
+        }
         self.text = Some(text);
         Ok(())
     }
 
     fn read(&mut self) -> Result<Option<ClipboardText>, ()> {
         let owner = self.owner()?;
-        if owner == NONE { return Ok(None); }
-        if owner == self.window { return Ok(self.text.clone()); }
+        if owner == NONE {
+            return Ok(None);
+        }
+        if owner == self.window {
+            return Ok(self.text.clone());
+        }
         // A distinct requestor per read prevents a late reply to a timed-out
         // conversion from being mistaken for the next clipboard observation.
         let requestor = window(&self.conn, self.root)?;
         let result = self.convert(requestor, self.utf8).and_then(|value| {
-            if value.is_some() { Ok(value) } else { self.convert(requestor, self.mime) }
+            if value.is_some() {
+                Ok(value)
+            } else {
+                self.convert(requestor, self.mime)
+            }
         });
         let _ = self.conn.destroy_window(requestor);
         let _ = self.conn.flush();
@@ -181,14 +230,25 @@ impl Selection {
     }
 
     fn convert(&mut self, requestor: Window, target: Atom) -> Result<Option<ClipboardText>, ()> {
-        self.conn.convert_selection(requestor, self.clipboard, target, self.property, CURRENT_TIME)
+        self.conn
+            .convert_selection(
+                requestor,
+                self.clipboard,
+                target,
+                self.property,
+                CURRENT_TIME,
+            )
             .map_err(|_| ())?;
         self.conn.flush().map_err(|_| ())?;
         let deadline = Instant::now() + DEADLINE;
         loop {
             match self.next_event(deadline)? {
-                Event::SelectionNotify(event) if event.requestor == requestor && event.target == target => {
-                    if event.property != self.property { return Ok(None); }
+                Event::SelectionNotify(event)
+                    if event.requestor == requestor && event.target == target =>
+                {
+                    if event.property != self.property {
+                        return Ok(None);
+                    }
                     break;
                 }
                 event => self.event(event),
@@ -199,10 +259,22 @@ impl Selection {
             let mut bytes = Vec::new();
             loop {
                 match self.next_event(deadline)? {
-                    Event::PropertyNotify(event) if event.window == requestor && event.atom == self.property && event.state == Property::NEW_VALUE => {
+                    Event::PropertyNotify(event)
+                        if event.window == requestor
+                            && event.atom == self.property
+                            && event.state == Property::NEW_VALUE =>
+                    {
                         let chunk = self.property(requestor)?;
-                        if chunk.type_ != target || chunk.format != 8 || chunk.bytes_after != 0 || bytes.len() + chunk.value.len() > MAX_TEXT_BYTES { return Err(()); }
-                        if chunk.value.is_empty() { break; }
+                        if chunk.type_ != target
+                            || chunk.format != 8
+                            || chunk.bytes_after != 0
+                            || bytes.len() + chunk.value.len() > MAX_TEXT_BYTES
+                        {
+                            return Err(());
+                        }
+                        if chunk.value.is_empty() {
+                            break;
+                        }
                         bytes.extend(chunk.value);
                     }
                     event => self.event(event),
@@ -210,30 +282,59 @@ impl Selection {
             }
             bytes
         } else {
-            if chunk.type_ != target || chunk.format != 8 || chunk.bytes_after != 0 { return Err(()); }
+            if chunk.type_ != target || chunk.format != 8 || chunk.bytes_after != 0 {
+                return Err(());
+            }
             chunk.value
         };
-        Ok(String::from_utf8(bytes).ok().and_then(|text| ClipboardText::try_from(text).ok()))
+        Ok(String::from_utf8(bytes)
+            .ok()
+            .and_then(|text| ClipboardText::try_from(text).ok()))
     }
 
     fn next_event(&self, deadline: Instant) -> Result<Event, ()> {
         while Instant::now() < deadline {
-            if let Some(event) = self.conn.poll_for_event().map_err(|_| ())? { return Ok(event); }
+            if let Some(event) = self.conn.poll_for_event().map_err(|_| ())? {
+                return Ok(event);
+            }
             std::thread::sleep(TICK);
         }
         Err(())
     }
 
     fn property(&self, requestor: Window) -> Result<x11rb::protocol::xproto::GetPropertyReply, ()> {
-        self.conn.get_property(true, requestor, self.property, AtomEnum::ANY, 0, (MAX_TEXT_BYTES / 4 + 1) as u32)
-            .map_err(|_| ())?.reply().map_err(|_| ())
+        self.conn
+            .get_property(
+                true,
+                requestor,
+                self.property,
+                AtomEnum::ANY,
+                0,
+                (MAX_TEXT_BYTES / 4 + 1) as u32,
+            )
+            .map_err(|_| ())?
+            .reply()
+            .map_err(|_| ())
     }
 }
 
 fn window(conn: &RustConnection, root: Window) -> Result<Window, ()> {
     let window = conn.generate_id().map_err(|_| ())?;
-    conn.create_window(COPY_DEPTH_FROM_PARENT, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, 0,
-        &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE))
-        .map_err(|_| ())?.check().map_err(|_| ())?;
+    conn.create_window(
+        COPY_DEPTH_FROM_PARENT,
+        window,
+        root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    )
+    .map_err(|_| ())?
+    .check()
+    .map_err(|_| ())?;
     Ok(window)
 }
