@@ -362,21 +362,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          runtime_list="$(cygpath -u "$RUNNER_TEMP")/msvc-runtime-deps.txt"
-          python3 - "${ASSET_NAME}.zip" "$runtime_list" <<'PY'
-          import sys
-          import zipfile
-
-          archive, required_path = sys.argv[1], sys.argv[2]
-          required = [line.strip() for line in open(required_path, encoding="utf-8") if line.strip()]
-          with zipfile.ZipFile(archive) as bundle:
-              names = {info.filename.rsplit("/", 1)[-1].lower() for info in bundle.infolist()}
-          missing = [name for name in required if name.lower() not in names]
-          if missing:
-              sys.exit(f"{archive} is missing {', '.join(missing)}")
-          shipped = ", ".join(required) if required else "none needed"
-          print(f"{archive}: MSVC runtime present ({shipped})")
-          PY
+          python3 scripts/verify-windows-runtime.py "${ASSET_NAME}.zip" \
+            "$(cygpath -u "$RUNNER_TEMP")/msvc-runtime-deps.txt"
 
       - name: Upload release binaries
         uses: actions/upload-artifact@v4
@@ -690,6 +677,18 @@ jobs:
           dart run flutter/tool/smoke_native_library.dart $exe.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # The bundle holds three PE files - the runner, the Flutter engine and the
+      # Rust FFI library - and the MSVC runtime is a redistributable, so a clean
+      # Windows 11 without it fails to start the app.
+      - name: Bundle the MSVC runtime with the Windows bundle
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle=flutter/build/windows/x64/runner/Release
+          scripts/bundle-windows-msvc-runtime.sh --pkg "$bundle" --scan "$bundle" \
+            --list "$(cygpath -u "$RUNNER_TEMP")/msvc-runtime-flutter.txt"
+
       - name: Package Windows bundle
         if: runner.os == 'Windows'
         shell: pwsh
@@ -702,6 +701,14 @@ jobs:
           try {
             if (-not ($archive.Entries | Where-Object { $_.FullName -eq 'foss-rdp-client/foss_rdp_ffi.dll' -or $_.FullName -eq 'foss-rdp-client\foss_rdp_ffi.dll' })) { throw "Native library missing from archive" }
           } finally { $archive.Dispose() }
+
+      - name: Verify the Flutter Windows archive ships every runtime it imports
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-windows-runtime.py foss-rdp-flutter-windows-x86_64.zip \
+            "$(cygpath -u "$RUNNER_TEMP")/msvc-runtime-flutter.txt"
 
       - name: Upload Windows bundle
         if: runner.os == 'Windows'

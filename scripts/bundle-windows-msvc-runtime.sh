@@ -9,14 +9,21 @@
 # "VCRUNTIME140.dll was not found" while passing every smoke test on a runner
 # that has Visual Studio installed.
 #
-# Usage: scripts/bundle-windows-msvc-runtime.sh [--pkg DIR] [--system32 DIR]
-#                                               [--list FILE] [--dumpbin PATH]
+# Usage: scripts/bundle-windows-msvc-runtime.sh [--pkg DIR] [--scan DIR]
+#                                               [--system32 DIR] [--list FILE]
+#                                               [--dumpbin PATH]
+#
+# Without --scan the two Rust release executables in --pkg are inspected. With
+# --scan every .exe and .dll in that directory is inspected instead, which is
+# how the Flutter bundle (runner exe, engine DLL, FFI DLL) is handled.
 #
 # The dependency list comes from the toolchain's own dumpbin rather than a
 # hand-maintained allowlist, so a newly pulled-in runtime cannot be forgotten.
 set -euo pipefail
+shopt -s nullglob
 
 pkg=pkg
+scan=
 system32=/c/Windows/System32
 list=
 dumpbin=
@@ -24,6 +31,7 @@ dumpbin=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --pkg) pkg="$2"; shift 2 ;;
+        --scan) scan="$2"; shift 2 ;;
         --system32) system32="$2"; shift 2 ;;
         --list) list="$2"; shift 2 ;;
         --dumpbin) dumpbin="$2"; shift 2 ;;
@@ -71,11 +79,24 @@ record() {
     grep -qxF "$1" "$list" || echo "$1" >> "$list"
 }
 
-for exe in "$pkg/foss-rdp-server.exe" "$pkg/foss-rdp-client.exe"; do
+if [ -n "$scan" ]; then
+    targets=("$scan"/*.exe "$scan"/*.dll)
+else
+    targets=("$pkg/foss-rdp-server.exe" "$pkg/foss-rdp-client.exe")
+fi
+[ "${#targets[@]}" -gt 0 ] || fail "no PE files to inspect in ${scan:-$pkg}"
+
+for exe in "${targets[@]}"; do
     [ -f "$exe" ] || fail "$exe is missing"
     output="$("$dumpbin_bin" //nologo //dependents "$exe")" || fail "dumpbin failed on $exe"
-    deps="$(printf '%s\n' "$output" | tr -d '\r' \
-        | grep -oiE '[A-Za-z0-9_.+-]+\.dll' | tr 'A-Z' 'a-z' | sort -u || true)"
+    # Only the block under "Image has the following dependencies:" is the
+    # import list; the header line names the file being inspected and would
+    # otherwise make a DLL its own dependency.
+    deps="$(printf '%s\n' "$output" | awk '
+        /Image has the following dependencies:/ { grab = 1; next }
+        /^[[:space:]]*Summary[[:space:]]*$/ { grab = 0 }
+        grab
+    ' | tr -d '\r' | grep -oiE '[A-Za-z0-9_.+-]+\.dll' | tr 'A-Z' 'a-z' | sort -u || true)"
     [ -n "$deps" ] || fail "no imports were read from $exe; the check did not run"
     echo "$exe imports:"
     for dep in $deps; do
