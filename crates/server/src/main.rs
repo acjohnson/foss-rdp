@@ -2197,7 +2197,8 @@ mod clipboard_test {
             let address = listener.local_addr().unwrap().to_string();
             let server = tokio::spawn(async move {
                 let (stream, _) = listener.accept().await.unwrap();
-                let cli::Action::Run(config) = cli::parse_args(std::iter::empty(), |_| None).unwrap()
+                let cli::Action::Run(config) =
+                    cli::parse_args(std::iter::empty(), |_| None).unwrap()
                 else {
                     panic!("expected server configuration")
                 };
@@ -2213,16 +2214,35 @@ mod clipboard_test {
                 .unwrap();
             assert!(matches!(
                 client.recv_message::<ServerMessage>().await.unwrap(),
-                Some(ServerMessage::Hello { clipboard: None, .. })
+                Some(ServerMessage::Hello {
+                    clipboard: None,
+                    ..
+                })
             ));
-            client.send(&ClientMessage::ClipboardConsent { enabled: true }).await.unwrap();
-            client.send(&ClientMessage::ClipboardUpdate { text: text("unsolicited") }).await.unwrap();
+            client
+                .send(&ClientMessage::ClipboardConsent { enabled: true })
+                .await
+                .unwrap();
+            client
+                .send(&ClientMessage::ClipboardUpdate {
+                    text: text("unsolicited"),
+                })
+                .await
+                .unwrap();
             client.send(&ClientMessage::Ping { seq: 9 }).await.unwrap();
-            assert!(matches!(client.recv_message::<ServerMessage>().await.unwrap(), Some(ServerMessage::Pong { seq: 9 })));
+            assert!(matches!(
+                client.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::Pong { seq: 9 })
+            ));
             client.send(&ClientMessage::Bye).await.unwrap();
-            assert!(matches!(client.recv_message::<ServerMessage>().await.unwrap(), Some(ServerMessage::Bye)));
+            assert!(matches!(
+                client.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::Bye)
+            ));
             server.await.unwrap();
-        }).await.expect("clipboard capability check timed out");
+        })
+        .await
+        .expect("clipboard capability check timed out");
     }
 
     async fn run(
