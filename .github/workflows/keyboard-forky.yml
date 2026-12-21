@@ -7,6 +7,9 @@ on:
       - 'Cargo.lock'
       - 'vendor/minifb/**'
       - 'scripts/keyboard/**'
+      - 'scripts/clipboard-ci/**'
+      - 'crates/server/**'
+      - 'crates/core/protocols/**'
       - '.github/workflows/keyboard-forky.yml'
       - 'crates/client/**'
       - 'crates/core/src/platform/**'
@@ -46,6 +49,19 @@ jobs:
             scripts/ci-failure-tail.sh /tmp/keyboard-build.log
             exit 1
           }
+      - name: Clipboard through production server on actual Budgie labwc session
+        run: |
+          scripts/clipboard-ci/build-fixtures.sh /tmp/foss-budgie-clipboard
+          mkdir -p keyboard-results
+          chmod 777 keyboard-results
+          set -o pipefail
+          timeout -k 10s 180s docker run --rm --init --shm-size=256m \
+            -e BUDGIE_CLIPBOARD_FIXTURES=/fixtures \
+            -v "$PWD:/work" -v /tmp/foss-budgie-clipboard:/fixtures:ro foss-rdp-keyboard \
+            2>&1 | tee /tmp/budgie-clipboard.log || {
+              scripts/ci-failure-tail.sh /tmp/budgie-clipboard.log
+              exit 1
+            }
       - name: Full keyboard through actual viewer and Wayland server
         run: |
           mkdir -p keyboard-results

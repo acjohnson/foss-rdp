@@ -1,0 +1,57 @@
+name: Wayland clipboard compositor integration
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'crates/**'
+      - 'scripts/clipboard-ci/**'
+      - '.github/workflows/clipboard-compositors.yml'
+permissions:
+  contents: read
+concurrency:
+  group: clipboard-compositors-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  clipboard:
+    name: Wayland clipboard (${{ matrix.desktop }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - desktop: gnome
+            package: mutter
+          - desktop: kde
+            package: kwin-wayland
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build production clipboard test harnesses
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libwayland-dev
+          scripts/clipboard-ci/build-fixtures.sh /tmp/foss-clipboard-fixtures
+      - name: Run isolated compositor checks
+        env:
+          DESKTOP: ${{ matrix.desktop }}
+          COMPOSITOR_PACKAGE: ${{ matrix.package }}
+        run: |
+          set -o pipefail
+          docker run --rm --init --shm-size=256m \
+            -e DESKTOP -e COMPOSITOR_PACKAGE -e DEBIAN_FRONTEND=noninteractive \
+            -v "$PWD:/work:ro" -v /tmp/foss-clipboard-fixtures:/fixtures:ro \
+            -w /work debian:forky-slim bash -euc '
+              apt-get update -qq
+              apt-get install -y --no-install-recommends "$COMPOSITOR_PACKAGE" dbus-daemon \
+                wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 xvfb xauth
+              dpkg-query -W "$COMPOSITOR_PACKAGE"
+              useradd --create-home tester
+              exec runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh "$DESKTOP"
+            ' 2>&1 | tee /tmp/clipboard-compositor.log || {
+              scripts/ci-failure-tail.sh /tmp/clipboard-compositor.log
+              exit 1
+            }

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export XDG_RUNTIME_DIR="$(mktemp -d /tmp/foss-clipboard.XXXXXX)"
+export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
+export XDG_SESSION_TYPE=wayland
+export LIBGL_ALWAYS_SOFTWARE=1
+export QT_QPA_PLATFORM=offscreen
+case "${1:?compositor required}" in
+    kde)
+        export XDG_CURRENT_DESKTOP=KDE
+        command=(kwin_wayland --virtual --width 640 --height 480 --no-lockscreen --socket wayland-clipboard)
+        mode=ext
+        ;;
+    gnome)
+        export XDG_CURRENT_DESKTOP=GNOME
+        command=(mutter --headless --wayland --virtual-monitor 640x480)
+        mode=unavailable
+        ;;
+    *) exit 2 ;;
+esac
+"${command[@]}" > "$XDG_RUNTIME_DIR/compositor.log" 2>&1 &
+pid=$!
+cleanup() {
+    status=$?
+    if ((status != 0)); then
+        cat "$XDG_RUNTIME_DIR/compositor.log" >&2
+    fi
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    rm -rf "$XDG_RUNTIME_DIR"
+}
+trap cleanup EXIT
+socket=
+for _ in $(seq 1 100); do
+    socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -print -quit)
+    [[ -z "$socket" ]] || break
+    kill -0 "$pid"
+    sleep 0.1
+done
+[[ -n "$socket" ]]
+export WAYLAND_DISPLAY="${socket##*/}"
+timeout -k 5s 75s bash scripts/clipboard-ci/run-fixtures.sh "$mode" /fixtures

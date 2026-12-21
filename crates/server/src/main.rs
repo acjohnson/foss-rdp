@@ -2183,6 +2183,48 @@ mod clipboard_test {
         run(remote, None).await;
     }
 
+    #[tokio::test]
+    #[ignore = "requires an isolated Wayland compositor without clipboard data-control"]
+    async fn production_server_disables_clipboard_without_data_control() {
+        if env::var_os("FOSS_RDP_TEST_WAYLAND_NO_DATA_CONTROL").is_none() {
+            return;
+        }
+        assert_eq!(env::var("FOSS_RDP_SERVER_CLIPBOARD").as_deref(), Ok("1"));
+        assert!(env::var_os("WAYLAND_DISPLAY").is_some());
+        assert!(platform::clipboard::SystemClipboard::detect().is_none());
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let cli::Action::Run(config) = cli::parse_args(std::iter::empty(), |_| None).unwrap()
+                else {
+                    panic!("expected server configuration")
+                };
+                handle_client(stream, Arc::new(config)).await.unwrap();
+            });
+            let mut client = FramedConnection::connect(&address).await.unwrap();
+            client
+                .send(&ClientMessage::Hello {
+                    version: PROTOCOL_VERSION,
+                    client_name: "clipboard-unavailable-test".into(),
+                })
+                .await
+                .unwrap();
+            assert!(matches!(
+                client.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::Hello { clipboard: None, .. })
+            ));
+            client.send(&ClientMessage::ClipboardConsent { enabled: true }).await.unwrap();
+            client.send(&ClientMessage::ClipboardUpdate { text: text("unsolicited") }).await.unwrap();
+            client.send(&ClientMessage::Ping { seq: 9 }).await.unwrap();
+            assert!(matches!(client.recv_message::<ServerMessage>().await.unwrap(), Some(ServerMessage::Pong { seq: 9 })));
+            client.send(&ClientMessage::Bye).await.unwrap();
+            assert!(matches!(client.recv_message::<ServerMessage>().await.unwrap(), Some(ServerMessage::Bye)));
+            server.await.unwrap();
+        }).await.expect("clipboard capability check timed out");
+    }
+
     async fn run(
         mut remote: impl foss_rdp_protocol::clipboard::ClipboardBackend<Error = ()> + Send + 'static,
         injected: Option<ClipboardBackend>,
