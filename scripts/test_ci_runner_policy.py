@@ -84,6 +84,7 @@ class RunnerPolicy(unittest.TestCase):
         self.assertIn('foss-rdp-flutter-ios-unsigned.ipa', ci)
         self.assertIn('python3 scripts/collect-release-assets.py dist /tmp/release-assets.txt', ci)
         self.assertIn('needs: [release-layout]', ci)
+        self.assertIn('name: Release inventory (dry-run, native macOS and unsigned iOS IPA)', ci)
         self.assertIn('flutter-desktop, macos-linux-release, ios-linux-release, macos-native-linux, linux-arm64]', ci)
         self.assertIn("'foss-rdp-*-linux-aarch64.tar.gz'", ci)
         self.assertIn('uses: ./.github/workflows/ios-linux-release.yml', ci)

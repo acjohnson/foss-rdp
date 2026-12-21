@@ -1480,7 +1480,9 @@ jobs:
     uses: ./.github/workflows/macos-native-linux.yml
 
   release-layout:
-    name: Release inventory (dry-run, native macOS, unsigned iOS IPA, arm64 Linux)
+    # Required check name in the upstream branch protection; keep it verbatim
+    # while adding validation jobs to `needs`.
+    name: Release inventory (dry-run, native macOS and unsigned iOS IPA)
     needs: [qualification-contract, linux-qualification, rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release, macos-native-linux, linux-arm64]
     # Evaluate explicitly: skipped qualification is permitted ONLY for main push.
     if: always() && !cancelled()
