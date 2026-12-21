@@ -12,8 +12,8 @@ use crate::{Client, ClientError, StreamInfo};
 use foss_rdp_core::capture::Frame;
 use foss_rdp_core::codec::openh264::Yuv420Frame;
 use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
-use foss_rdp_protocol::{audio::AUDIO_FORMAT, ClientMessage, InputEvent, ServerMessage};
 use foss_rdp_protocol::clipboard::{ClipboardSync, ClipboardText, CAPABILITY};
+use foss_rdp_protocol::{audio::AUDIO_FORMAT, ClientMessage, InputEvent, ServerMessage};
 use foss_rdp_transport::FramedWriter;
 use std::{
     sync::{

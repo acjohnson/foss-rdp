@@ -314,7 +314,11 @@ async fn handle_client_with_clipboard(
                     endpoint.set_peer(enabled);
                     // Establish the baseline before acknowledging consent.
                     let _ = endpoint.poll();
-                    if out_tx.send(ServerMessage::ClipboardConsent { enabled }).await.is_err() {
+                    if out_tx
+                        .send(ServerMessage::ClipboardConsent { enabled })
+                        .await
+                        .is_err()
+                    {
                         break Ok(());
                     }
                 }
