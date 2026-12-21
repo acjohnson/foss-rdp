@@ -78,3 +78,15 @@ int? keysymForLogicalKey(LogicalKeyboardKey key) {
   }
   return null;
 }
+
+/// Keysym for a character already composed by a soft IME. Unlike
+/// [keysymForLogicalKey], case is preserved: IME text arrives already
+/// shifted, with no separate Shift event to fold into the modifier nibble.
+int? keysymForCharacter(String character) {
+  if (character.runes.length != 1) return null;
+  final code = character.runes.first;
+  if (code < 0x20 || code == 0x7f) return null;
+  if (code < 0x7f) return code;
+  if (code <= 0xff) return code;
+  return 0x01000000 | code;
+}
