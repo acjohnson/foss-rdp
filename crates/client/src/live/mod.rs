@@ -344,6 +344,9 @@ async fn supervise(
             state.generation += 1;
             state.info = info.clone();
             state.reason = None;
+            // Count attempts per outage; the viewer reports "attempt N" for the
+            // outage in progress, not for the life of the session.
+            state.reconnect_attempts = 0;
             state.generation
         };
         shared
