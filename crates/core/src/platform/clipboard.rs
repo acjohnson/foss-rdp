@@ -1,7 +1,8 @@
-//! Text-only desktop clipboard adapters. Clipboard contents are passed only
-//! over private child pipes, never as arguments or diagnostic text.
+//! Text-only desktop clipboard adapters. Clipboard contents must not enter
+//! process arguments or diagnostic text.
 
 use foss_rdp_protocol::clipboard::{ClipboardBackend, ClipboardText, MAX_TEXT_BYTES};
+#[cfg(not(target_os = "macos"))]
 use std::{
     io::{Read, Write},
     path::PathBuf,
@@ -10,7 +11,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub struct SystemClipboard {
+#[derive(Clone)]
+pub struct SystemClipboard(Backend);
+
+#[derive(Clone)]
+enum Backend {
+    #[cfg(target_os = "linux")]
+    X11(super::clipboard_x11::X11Clipboard),
+    #[cfg(target_os = "macos")]
+    Macos,
+    #[cfg(not(target_os = "macos"))]
+    Helpers(Helpers),
+}
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone)]
+struct Helpers {
     read: PathBuf,
     read_args: &'static [&'static str],
     write: PathBuf,
@@ -31,16 +47,12 @@ impl SystemClipboard {
                 );
             }
             if std::env::var_os("DISPLAY").is_some() {
-                return Self::from_helpers(
-                    "xclip",
-                    &["-selection", "clipboard", "-out", "-target", "UTF8_STRING"],
-                    "xclip",
-                    &["-selection", "clipboard", "-in", "-target", "UTF8_STRING"],
-                );
+                return super::clipboard_x11::X11Clipboard::new()
+                    .map(|clipboard| Self(Backend::X11(clipboard)));
             }
         }
         #[cfg(target_os = "macos")]
-        return Self::from_helpers("pbpaste", &["-Prefer", "txt"], "pbcopy", &[]);
+        return Some(Self(Backend::Macos));
         #[cfg(target_os = "windows")]
         return Self::from_helpers(
             "powershell.exe",
@@ -64,6 +76,7 @@ impl SystemClipboard {
         None
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn from_helpers(
         read: &str,
         read_args: &'static [&'static str],
@@ -76,15 +89,16 @@ impl SystemClipboard {
                 .map(|path| path.join(name))
                 .find(|path| path.is_file())
         };
-        Some(Self {
+        Some(Self(Backend::Helpers(Helpers {
             read: find(read)?,
             read_args,
             write: find(write)?,
             write_args,
-        })
+        })))
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn wait_for_helper(child: &mut std::process::Child) -> Result<(), ()> {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -103,6 +117,33 @@ fn wait_for_helper(child: &mut std::process::Child) -> Result<(), ()> {
 }
 
 impl ClipboardBackend for SystemClipboard {
+    type Error = ();
+
+    fn read_text(&mut self) -> Result<Option<ClipboardText>, ()> {
+        match &mut self.0 {
+            #[cfg(target_os = "linux")]
+            Backend::X11(clipboard) => clipboard.read(),
+            #[cfg(target_os = "macos")]
+            Backend::Macos => macos::read(),
+            #[cfg(not(target_os = "macos"))]
+            Backend::Helpers(clipboard) => clipboard.read_text(),
+        }
+    }
+
+    fn write_text(&mut self, text: &ClipboardText) -> Result<(), ()> {
+        match &mut self.0 {
+            #[cfg(target_os = "linux")]
+            Backend::X11(clipboard) => clipboard.write(text),
+            #[cfg(target_os = "macos")]
+            Backend::Macos => macos::write(text),
+            #[cfg(not(target_os = "macos"))]
+            Backend::Helpers(clipboard) => clipboard.write_text(text),
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl ClipboardBackend for Helpers {
     type Error = ();
 
     fn read_text(&mut self) -> Result<Option<ClipboardText>, ()> {
@@ -146,16 +187,57 @@ impl ClipboardBackend for SystemClipboard {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::{ClipboardText, MAX_TEXT_BYTES};
+
+    unsafe extern "C" {
+        fn frdp_macos_clipboard_read(out: *mut u8, capacity: usize) -> isize;
+        fn frdp_macos_clipboard_write(bytes: *const u8, length: usize) -> bool;
+    }
+
+    pub(super) fn read() -> Result<Option<ClipboardText>, ()> {
+        let mut bytes = vec![0; MAX_TEXT_BYTES];
+        // SAFETY: the buffer is writable for the advertised capacity.
+        let len = unsafe { frdp_macos_clipboard_read(bytes.as_mut_ptr(), bytes.len()) };
+        let Ok(len) = usize::try_from(len) else {
+            return Ok(None);
+        };
+        if len > bytes.len() {
+            return Err(());
+        }
+        bytes.truncate(len);
+        Ok(String::from_utf8(bytes)
+            .ok()
+            .and_then(|text| ClipboardText::try_from(text).ok()))
+    }
+
+    pub(super) fn write(text: &ClipboardText) -> Result<(), ()> {
+        let text = String::from(text.clone());
+        // SAFETY: the UTF-8 bytes are readable for the duration of this call.
+        unsafe { frdp_macos_clipboard_write(text.as_ptr(), text.len()) }
+            .then_some(())
+            .ok_or(())
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires an isolated X11 clipboard and xclip; runs under workspace CI Xvfb"]
+    #[ignore = "requires an isolated X11 clipboard; runs under workspace CI Xvfb"]
     fn x11_clipboard_preserves_utf8_and_newlines() {
-        let mut clipboard = SystemClipboard::detect().expect("isolated X11 clipboard backend");
+        let first = super::super::clipboard_x11::X11Clipboard::new().expect("first X11 clipboard");
+        let second = super::super::clipboard_x11::X11Clipboard::new().expect("second X11 clipboard");
         let text = ClipboardText::try_from("héllo 📝\n\n".to_owned()).unwrap();
-        clipboard.write_text(&text).expect("write X11 clipboard");
-        assert_eq!(clipboard.read_text(), Ok(Some(text)));
+        first.write(&text).expect("claim X11 clipboard");
+        assert_eq!(second.read(), Ok(Some(text)));
+        let large = ClipboardText::try_from("é".repeat(MAX_TEXT_BYTES / 2)).unwrap();
+        second.write(&large).expect("replace X11 clipboard owner");
+        assert_eq!(first.read(), Ok(Some(large)));
+        let empty = ClipboardText::try_from(String::new()).unwrap();
+        first.write(&empty).expect("write empty X11 clipboard text");
+        assert_eq!(second.read(), Ok(Some(empty)));
     }
 }

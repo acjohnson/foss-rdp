@@ -10,7 +10,7 @@ enum Event {
 }
 
 pub struct ViewerClipboard {
-    available: bool,
+    backend: Option<SystemClipboard>,
     enabled: bool,
     generation: u64,
     next_poll: Instant,
@@ -20,7 +20,7 @@ pub struct ViewerClipboard {
 impl ViewerClipboard {
     pub fn new() -> Self {
         Self {
-            available: SystemClipboard::detect().is_some(),
+            backend: SystemClipboard::detect(),
             enabled: false,
             generation: 0,
             next_poll: Instant::now(),
@@ -29,7 +29,7 @@ impl ViewerClipboard {
     }
 
     pub fn toggle(&mut self, session: &LiveSession) {
-        if self.available && session.set_clipboard(!self.enabled) {
+        if self.backend.is_some() && session.set_clipboard(!self.enabled) {
             self.enabled = !self.enabled;
             if self.enabled {
                 println!("Clipboard sharing requested for this session");
@@ -65,17 +65,18 @@ impl ViewerClipboard {
         if !self.enabled || !session.clipboard_active() || self.worker.is_some() {
             return;
         }
+        let Some(mut backend) = self.backend.clone() else {
+            return;
+        };
         if let Some((epoch, id, text)) = session.take_clipboard() {
             self.worker = Some(std::thread::spawn(move || {
-                let written = SystemClipboard::detect()
-                    .is_some_and(|mut backend| backend.write_text(&text).is_ok());
+                let written = backend.write_text(&text).is_ok();
                 (generation, Event::Remote(epoch, id, written))
             }));
         } else if Instant::now() >= self.next_poll {
             self.next_poll = Instant::now() + Duration::from_millis(350);
             self.worker = Some(std::thread::spawn(move || {
-                let text = SystemClipboard::detect()
-                    .and_then(|mut backend| backend.read_text().ok().flatten());
+                let text = backend.read_text().ok().flatten();
                 (generation, Event::Local(text))
             }));
         }

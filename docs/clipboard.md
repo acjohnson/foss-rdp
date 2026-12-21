@@ -37,7 +37,9 @@ on untrusted networks. Each viewer starts with sharing off; use Left Ctrl +
 Left Alt + B in the Rust viewer, or the clipboard button in Flutter. Reconnects
 require a new opt-in.
 
-The native desktop adapter discovers `xclip` (X11), `wl-copy`/`wl-paste`
-(Wayland), `pbcopy`/`pbpaste` (macOS), or Windows PowerShell with WinForms.
+The X11 backend uses an in-process X11 selection owner and does not require
+`xclip`. macOS uses the AppKit pasteboard API directly. Other desktop
+adapters currently discover `wl-copy`/`wl-paste` (Wayland) or Windows
+PowerShell with WinForms.
 Missing helpers disable advertisement. Wayland helper availability does not
 prove compositor permission or allow seamless background access everywhere.
