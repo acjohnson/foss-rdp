@@ -153,8 +153,8 @@
       "destination": "linux-qualification"
     },
     {
-      "name": "Verify opt-in texture reconnect pixels and teardown",
-      "sha256": "2ac45534b644fbbf94b4ff2f425260ef60f5aabed43d4e60bfde9b54b8a01d69",
+      "name": "Verify default Linux texture reconnect pixels and teardown",
+      "sha256": "27baf7b9d28621efe8f86d91d887746ab7e6fe9f444eb8d746b2f9da7cef85a6",
       "destination": "linux-qualification"
     },
     {

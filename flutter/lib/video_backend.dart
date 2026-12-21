@@ -1,4 +1,9 @@
-/// Selects an experimental renderer without changing the shipped default.
+const nativeTextureBuildDefault = bool.fromEnvironment(
+  'FOSS_RDP_NATIVE_TEXTURE',
+  defaultValue: true,
+);
+
+/// Selects the Linux renderer, with a portable escape hatch.
 /// Explicit widget overrides are reserved for test/diagnostic callers.
 bool useLinuxNativeTexture({
   required bool isLinux,

@@ -308,7 +308,7 @@ class _ViewerPageState extends State<ViewerPage> {
       isLinux: Platform.isLinux,
       override: widget.useNativeTexture,
       environment: Platform.environment['FOSS_RDP_FLUTTER_VIDEO'],
-      buildDefault: const bool.fromEnvironment('FOSS_RDP_NATIVE_TEXTURE'),
+      buildDefault: nativeTextureBuildDefault,
     );
     _session.textureDiagnostics = {'backend': 'rgba_ui_image'};
     if (useTexture) {

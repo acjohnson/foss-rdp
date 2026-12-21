@@ -1394,13 +1394,13 @@ jobs:
             exit "$code"
           fi
 
-      - name: Verify opt-in texture reconnect pixels and teardown
+      - name: Verify default Linux texture reconnect pixels and teardown
         id: q_30
         if: success() && steps.selection.outputs.flutter-pipeline == 'true' && matrix.shard == 'flutter-pipeline'
         timeout-minutes: 3
         env:
           FOSS_RDP_TEST_FRONTENDS: flutter
-          FOSS_RDP_PROBE_TEXTURE: '1'
+          FOSS_RDP_PROBE_TEXTURE: 'default'
         run: |
           python3 scripts/test-client-reconnect.py
           python3 scripts/test-client-reconnect.py --retain

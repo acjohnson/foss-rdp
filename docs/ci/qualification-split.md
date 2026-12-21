@@ -118,7 +118,7 @@ and bodies:
 | 28 | Observe high-refresh targets without throughput certification |
 | 29 | Validate opt-in Linux texture pixels, ownership and throughput |
 | 30 | Verify reconnect in actual Rust and Flutter viewers |
-| 31 | Verify opt-in texture reconnect pixels and teardown |
+| 31 | Verify default Linux texture reconnect pixels and teardown |
 | 32 | Verify retained consent in actual Rust and Flutter viewers |
 | 33 | Verify Linux Flutter wheel and touchpad scrolling through production viewer |
 | 34 | Upload reconnect evidence (not a release asset) |
