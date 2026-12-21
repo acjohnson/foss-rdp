@@ -44,7 +44,9 @@ impl WaylandClipboard {
 
     pub(super) fn write(&self, text: &ClipboardText) -> Result<(), ()> {
         let (reply, response) = mpsc::sync_channel(1);
-        self.0.try_send(Command::Write(text.clone(), reply)).map_err(|_| ())?;
+        self.0
+            .try_send(Command::Write(text.clone(), reply))
+            .map_err(|_| ())?;
         response.recv_timeout(TIMEOUT + TIMEOUT).map_err(|_| ())?
     }
 }
@@ -59,10 +61,17 @@ impl Transfer {
     fn new(fd: OwnedFd, data: Arc<[u8]>) -> Option<Self> {
         // SAFETY: an owned descriptor from the compositor is open here.
         let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-        if flags < 0 || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        if flags < 0
+            || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+        {
             return None;
         }
-        Some(Self { file: File::from(fd), data, sent: 0, deadline: Instant::now() + TIMEOUT })
+        Some(Self {
+            file: File::from(fd),
+            data,
+            sent: 0,
+            deadline: Instant::now() + TIMEOUT,
+        })
     }
 
     fn advance(&mut self) -> bool {
@@ -70,7 +79,10 @@ impl Transfer {
             return false;
         }
         match self.file.write(&self.data[self.sent..]) {
-            Ok(n) => { self.sent += n; self.sent < self.data.len() }
+            Ok(n) => {
+                self.sent += n;
+                self.sent < self.data.len()
+            }
             Err(error) => matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted),
         }
     }
@@ -80,7 +92,11 @@ fn pump<S>(queue: &mut EventQueue<S>, state: &mut S) -> Result<(), ()> {
     queue.dispatch_pending(state).map_err(|_| ())?;
     queue.flush().map_err(|_| ())?;
     if let Some(guard) = queue.prepare_read() {
-        let mut fd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let mut fd = libc::pollfd {
+            fd: guard.connection_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
         // SAFETY: fd is a valid initialized pollfd while the guard is held.
         let ready = unsafe { libc::poll(&mut fd, 1, 0) };
         if ready > 0 {
