@@ -1,10 +1,10 @@
-# Experimental Linux native pixel-buffer texture
+# Linux native pixel-buffer texture
 
 On Linux, choose the existing native texture at runtime with
 `FOSS_RDP_FLUTTER_VIDEO=texture`. Select `rgba` to force the portable baseline.
-Both work with the same release bundle; no Flutter build is needed. A build
-can still opt in via `--dart-define=FOSS_RDP_NATIVE_TEXTURE=true`. The portable
-RGBA/UI-image renderer remains the shipped default on all platforms.
+Both work with the same release bundle; no Flutter build is needed. The texture is now the Linux default. A build can opt out via
+`--dart-define=FOSS_RDP_NATIVE_TEXTURE=false`. The portable RGBA/UI-image
+renderer remains the default on other platforms.
 Unsupported platforms keep the portable path; registration failure on Linux
 records a reason and falls back. Runtime frame errors are surfaced rather than
 silently mixing renderers.
@@ -80,7 +80,7 @@ acquisition rates separately, with decoded rate and process CPU for context.
 Endpoints differ and sessions have separate source windows. No fixed speedup is
 assumed or noisy-runner timing threshold relaxed. This is Linux prototype
 qualification, not Windows/mobile/macOS texture parity, hardware presentation
-latency or certified 120 fps. Those gaps remain explicit before any default switch.
+latency or certified 120 fps. Those gaps remain outside the scope of the Linux default.
 
 Reproduce after the standard release timing probe is built:
 
@@ -120,7 +120,7 @@ it is **negative experimental evidence**, not an accepted performance result or
 an apples-to-apples speed comparison. Run **49073153423** independently failed
 the same cleanup gate. Neither run establishes a throughput or CPU improvement.
 
-The existing default-off pixel-buffer backend remains unchanged. Further work
+The pixel-buffer backend is separate from that GL experiment. Further work
 should establish a renderer-owned GL cleanup hook (or supported engine texture
 lifecycle API) before another GL-storage experiment; allocation avoidance alone
 has not demonstrated progress toward 120 fps. Encoding also remains over the

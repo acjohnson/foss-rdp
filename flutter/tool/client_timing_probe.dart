@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:foss_rdp_client/main.dart';
 import 'package:foss_rdp_client/native_client.dart';
+import 'package:foss_rdp_client/video_backend.dart';
 import 'package:foss_rdp_texture/foss_rdp_texture.dart';
 import 'scroll_probe.dart';
 
@@ -39,10 +40,23 @@ Future<void> main() async {
     host: '127.0.0.1',
     port: int.parse(Platform.environment['FOSS_RDP_PROBE_PORT'] ?? '4892'),
   );
-  final nativeTexture = Platform.environment['FOSS_RDP_PROBE_TEXTURE'] == '1';
+  final textureOverride = switch (Platform.environment['FOSS_RDP_PROBE_TEXTURE']) {
+    'default' => null,
+    '1' => true,
+    _ => false,
+  };
+  final nativeTexture = useLinuxNativeTexture(
+    isLinux: Platform.isLinux,
+    override: textureOverride,
+    environment: Platform.environment['FOSS_RDP_FLUTTER_VIDEO'],
+    buildDefault: nativeTextureBuildDefault,
+  );
+  if (textureOverride == null && !nativeTexture) {
+    throw StateError('Linux default must select the native texture');
+  }
   final captureKey = GlobalKey();
   runApp(FossRdpApp(home: ViewerPage(session: session,
-    useNativeTexture: nativeTexture, captureKey: captureKey)));
+    useNativeTexture: textureOverride, captureKey: captureKey)));
   if (Platform.environment['FOSS_RDP_PROBE_SCROLL'] == '1') {
     await runScrollProbe(session);
     return;

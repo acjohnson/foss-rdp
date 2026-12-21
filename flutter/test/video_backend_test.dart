@@ -2,15 +2,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:foss_rdp_client/video_backend.dart';
 
 void main() {
-  test('Linux release defaults to RGBA and can opt in at runtime', () {
-    bool select(String? environment, {bool buildDefault = false}) =>
+  test('Linux release defaults to texture and can force RGBA', () {
+    bool select(String? environment, {bool buildDefault = nativeTextureBuildDefault}) =>
         useLinuxNativeTexture(
           isLinux: true,
           override: null,
           environment: environment,
           buildDefault: buildDefault,
         );
-    expect(select(null), isFalse);
+    expect(select(null), isTrue);
+    expect(select(null, buildDefault: false), isFalse);
     expect(select('texture'), isTrue);
     expect(select('rgba', buildDefault: true), isFalse);
     expect(select('unknown', buildDefault: true), isTrue);

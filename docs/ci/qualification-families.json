@@ -65,7 +65,7 @@
       "Observe high-refresh targets without throughput certification",
       "Validate opt-in Linux texture pixels, ownership and throughput",
       "Verify reconnect in actual Rust and Flutter viewers",
-      "Verify opt-in texture reconnect pixels and teardown",
+      "Verify default Linux texture reconnect pixels and teardown",
       "Verify retained consent in actual Rust and Flutter viewers",
       "Verify Linux Flutter wheel and touchpad scrolling through production viewer",
       "Upload reconnect evidence (not a release asset)",
