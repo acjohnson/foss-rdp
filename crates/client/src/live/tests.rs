@@ -33,6 +33,7 @@ async fn start(connection: &mut FramedConnection, width: u32, color: [u8; 4], au
             auth_required: false,
             audio: audio.then(|| AUDIO_FORMAT.into()),
             resumption: None,
+            clipboard: None,
         })
         .await
         .unwrap();
@@ -360,7 +361,7 @@ fn shared_engine_negotiates_rotates_and_falls_back_only_after_rejection() {
                 assert!(matches!(connection.recv_message::<ClientMessage>().await.unwrap(), Some(ClientMessage::Hello { .. })));
                 connection.send(&ServerMessage::Hello {
                     version: PROTOCOL_VERSION, server_name: "resumable".into(),
-                    auth_required: false, audio: None, resumption: Some(format!("capability-{cycle}")),
+                    auth_required: false, audio: None, resumption: Some(format!("capability-{cycle}")), clipboard: None,
                 }).await.unwrap();
                 let request = connection.recv_message::<ClientMessage>().await.unwrap();
                 if cycle == 0 {
@@ -387,7 +388,7 @@ fn shared_engine_negotiates_rotates_and_falls_back_only_after_rejection() {
             let (socket, _) = listener.accept().await.unwrap();
             let mut connection = FramedConnection::from_stream(socket);
             assert!(matches!(connection.recv_message::<ClientMessage>().await.unwrap(), Some(ClientMessage::Hello { .. })));
-            connection.send(&ServerMessage::Hello { version: PROTOCOL_VERSION, server_name: "cleanup".into(), auth_required: false, audio: None, resumption: Some("unused".into()) }).await.unwrap();
+            connection.send(&ServerMessage::Hello { version: PROTOCOL_VERSION, server_name: "cleanup".into(), auth_required: false, audio: None, resumption: Some("unused".into()), clipboard: None }).await.unwrap();
             assert!(matches!(connection.recv_message::<ClientMessage>().await.unwrap(), Some(ClientMessage::RevokeResume { token }) if token == "capability-2"));
         });
     });

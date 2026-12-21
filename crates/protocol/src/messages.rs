@@ -50,6 +50,14 @@ pub enum ClientMessage {
         format: String,
     },
     StopAudio,
+    /// Only send after the server advertises clipboard-text-v1.
+    ClipboardConsent {
+        enabled: bool,
+    },
+    /// Only send after both endpoints opt in on the current stream.
+    ClipboardUpdate {
+        text: crate::clipboard::ClipboardText,
+    },
     /// Input event (pointer, keyboard, wheel).
     Input {
         event: InputEvent,
@@ -78,6 +86,8 @@ pub enum ServerMessage {
         /// authenticate/encrypt the transport. Advertised only by supporting servers.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resumption: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clipboard: Option<String>,
     },
     /// Authentication accepted; carries the session id.
     AuthOk {
@@ -115,6 +125,13 @@ pub enum ServerMessage {
         packet: crate::audio::AudioPacket,
     },
     AudioStopped,
+    /// Sent only to a client that has sent ClipboardConsent.
+    ClipboardConsent {
+        enabled: bool,
+    },
+    ClipboardUpdate {
+        text: crate::clipboard::ClipboardText,
+    },
     /// Audio-only failure: video/input can continue.
     AudioError {
         message: String,
@@ -138,7 +155,7 @@ pub enum ServerMessage {
 fn redacted_debug(value: &impl Serialize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     let mut value = serde_json::to_value(value).map_err(|_| std::fmt::Error)?;
     if let Some(object) = value.as_object_mut() {
-        for key in ["token", "resumption"] {
+        for key in ["token", "resumption", "text"] {
             if object.contains_key(key) {
                 object.insert(key.into(), "[redacted]".into());
             }
@@ -203,6 +220,21 @@ pub enum InputEvent {
 mod resumption_tests {
     use super::*;
     #[test]
+    fn clipboard_updates_round_trip_without_leaking_in_debug() {
+        let secret = "private clipboard 📝";
+        let text = crate::clipboard::ClipboardText::try_from(secret.to_owned()).unwrap();
+        let update = ClientMessage::ClipboardUpdate { text: text.clone() };
+        let wire = serde_json::to_string(&update).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<ClientMessage>(&wire).unwrap(),
+            ClientMessage::ClipboardUpdate { text: received } if received == text
+        ));
+        assert!(!format!("{update:?}").contains(secret));
+        let reply = ServerMessage::ClipboardUpdate { text };
+        assert!(!format!("{reply:?}").contains(secret));
+    }
+
+    #[test]
     fn capabilities_serialize_but_are_redacted_from_debug() {
         let secret = "never-log-this-secret";
         let resume = ClientMessage::ResumeStream {
@@ -217,6 +249,7 @@ mod resumption_tests {
             auth_required: false,
             audio: None,
             resumption: Some(secret.into()),
+            clipboard: None,
         };
         assert!(!format!("{hello:?}").contains(secret));
         assert!(serde_json::to_string(&hello).unwrap().contains(secret));
@@ -225,6 +258,7 @@ mod resumption_tests {
             serde_json::from_str::<ServerMessage>(old).unwrap(),
             ServerMessage::Hello {
                 resumption: None,
+                clipboard: None,
                 ..
             }
         ));

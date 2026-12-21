@@ -189,6 +189,7 @@ async fn handle_client_with_leases(
                     // Pairing/token authentication is planned (ARCHITECTURE.md §5).
                     auth_required: false,
                     resumption: resume_token.clone(),
+                    clipboard: None,
                     audio: config
                         .audio_monitor
                         .as_ref()
@@ -264,6 +265,9 @@ async fn handle_client_with_leases(
             Err(err) => break Err(err),
         };
         match msg {
+            // No clipboard backend is advertised yet. Ignore unsolicited
+            // updates without inspecting or logging their contents.
+            ClientMessage::ClipboardConsent { .. } | ClientMessage::ClipboardUpdate { .. } => {}
             ClientMessage::StartAudio { format } => {
                 let result = if job.is_none() {
                     Err("start video before audio".into())

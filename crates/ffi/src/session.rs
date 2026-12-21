@@ -458,6 +458,7 @@ mod tests {
                         auth_required: false,
                         audio: None,
                         resumption: None,
+                        clipboard: None,
                     })
                     .await
                     .unwrap();
