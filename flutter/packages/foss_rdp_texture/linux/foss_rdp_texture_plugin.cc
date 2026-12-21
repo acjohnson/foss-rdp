@@ -82,12 +82,19 @@ static void method_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
         response = FL_METHOD_RESPONSE(fl_method_error_response_new("layout", "Invalid tightly packed RGBA frame", nullptr));
       }
     } else if (g_str_equal(method, "stats")) {
-      uint64_t submitted, superseded, rasterized;
-      texture->slot->counts(&submitted, &superseded, &rasterized);
+      const auto stats = texture->slot->counts();
       g_autoptr(FlValue) value = fl_value_new_map();
-      fl_value_set_string_take(value, "submitted", fl_value_new_int(submitted));
-      fl_value_set_string_take(value, "superseded", fl_value_new_int(superseded));
-      fl_value_set_string_take(value, "raster_acquisitions", fl_value_new_int(rasterized));
+      fl_value_set_string_take(value, "submitted", fl_value_new_int(stats.submitted));
+      fl_value_set_string_take(value, "superseded", fl_value_new_int(stats.superseded));
+      fl_value_set_string_take(value, "raster_acquisitions", fl_value_new_int(stats.rasterized));
+      fl_value_set_string_take(value, "raster_repeats", fl_value_new_int(stats.raster_repeats));
+      fl_value_set_string_take(value, "raster_empty", fl_value_new_int(stats.raster_empty));
+      fl_value_set_string_take(value, "pending", fl_value_new_int(stats.pending));
+      fl_value_set_string_take(value, "submit_to_raster_mean_us", stats.rasterized
+          ? fl_value_new_float(static_cast<double>(stats.wait_sum_us) / stats.rasterized)
+          : fl_value_new_null());
+      fl_value_set_string_take(value, "submit_to_raster_max_us", stats.rasterized
+          ? fl_value_new_int(stats.wait_max_us) : fl_value_new_null());
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(value));
     } else if (g_str_equal(method, "dispose")) {
       fl_texture_registrar_unregister_texture(m->registrar, FL_TEXTURE(texture));
