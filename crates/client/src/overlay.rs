@@ -84,9 +84,9 @@ pub fn draw(notice: &Notice, buf: &mut [u32], width: usize) {
                     if bits & (1 << (GLYPH_WIDTH - 1 - bit)) == 0 {
                         continue;
                     }
-                    let line_start = (top + row * scale) * width;
                     for y in top + row * scale..(top + row * scale + scale).min(band) {
-                        let start = y * width + origin + bit * scale;
+                        let line_start = y * width;
+                        let start = line_start + origin + bit * scale;
                         buf[start..(start + scale).min(line_start + width)].fill(ink);
                     }
                 }
@@ -237,5 +237,32 @@ mod tests {
         let notice = notice("stopped", Some("a reason that cannot fit"), 1).unwrap();
         draw(&notice, &mut buf, 8);
         assert_eq!(buf.len(), 64);
+    }
+
+    #[test]
+    fn scaled_text_paints_every_glyph_pixel() {
+        // 640 is the width the reconnect harness runs at, and the scale factor
+        // is what the row clamp used to get wrong.
+        let (width, height) = (640, 120);
+        let scale = width / 320;
+        let mut buf = vec![0u32; width * height];
+        let notice = notice("reconnecting", Some("video stalled"), 2).unwrap();
+        draw(&notice, &mut buf, width);
+        let bits: u32 = notice
+            .text
+            .lines()
+            .flat_map(|line| line.chars())
+            .filter_map(glyph)
+            .map(|rows| {
+                (0..GLYPH_HEIGHT)
+                    .map(|row| ((rows >> (8 * (GLYPH_HEIGHT - 1 - row))) & 0x1F).count_ones())
+                    .sum::<u32>()
+            })
+            .sum();
+        assert_eq!(
+            buf.iter().filter(|pixel| **pixel == CONNECTING_INK).count(),
+            bits as usize * scale * scale
+        );
+        assert!(buf[..width].iter().all(|pixel| *pixel == BAND));
     }
 }
