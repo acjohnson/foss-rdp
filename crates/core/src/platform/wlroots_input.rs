@@ -698,7 +698,6 @@ mod tests {
                 size: Some((1280, 720)),
                 mapping_id: None,
             }),
-            pixel_size: None,
         }
     }
 

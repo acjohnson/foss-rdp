@@ -1125,14 +1125,7 @@ impl Drop for WaylandCapture {
 }
 
 /// Initialize the RemoteDesktop portal and hold its authorized session.
-///
-/// `pixel_size` is the captured desktop's frame geometry. The portal reports
-/// monitor sizes in logical coordinates, which only match the pixel space
-/// pointer events are expressed in when the display is unscaled, so a scaled
-/// desktop would otherwise cap the pointer short of the far edge.
-pub(crate) fn open_input(
-    pixel_size: Option<(u32, u32)>,
-) -> Result<Box<dyn InputInjector>, InputError> {
+pub(crate) fn open_input() -> Result<Box<dyn InputInjector>, InputError> {
     use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
     let runtime = portal_runtime().map_err(input_failed)?;
     let (portal, session, stream_id, width, height, watch) = runtime.block_on(async {
@@ -1183,28 +1176,13 @@ pub(crate) fn open_input(
         let stream = response.streams().first().ok_or(InputError::Failed(
             "portal returned no screen streams".into(),
         ))?;
-        // The portal reports monitor sizes in logical coordinates; pointer
-        // events are expressed in the captured frame's pixel space. Injecting
-        // against the logical size caps the pointer short of the far edge on a
-        // scaled display (160%: 1400 logical of a 2240-pixel width).
-        let (portal_width, portal_height) = stream.size().unwrap_or((1, 1));
-        let (width, height) = pointer_geometry(
-            (portal_width.max(1) as f64, portal_height.max(1) as f64),
-            pixel_size,
-        );
-        tracing::info!(
-            portal_width,
-            portal_height,
-            width,
-            height,
-            "remote desktop input: portal geometry vs pointer pixel geometry"
-        );
+        let (width, height) = stream.size().unwrap_or((1, 1));
         Ok::<_, InputError>((
             portal,
             session,
             stream.pipe_wire_node_id(),
-            width.max(1.0),
-            height.max(1.0),
+            width.max(1) as f64,
+            height.max(1) as f64,
             watch,
         ))
     })?;
@@ -1230,21 +1208,6 @@ struct PortalInput {
     height: f64,
     held: Vec<InputEvent>,
     watch: PortalWatch,
-}
-
-/// The pointer space Mutter's absolute remote-desktop events are expressed in.
-///
-/// The portal reports monitor sizes in logical coordinates, which only match
-/// the captured frame's pixel geometry on an unscaled display, so the frame
-/// size wins whenever it is known. Falls back to the portal's own size (never
-/// below one pixel) while the first frame has not arrived.
-fn pointer_geometry(portal: (f64, f64), pixel_size: Option<(u32, u32)>) -> (f64, f64) {
-    match pixel_size {
-        Some((pixel_width, pixel_height)) if pixel_width > 1 && pixel_height > 1 => {
-            (f64::from(pixel_width), f64::from(pixel_height))
-        }
-        _ => (portal.0.max(1.0), portal.1.max(1.0)),
-    }
 }
 
 /// Maps a normalized pointer coordinate onto Mutter's remote-desktop
@@ -1747,7 +1710,7 @@ mod tests {
             );
             return;
         }
-        let mut input = open_input(None).expect("open portal remote desktop input");
+        let mut input = open_input().expect("open portal remote desktop input");
         input
             .inject(&InputEvent::PointerMove { x: 0.5, y: 0.5 })
             .expect("inject portal pointer event");
@@ -1761,27 +1724,5 @@ mod tests {
         assert_eq!(portal_position(1.0, 1400.0), 1399.0);
         assert_eq!(portal_position(-0.25, 2240.0), 0.0);
         assert_eq!(portal_position(1.0, 1.0), 0.0);
-    }
-
-    #[test]
-    fn scaled_desktop_injects_pointer_in_captured_pixel_space() {
-        // 160% display scaling: the portal reports 1400x875 logical pixels for
-        // a 2240x1400 buffer, and injecting against the logical width stops
-        // the far edge at 1400 of 2240 pixels.
-        assert_eq!(
-            pointer_geometry((1400.0, 875.0), Some((2240, 1400))),
-            (2240.0, 1400.0)
-        );
-        assert_eq!(portal_position(1.0, 2240.0), 2239.0);
-        // Unscaled desktops agree either way.
-        assert_eq!(
-            pointer_geometry((1920.0, 1200.0), Some((1920, 1200))),
-            (1920.0, 1200.0)
-        );
-        // Before the first frame arrives the portal size is the only option.
-        assert_eq!(pointer_geometry((1400.0, 875.0), None), (1400.0, 875.0));
-        // A degenerate frame size never yields an empty pointer space.
-        assert_eq!(pointer_geometry((0.0, 0.0), Some((0, 0))), (1.0, 1.0));
-        assert_eq!(pointer_geometry((-1.0, -1.0), None), (1.0, 1.0));
     }
 }
