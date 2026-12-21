@@ -1972,7 +1972,6 @@ mod clipboard_test {
                 Some(Box::new(backend)),
             )
             .await
-            .unwrap();
         });
         // Build, run and drop the viewer runtime outside the test's Tokio runtime.
         let viewer_test = tokio::task::spawn_blocking(move || {
@@ -2020,9 +2019,17 @@ mod clipboard_test {
                 });
         });
         viewer_test.await.unwrap();
-        tokio::time::timeout(Duration::from_secs(8), server)
+        let result = tokio::time::timeout(Duration::from_secs(8), server)
             .await
             .unwrap()
             .unwrap();
+        // LiveSession aborts its transport on drop. An unread final video
+        // frame can make the kernel report RST rather than EOF to the server.
+        match result {
+            Ok(()) => {}
+            Err(TransportError::Io(error))
+                if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            Err(other) => panic!("unexpected server teardown error: {other}"),
+        }
     }
 }
