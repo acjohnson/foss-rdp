@@ -681,10 +681,11 @@ jobs:
   # Native arm64 gate for the binaries the Linux release asset ships. Flutter
   # is absent by design: the Flutter release index publishes x64 Linux SDK
   # archives only (dart_sdk_arch: x64 on every entry), so the arm64 desktop
-  # client bundle cannot be built on an arm64 host. The build artifact feeds
-  # no release asset; collect-release-assets ignores its evidence bucket.
+  # client bundle cannot be built on an arm64 host. The versioned archive is
+  # a native Rust release asset: collect-release-assets validates it beside
+  # the x86_64 archive.
   linux-arm64:
-    name: Linux arm64 native build (build-only)
+    name: Linux arm64 native build (release asset)
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -718,14 +719,15 @@ jobs:
           set -euo pipefail
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
           commit="$(git rev-parse HEAD)"
+          echo "ASSET_NAME=foss-rdp-${version}-linux-aarch64" >> "$GITHUB_ENV"
           mkdir -p pkg/lib
           cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
           cp target/release/libfoss_rdp_ffi.so pkg/lib/libfoss_rdp_ffi.so
           cp scripts/diagnose-wayland.py scripts/wayland-input-test.html scripts/install-linux-launcher.py pkg/
           cp -R assets/icons pkg/icons
-          tar czf foss-rdp-linux-aarch64.tar.gz -C pkg .
+          tar czf "foss-rdp-${version}-linux-aarch64.tar.gz" -C pkg .
           extracted="$(mktemp -d)"
-          tar xzf foss-rdp-linux-aarch64.tar.gz -C "$extracted"
+          tar xzf "foss-rdp-${version}-linux-aarch64.tar.gz" -C "$extracted"
           # Run the receipts against the archived binaries so the packaging
           # itself is proven, not only the build (same equality as the
           # x86_64 package step).
@@ -736,11 +738,11 @@ jobs:
           done
           test -f "$extracted/lib/libfoss_rdp_ffi.so"
 
-      - name: Upload arm64 native build (not a release asset)
+      - name: Upload release arm64 archive
         uses: actions/upload-artifact@v4
         with:
-          name: linux-arm64-build
-          path: foss-rdp-linux-aarch64.tar.gz
+          name: binaries-${{ env.ASSET_NAME }}
+          path: ${{ env.ASSET_NAME }}.tar.gz
           if-no-files-found: error
 
   # Production ARM64 Flutter compilation/signing/static archive audits run on
@@ -1478,8 +1480,10 @@ jobs:
     uses: ./.github/workflows/macos-native-linux.yml
 
   release-layout:
+    # Required check name in the upstream branch protection; keep it verbatim
+    # while adding validation jobs to `needs`.
     name: Release inventory (dry-run, native macOS and unsigned iOS IPA)
-    needs: [qualification-contract, linux-qualification, rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release, macos-native-linux]
+    needs: [qualification-contract, linux-qualification, rust, flutter, flutter-android, flutter-desktop, macos-linux-release, ios-linux-release, macos-native-linux, linux-arm64]
     # Evaluate explicitly: skipped qualification is permitted ONLY for main push.
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
@@ -1524,11 +1528,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           python3 scripts/collect-release-assets.py dist /tmp/release-assets.txt
           mapfile -t assets < /tmp/release-assets.txt
-          # Eight synchronized assets, including native macOS and complete unsigned iOS IPA.
-          # Build-only SDKs, static archives and audit evidence are never releases.
-          test "${#assets[@]}" -eq 8
+          # Nine synchronized assets, including native macOS, arm64 Linux and
+          # the complete unsigned iOS IPA. Build-only SDKs, static archives
+          # and audit evidence are never releases.
+          test "${#assets[@]}" -eq 9
           test "$(find dist -type f -name foss-rdp-flutter-ios-unsigned.ipa | wc -l)" -eq 1
           test "$(find dist -type f -name 'foss-rdp-*-macos-arm64.tar.gz' | wc -l)" -eq 1
+          test "$(find dist -type f -name 'foss-rdp-*-linux-aarch64.tar.gz' | wc -l)" -eq 1
           test "$(find dist -type f -name foss-rdp-flutter-macos-arm64.zip | wc -l)" -eq 1
           git tag -f edge "$GITHUB_SHA"
           git push origin refs/tags/edge --force
@@ -1536,6 +1542,8 @@ jobs:
           notes="Automated build of \`${short_sha}\` merged to main (run ${GITHUB_RUN_ID})."
           notes+=$'\n\n'
           notes+="Assets: \`foss-rdp-<version>-<platform>\` archives contain the server and CLI client binaries; the \`foss-rdp-flutter-*\` assets are the Flutter clients (Android APK, desktop bundles for Linux/Windows/macOS, and an unsigned iOS device IPA). All builds execute on Linux/Windows hosts; the native macOS archive contains actual ARM64 Rust executables."
+          notes+=$'\n\n'
+          notes+="Native Linux arm64: server and CLI client executables and \`lib/libfoss_rdp_ffi.so\` built on the GitHub-hosted ubuntu-24.04-arm runner; packaged binaries carry --version receipts equal to the version and short SHA, mirroring the x86_64 archive. No arm64 Flutter Linux bundle is shipped: the Flutter release index publishes no arm64 Linux SDK archive."
           notes+=$'\n\n'
           notes+="Native macOS Rust: ARM64 macOS 13+ server/CLI executables cross-linked on Linux, with ad-hoc signature/dependency/archive audits. Supplementary x86_64 Darwin CLI/shared-session/runtime acceptance uses Darling on Linux, not ARM64 or Apple hardware execution. Server capture/input remain unimplemented and native audio is Linux-only; packaging is not host functional parity. See BUILD-VALIDATION.md and docs/apple-builds.md."
           notes+=$'\n\n'

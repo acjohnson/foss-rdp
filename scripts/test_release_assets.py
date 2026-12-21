@@ -10,7 +10,7 @@ spec.loader.exec_module(assets)
 
 class ReleaseAssetsTests(unittest.TestCase):
     def fixture(self, root):
-        for index, name in enumerate(sorted(assets.FIXED | {'foss-rdp-0.0.1-linux-x86_64.tar.gz', 'foss-rdp-0.0.1-windows-x86_64.zip', 'foss-rdp-0.0.1-macos-arm64.tar.gz'})):
+        for index, name in enumerate(sorted(assets.FIXED | {'foss-rdp-0.0.1-linux-x86_64.tar.gz', 'foss-rdp-0.0.1-linux-aarch64.tar.gz', 'foss-rdp-0.0.1-windows-x86_64.zip', 'foss-rdp-0.0.1-macos-arm64.tar.gz'})):
             path = root / ('artifact-' + str(index)) / name
             path.parent.mkdir()
             path.write_bytes(b'archive')
@@ -23,7 +23,7 @@ class ReleaseAssetsTests(unittest.TestCase):
                 evidence = root / name / 'sdk-license.txt'
                 evidence.parent.mkdir()
                 evidence.write_text('not a release')
-            self.assertEqual(len(assets.collect(root)), 8)
+            self.assertEqual(len(assets.collect(root)), 9)
 
     def test_missing_ios_cannot_publish(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -36,6 +36,13 @@ class ReleaseAssetsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = self.fixture(Path(directory))
             next(root.rglob('*-macos-arm64.tar.gz')).unlink()
+            with self.assertRaises(ValueError):
+                assets.collect(root)
+
+    def test_missing_native_arm64_linux_cannot_publish(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.fixture(Path(directory))
+            next(root.rglob('*-linux-aarch64.tar.gz')).unlink()
             with self.assertRaises(ValueError):
                 assets.collect(root)
 

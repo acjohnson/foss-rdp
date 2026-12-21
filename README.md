@@ -92,11 +92,11 @@ require local Screen Recording and Accessibility permissions, respectively.
 ## Releases
 
 The rolling [edge prerelease][edge] is updated after a successful publish from
-`main`. It contains eight built assets, separate from GitHub's source archives:
+`main`. It contains nine built assets, separate from GitHub's source archives:
 
 | Download | Assets |
 | --- | --- |
-| Rust server + viewer | `foss-rdp-<version>-linux-x86_64.tar.gz`, `foss-rdp-<version>-windows-x86_64.zip`, `foss-rdp-<version>-macos-arm64.tar.gz` |
+| Rust server + viewer | `foss-rdp-<version>-linux-x86_64.tar.gz`, `foss-rdp-<version>-linux-aarch64.tar.gz`, `foss-rdp-<version>-windows-x86_64.zip`, `foss-rdp-<version>-macos-arm64.tar.gz` |
 | Flutter desktop viewer | `foss-rdp-flutter-linux-x86_64.tar.gz`, `foss-rdp-flutter-windows-x86_64.zip`, `foss-rdp-flutter-macos-arm64.zip` |
 | Flutter mobile viewer | `foss-rdp-flutter-android.apk`, `foss-rdp-flutter-ios-unsigned.ipa` |
 

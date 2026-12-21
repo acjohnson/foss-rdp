@@ -4,7 +4,7 @@ import json
 import os
 
 BUILDS = {'qualification-contract', 'rust', 'flutter', 'flutter-android', 'flutter-desktop',
-          'macos-linux-release', 'ios-linux-release', 'macos-native-linux'}
+          'macos-linux-release', 'ios-linux-release', 'macos-native-linux', 'linux-arm64'}
 QUALIFICATION = 'linux-qualification'
 
 
