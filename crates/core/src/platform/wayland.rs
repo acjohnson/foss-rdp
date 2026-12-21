@@ -1831,6 +1831,9 @@ mod tests {
         // and a degenerate size never yields an empty pointer space.
         assert_eq!(pointer_space(portal, None), portal);
         assert_eq!(pointer_space((0.0, 0.0), Some((0, 0))), (1.0, 1.0));
-        assert_eq!(pointer_space((0.0, 0.0), Some((2240, 1400))), (2240.0, 1400.0));
+        assert_eq!(
+            pointer_space((0.0, 0.0), Some((2240, 1400))),
+            (2240.0, 1400.0)
+        );
     }
 }

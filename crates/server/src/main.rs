@@ -754,13 +754,14 @@ async fn start_stream_with_capture(
         }
     });
     match ready_rx.await {
-        Ok(Ok((monitor, info))) => Ok(StreamJob {
+        Ok(Ok((monitor, info, pixel_size))) => Ok(StreamJob {
             route,
             refresh,
             info,
             stop,
             input_cancel,
             monitor,
+            pixel_size,
             handle,
             finished: finished_rx,
         }),
