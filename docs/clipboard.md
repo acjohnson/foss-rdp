@@ -27,3 +27,17 @@ establish a baseline rather than transmit the existing clipboard automatically.
 
 Test opt-out, old peers, Unicode and limits, double opt-in, repeated identical
 updates, simultaneous copies, no echo, and reconnect without retained consent.
+
+## Desktop integration in this draft
+
+On a trusted network, the server operator can set `FOSS_RDP_SERVER_CLIPBOARD=1`
+when starting the server to permit clipboard sharing on client opt-in. This is
+an explicit process-wide permission, not user authentication. Leave it unset
+on untrusted networks. Each viewer starts with sharing off; use Left Ctrl +
+Left Alt + B in the Rust viewer, or the clipboard button in Flutter. Reconnects
+require a new opt-in.
+
+The native desktop adapter discovers `xclip` (X11), `wl-copy`/`wl-paste`
+(Wayland), `pbcopy`/`pbpaste` (macOS), or Windows PowerShell with WinForms.
+Missing helpers disable advertisement. Wayland helper availability does not
+prove compositor permission or allow seamless background access everywhere.

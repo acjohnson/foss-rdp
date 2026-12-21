@@ -56,7 +56,7 @@ impl Keyboard {
         }
         if pressed
             && (!enabled
-                || (key == Key::M
+                || (matches!(key, Key::M | Key::B)
                     && self.held.contains(&Key::LeftCtrl)
                     && self.held.contains(&Key::LeftAlt)))
         {

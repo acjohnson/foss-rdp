@@ -14,6 +14,8 @@ mod cli;
 mod input_map;
 mod keyboard;
 mod replay;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod viewer_clipboard;
 mod viewer_pacing;
 
 use std::collections::HashSet;
@@ -396,6 +398,10 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let mut last_generation = 0;
     let mut last_phase = String::new();
     let mut audio_shortcut_down = false;
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let mut clipboard = viewer_clipboard::ViewerClipboard::new();
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let mut clipboard_shortcut_down = false;
     'viewer: while window.is_open() {
         let _loop_sample = foss_rdp_client::live::metrics::ScopedObservation::new(&mut loop_cost);
         let state = session
@@ -403,6 +409,8 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        clipboard.tick(&session, state.generation, state.phase == "connected");
         if let Some(recording) = &recording {
             let capture = recording.lock().unwrap_or_else(|e| e.into_inner());
             if capture.finished()
@@ -569,6 +577,16 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = session.set_audio(!enabled);
             }
             audio_shortcut_down = shortcut;
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            {
+                let shortcut = keyboard.held.contains(&Key::B)
+                    && keyboard.held.contains(&Key::LeftCtrl)
+                    && keyboard.held.contains(&Key::LeftAlt);
+                if shortcut && !clipboard_shortcut_down && recording.is_none() {
+                    clipboard.toggle(&session);
+                }
+                clipboard_shortcut_down = shortcut;
+            }
             if forward {
                 if let Some(keysym) = input_map::keysym(key) {
                     session.input(InputEvent::Key {

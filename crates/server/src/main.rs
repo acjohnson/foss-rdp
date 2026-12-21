@@ -130,7 +130,14 @@ async fn handle_client_with_leases(
     config: Arc<cli::Config>,
     leases: Arc<SessionLeases>,
 ) -> Result<(), TransportError> {
-    handle_client_with_clipboard(stream, config, leases, None).await
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let backend = (env::var("FOSS_RDP_SERVER_CLIPBOARD").as_deref() == Ok("1"))
+        .then(platform::clipboard::SystemClipboard::detect)
+        .flatten()
+        .map(|backend| Box::new(backend) as ClipboardBackend);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    let backend = None;
+    handle_client_with_clipboard(stream, config, leases, backend).await
 }
 
 async fn handle_client_with_clipboard(
