@@ -47,9 +47,15 @@ jobs:
             -w /work debian:forky-slim bash -euc '
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends "$COMPOSITOR_PACKAGE" dbus-daemon \
-                wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 xvfb xauth \
+                wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 libcap2-bin xvfb xauth \
                 >/tmp/clipboard-apt.log 2>&1 || { tail -n 14 /tmp/clipboard-apt.log; exit 1; }
               dpkg-query -W "$COMPOSITOR_PACKAGE"
+              # KWin ships with cap_sys_nice, outside the default container
+              # bounding set. Virtual rendering needs no realtime priority.
+              if [[ "$DESKTOP" == kde ]]; then
+                kwin=$(command -v kwin_wayland)
+                if [[ -n $(getcap "$kwin") ]]; then setcap -r "$kwin"; fi
+              fi
               useradd --create-home tester
               exec runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh "$DESKTOP"
             ' 2>&1 | tee /tmp/clipboard-compositor.log || {
