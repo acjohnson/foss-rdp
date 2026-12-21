@@ -51,11 +51,25 @@ impl OwnerWindow {
         // The message-only window is owned and destroyed on this same thread.
         let window = unsafe {
             CreateWindowExW(
-                0, STATIC_CLASS.as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE,
-                null_mut(), null_mut(), null(),
+                0,
+                STATIC_CLASS.as_ptr(),
+                null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                null_mut(),
+                null(),
             )
         };
-        if window.is_null() { Err(()) } else { Ok(Self(window)) }
+        if window.is_null() {
+            Err(())
+        } else {
+            Ok(Self(window))
+        }
     }
 }
 impl Drop for OwnerWindow {
@@ -75,7 +89,9 @@ impl Open {
                 return Ok(Self);
             }
             // Another desktop app can hold the clipboard briefly during a copy.
-            if Instant::now() >= deadline { return Err(()); }
+            if Instant::now() >= deadline {
+                return Err(());
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -111,13 +127,21 @@ pub(super) fn read() -> Result<Option<ClipboardText>, ()> {
             return Ok(None);
         }
         let memory = GetClipboardData(CF_UNICODETEXT);
-        if memory.is_null() { return Err(()); }
+        if memory.is_null() {
+            return Err(());
+        }
         let units = (GlobalSize(memory) / size_of::<u16>()).min(MAX_TEXT_BYTES + 1);
-        if units == 0 { return Ok(None); }
+        if units == 0 {
+            return Ok(None);
+        }
         let ptr = GlobalLock(memory).cast::<u16>();
-        if ptr.is_null() { return Err(()); }
+        if ptr.is_null() {
+            return Err(());
+        }
         let data = std::slice::from_raw_parts(ptr, units);
-        let text = data.iter().position(|&unit| unit == 0)
+        let text = data
+            .iter()
+            .position(|&unit| unit == 0)
             .and_then(|end| String::from_utf16(&data[..end]).ok())
             .and_then(|text| ClipboardText::try_from(text).ok());
         GlobalUnlock(memory);
@@ -126,15 +150,22 @@ pub(super) fn read() -> Result<Option<ClipboardText>, ()> {
 }
 
 pub(super) fn write(text: &ClipboardText) -> Result<(), ()> {
-    let utf16: Vec<u16> = String::from(text.clone()).encode_utf16().chain([0]).collect();
+    let utf16: Vec<u16> = String::from(text.clone())
+        .encode_utf16()
+        .chain([0])
+        .collect();
     let owner = OwnerWindow::create()?;
     // SAFETY: allocate enough movable global storage for the terminated UTF-16
     // string. Windows assumes ownership only if SetClipboardData succeeds.
     unsafe {
         let mut memory = OwnedMemory(GlobalAlloc(GMEM_MOVEABLE, utf16.len() * size_of::<u16>()));
-        if memory.0.is_null() { return Err(()); }
+        if memory.0.is_null() {
+            return Err(());
+        }
         let ptr = GlobalLock(memory.0).cast::<u16>();
-        if ptr.is_null() { return Err(()); }
+        if ptr.is_null() {
+            return Err(());
+        }
         std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr, utf16.len());
         GlobalUnlock(memory.0);
         // Passing a real owner is required: EmptyClipboard after an open with
