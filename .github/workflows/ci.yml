@@ -317,66 +317,15 @@ jobs:
 
       # The MSVC runtime is a redistributable, not a Windows component: an
       # archive that omits it dies on a clean machine with "VCRUNTIME140.dll
-      # was not found". Read the import tables so a newly pulled-in runtime DLL
-      # cannot be forgotten, and fail on any dependency that is neither part of
-      # Windows nor bundled.
+      # was not found". The script reads the import tables so a newly
+      # pulled-in runtime DLL cannot be forgotten.
       - name: Bundle the MSVC runtime with the Windows binaries
         if: runner.os == 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          dumpbins=(
-            "/c/Program Files/Microsoft Visual Studio"/*/*/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe
-            "/c/Program Files (x86)/Microsoft Visual Studio"/*/*/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe
-          )
-          if [ "${#dumpbins[@]}" -eq 0 ]; then
-            echo "::error::dumpbin.exe not found; the import tables cannot be read"
-            exit 1
-          fi
-          dumpbin="${dumpbins[0]}"
-          echo "import tables read with $dumpbin"
-          # Components that ship with Windows 10/11 and therefore need no copy.
-          os_components=" advapi32 avrt bcrypt cfgmgr32 comctl32 comdlg32 crypt32 cryptbase d2d1 d3d11 d3dcompiler_47 dbghelp dnsapi dwmapi dxgi gdi32 gdi32full hid imm32 iphlpapi kernel32 kernelbase mpr msimg32 msvcrt mswsock ncrypt netapi32 netutils normaliz ntdll ntmarta ole32 oleacc oleaut32 opengl32 powrprof psapi rpcrt4 samcli sechost secur32 setupapi shcore shell32 shlwapi sspicli ucrtbase user32 userenv uxtheme version winhttp wininet winmm winsta ws2_32 wtsapi32 "
-          runtime_list="$(cygpath -u "$RUNNER_TEMP")/msvc-runtime-deps.txt"
-          : > "$runtime_list"
-          for exe in pkg/foss-rdp-server.exe pkg/foss-rdp-client.exe; do
-            test -f "$exe"
-            deps="$("$dumpbin" //nologo //dependents "$exe" | tr -d '\r' \
-              | grep -oiE '[A-Za-z0-9_.+-]+\.dll' | tr 'A-Z' 'a-z' | sort -u)"
-            if [ -z "$deps" ]; then
-              echo "::error::no imports were read from $exe; the check did not run"
-              exit 1
-            fi
-            echo "$exe imports:"
-            printf '  %s\n' $deps
-            for dep in $deps; do
-              case "$dep" in
-                api-ms-win-*|ext-ms-*) ;;
-                vcruntime*|msvcp*|concrt*|vcomp*|msvcr[0-9]*)
-                  if [ ! -f "pkg/$dep" ]; then
-                    if [ ! -f "/c/Windows/System32/$dep" ]; then
-                      echo "::error::$exe imports $dep, which is not present on the runner"
-                      exit 1
-                    fi
-                    cp "/c/Windows/System32/$dep" "pkg/$dep"
-                  fi
-                  grep -qxF "$dep" "$runtime_list" || echo "$dep" >> "$runtime_list"
-                  ;;
-                *)
-                  case "$os_components" in
-                    *" ${dep%.dll} "*) ;;
-                    *)
-                      echo "::error::$exe imports $dep, which is neither a Windows component nor bundled"
-                      exit 1
-                      ;;
-                  esac
-                  ;;
-              esac
-            done
-          done
-          echo "runtime DLLs added to the archive:"
-          sed 's/^/  /' "$runtime_list"
+          scripts/bundle-windows-msvc-runtime.sh --pkg pkg \
+            --list "$(cygpath -u "$RUNNER_TEMP")/msvc-runtime-deps.txt"
 
       - name: Verify archived Linux renderer availability
         if: runner.os == 'Linux'
