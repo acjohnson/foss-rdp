@@ -2,7 +2,7 @@
 //! process arguments or diagnostic text.
 
 use foss_rdp_protocol::clipboard::{ClipboardBackend, ClipboardText, MAX_TEXT_BYTES};
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
 use std::{
     io::{Read, Write},
     path::PathBuf,
@@ -18,13 +18,15 @@ pub struct SystemClipboard(Backend);
 enum Backend {
     #[cfg(target_os = "linux")]
     X11(super::clipboard_x11::X11Clipboard),
+    #[cfg(target_os = "linux")]
+    Wayland(super::clipboard_wayland::WaylandClipboard),
     #[cfg(target_os = "macos")]
     Macos,
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     Helpers(Helpers),
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
 #[derive(Clone)]
 struct Helpers {
     read: PathBuf,
@@ -34,17 +36,13 @@ struct Helpers {
 }
 
 impl SystemClipboard {
-    /// Resolve the native desktop helpers without reading clipboard contents.
+    /// Detect a usable desktop clipboard backend without reading clipboard contents.
     pub fn detect() -> Option<Self> {
         #[cfg(target_os = "linux")]
         {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                return Self::from_helpers(
-                    "wl-paste",
-                    &["--no-newline", "--type", "text/plain;charset=utf-8"],
-                    "wl-copy",
-                    &["--type", "text/plain;charset=utf-8"],
-                );
+                return super::clipboard_wayland::WaylandClipboard::new()
+                    .map(|clipboard| Self(Backend::Wayland(clipboard)));
             }
             if std::env::var_os("DISPLAY").is_some() {
                 return super::clipboard_x11::X11Clipboard::new()
@@ -76,7 +74,7 @@ impl SystemClipboard {
         None
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     fn from_helpers(
         read: &str,
         read_args: &'static [&'static str],
@@ -98,7 +96,7 @@ impl SystemClipboard {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
 fn wait_for_helper(child: &mut std::process::Child) -> Result<(), ()> {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -123,9 +121,11 @@ impl ClipboardBackend for SystemClipboard {
         match &mut self.0 {
             #[cfg(target_os = "linux")]
             Backend::X11(clipboard) => clipboard.read(),
+            #[cfg(target_os = "linux")]
+            Backend::Wayland(clipboard) => clipboard.read(),
             #[cfg(target_os = "macos")]
             Backend::Macos => macos::read(),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
             Backend::Helpers(clipboard) => clipboard.read_text(),
         }
     }
@@ -134,15 +134,17 @@ impl ClipboardBackend for SystemClipboard {
         match &mut self.0 {
             #[cfg(target_os = "linux")]
             Backend::X11(clipboard) => clipboard.write(text),
+            #[cfg(target_os = "linux")]
+            Backend::Wayland(clipboard) => clipboard.write(text),
             #[cfg(target_os = "macos")]
             Backend::Macos => macos::write(text),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
             Backend::Helpers(clipboard) => clipboard.write_text(text),
         }
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
 impl ClipboardBackend for Helpers {
     type Error = ();
 

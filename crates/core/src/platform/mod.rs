@@ -14,6 +14,8 @@
 ))]
 pub mod clipboard;
 #[cfg(target_os = "linux")]
+mod clipboard_wayland;
+#[cfg(target_os = "linux")]
 mod clipboard_x11;
 #[cfg(target_os = "linux")]
 pub mod linux;

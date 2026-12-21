@@ -38,8 +38,9 @@ Left Alt + B in the Rust viewer, or the clipboard button in Flutter. Reconnects
 require a new opt-in.
 
 The X11 backend uses an in-process X11 selection owner and does not require
-`xclip`. macOS uses the AppKit pasteboard API directly. Other desktop
-adapters currently discover `wl-copy`/`wl-paste` (Wayland) or Windows
-PowerShell with WinForms.
-Missing helpers disable advertisement. Wayland helper availability does not
-prove compositor permission or allow seamless background access everywhere.
+`xclip`. macOS uses the AppKit pasteboard API directly. Wayland uses
+`ext-data-control-v1` when allowed by the compositor, or the wlroots
+`wlr-data-control-unstable-v1` protocol where available. No `wl-copy` or
+`wl-paste` programs are needed. Compositors that expose neither usable
+protocol leave native clipboard sharing disabled; ScreenCast permission does
+not grant this access. Windows currently uses PowerShell with WinForms.
