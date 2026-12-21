@@ -49,6 +49,12 @@ char *frdp_session_metrics_json(const FrdpSession *session);
 /* Enable/mute negotiated playback (default enabled on supported Linux peers). 0 success, -1 unavailable.
  * Check audio status/error in metrics JSON. Session use synchronized with disconnect. */
 int32_t frdp_session_set_audio(FrdpSession *session, uint8_t enabled);
+/* Clipboard flags: bit 0 supported, bit 1 mutually enabled. */
+uint8_t frdp_session_clipboard_flags(const FrdpSession *session);
+int32_t frdp_session_set_clipboard(const FrdpSession *session, uint8_t enabled);
+/* Returns 1 queued, 0 unchanged/inactive, or -1 invalid arguments. */
+int32_t frdp_session_observe_clipboard(const FrdpSession *session,
+                                       const uint8_t *data, size_t len);
 
 /* Input APIs return 0 when queued and -1 for invalid/closed sessions. */
 int32_t frdp_session_pointer_move(FrdpSession *session, float x, float y);

@@ -285,6 +285,66 @@ pub unsafe extern "C" fn frdp_session_set_audio(session: *mut FrdpSession, enabl
     }
 }
 
+/// Clipboard capability flags: bit 0 supported, bit 1 mutually enabled.
+/// # Safety
+/// `session` must be null or a synchronized live session handle.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_clipboard_flags(session: *const FrdpSession) -> u8 {
+    let Some(session) = (unsafe { session.as_ref() }) else {
+        return 0;
+    };
+    u8::from(session.live.clipboard_supported()) | (u8::from(session.live.clipboard_active()) << 1)
+}
+
+/// Set clipboard consent for the current stream. Returns -1 if unavailable.
+/// # Safety
+/// `session` must be null or a synchronized live session handle.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_set_clipboard(session: *const FrdpSession, enabled: u8) -> i32 {
+    let Some(session) = (unsafe { session.as_ref() }) else {
+        return -1;
+    };
+    if session.live.set_clipboard(enabled != 0) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Observe local UTF-8 text. Returns 1 if queued, 0 for no change or inactive
+/// sync, and -1 for invalid arguments. No ownership is transferred.
+/// # Safety
+/// `session` must be null or a synchronized live session handle. `data` must
+/// point to `len` readable bytes for the duration of the call; null is only
+/// permitted for empty text.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_observe_clipboard(
+    session: *const FrdpSession,
+    data: *const u8,
+    len: usize,
+) -> i32 {
+    use foss_rdp_protocol::clipboard::{ClipboardText, MAX_TEXT_BYTES};
+
+    let Some(session) = (unsafe { session.as_ref() }) else {
+        return -1;
+    };
+    if len > MAX_TEXT_BYTES || (len != 0 && data.is_null()) {
+        return -1;
+    }
+    let bytes = if len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(data, len) }
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return -1;
+    };
+    let Ok(text) = ClipboardText::try_from(text.to_owned()) else {
+        return -1;
+    };
+    i32::from(session.live.observe_clipboard(text))
+}
+
 /// Release a decoded frame returned by `frdp_session_poll_frame`.
 ///
 /// # Safety
@@ -521,6 +581,16 @@ mod tests {
         // An old/video-only Hello must never receive even StopAudio controls.
         assert_eq!(unsafe { frdp_session_set_audio(session, 1) }, -1);
         assert_eq!(unsafe { frdp_session_set_audio(session, 0) }, -1);
+        assert_eq!(unsafe { frdp_session_clipboard_flags(session) }, 0);
+        assert_eq!(unsafe { frdp_session_set_clipboard(session, 1) }, -1);
+        assert_eq!(
+            unsafe { frdp_session_observe_clipboard(session, b"text".as_ptr(), 4) },
+            0
+        );
+        assert_eq!(
+            unsafe { frdp_session_observe_clipboard(session, [0xff].as_ptr(), 1) },
+            -1
+        );
         assert!(error.is_null());
         assert_eq!((info.width, info.height, info.fps), (640, 480, 30));
         let deadline = Instant::now() + Duration::from_secs(10);
