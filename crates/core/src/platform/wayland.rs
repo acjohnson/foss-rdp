@@ -1818,7 +1818,9 @@ mod tests {
     fn remote_desktop_portal_grants_clipboard() {
         use ashpd::desktop::clipboard::{Clipboard, SetSelectionOptions};
         use ashpd::desktop::remote_desktop::RemoteDesktop;
-        use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, encode_clipboard_png, RgbaImage};
+        use foss_rdp_protocol::clipboard_png::{
+            decode_clipboard_png, encode_clipboard_png, RgbaImage,
+        };
         use std::io::{Read, Write};
 
         let Some(reader) = std::env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
