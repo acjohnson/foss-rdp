@@ -1132,7 +1132,8 @@ impl Drop for WaylandCapture {
 pub(crate) fn open_input(
     frame_size: Option<(u32, u32)>,
 ) -> Result<Box<dyn InputInjector>, InputError> {
-    open_input_session(frame_size, false, None).map(|input| Box::new(input) as Box<dyn InputInjector>)
+    open_input_session(frame_size, false, None)
+        .map(|input| Box::new(input) as Box<dyn InputInjector>)
 }
 
 fn open_input_session(
