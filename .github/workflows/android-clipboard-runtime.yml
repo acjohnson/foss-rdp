@@ -32,11 +32,18 @@ jobs:
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
       - name: Run the native clipboard round-trip probe
-        run: bash scripts/mobile/android-clipboard-runtime.sh
+        run: |
+          set -o pipefail
+          bash scripts/mobile/android-clipboard-runtime.sh 2>&1 | tee clipboard-android-run.log || {
+            scripts/ci-failure-tail.sh clipboard-android-run.log
+            exit 1
+          }
       - name: Upload emulator clipboard diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: android-clipboard-runtime
-          path: clipboard-android.log
+          path: |
+            clipboard-android.log
+            clipboard-android-run.log
           if-no-files-found: ignore

@@ -9,10 +9,18 @@ cleanup() {
 }
 trap cleanup EXIT
 sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK required}}
+# Hosted runners do not consistently put the SDK utilities on PATH.
+tools="$sdk/cmdline-tools/latest/bin"
+if [[ ! -x "$tools/sdkmanager" || ! -x "$tools/avdmanager" ]]; then
+    sdkmanager_path=$(find "$sdk/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+    [[ -n "$sdkmanager_path" ]] || { echo 'Android command-line tools are missing' >&2; exit 1; }
+    tools=$(dirname "$sdkmanager_path")
+fi
+export PATH="$sdk/platform-tools:$tools:$PATH"
 image='system-images;android-35;google_apis;x86_64'
 echo 'Provisioning Android 35 emulator image'
-sdkmanager --install emulator platform-tools "$image"
-printf 'no\n' | avdmanager create avd --force --name foss-clipboard --package "$image"
+"$tools/sdkmanager" --install emulator platform-tools "$image"
+printf 'no\n' | "$tools/avdmanager" create avd --force --name foss-clipboard --package "$image"
 "$sdk/emulator/emulator" -avd foss-clipboard -no-window -no-audio -no-boot-anim \
     -no-snapshot -gpu swiftshader_indirect -accel on > "$work/emulator.log" 2>&1 &
 emulator_pid=$!
