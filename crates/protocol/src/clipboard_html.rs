@@ -102,8 +102,8 @@ pub fn decode_win32_html(data: &[u8]) -> Result<&str, HtmlFormatError> {
     if last - first > MAX_HTML_BYTES {
         return Err(HtmlFormatError::Oversized);
     }
-    let fragment = std::str::from_utf8(&data[first..last])
-        .map_err(|_| HtmlFormatError::InvalidFragment)?;
+    let fragment =
+        std::str::from_utf8(&data[first..last]).map_err(|_| HtmlFormatError::InvalidFragment)?;
     if fragment.contains('\0') {
         return Err(HtmlFormatError::InvalidFragment);
     }

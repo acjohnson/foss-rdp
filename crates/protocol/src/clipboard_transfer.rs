@@ -4,7 +4,9 @@
 //! Completed bytes are untrusted and must pass platform format validation
 //! before publication. This layer never reads or writes an OS clipboard.
 
-use crate::{clipboard::MAX_TEXT_BYTES, clipboard_html::MAX_HTML_BYTES, clipboard_png::MAX_PNG_BYTES};
+use crate::{
+    clipboard::MAX_TEXT_BYTES, clipboard_html::MAX_HTML_BYTES, clipboard_png::MAX_PNG_BYTES,
+};
 use serde::{Deserialize, Serialize};
 
 pub const CAPABILITY: &str = "clipboard-rich-v1";
@@ -74,7 +76,9 @@ pub struct UnvalidatedItem {
 
 impl UnvalidatedItem {
     pub fn into_parts(self) -> impl Iterator<Item = (Format, Vec<u8>)> {
-        self.parts.into_iter().map(|(info, bytes)| (info.format, bytes))
+        self.parts
+            .into_iter()
+            .map(|(info, bytes)| (info.format, bytes))
     }
 }
 
@@ -90,13 +94,24 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    pub fn receive(&mut self, transfer: Transfer) -> Result<Option<UnvalidatedItem>, TransferError> {
+    pub fn receive(
+        &mut self,
+        transfer: Transfer,
+    ) -> Result<Option<UnvalidatedItem>, TransferError> {
         match transfer {
-            Transfer::Begin { id, representations } => {
+            Transfer::Begin {
+                id,
+                representations,
+            } => {
                 self.begin(id, &representations)?;
                 Ok(None)
             }
-            Transfer::Chunk { id, format, offset, bytes } => {
+            Transfer::Chunk {
+                id,
+                format,
+                offset,
+                bytes,
+            } => {
                 self.chunk(id, format, offset, &bytes)?;
                 Ok(None)
             }
@@ -110,7 +125,11 @@ impl Receiver {
 
     /// Replaces any unfinished item; invalid offers clear stale data too.
     /// This validates metadata without reserving the advertised payload size.
-    pub fn begin(&mut self, id: u64, representations: &[Representation]) -> Result<(), TransferError> {
+    pub fn begin(
+        &mut self,
+        id: u64,
+        representations: &[Representation],
+    ) -> Result<(), TransferError> {
         self.reset();
         if representations.is_empty() || representations.len() > 2 {
             return Err(TransferError::InvalidOffer);
@@ -122,7 +141,8 @@ impl Receiver {
                 Format::Html => 1,
                 Format::Png => 2,
             };
-            if kinds[kind] || info.bytes as usize > info.format.limit()
+            if kinds[kind]
+                || info.bytes as usize > info.format.limit()
                 || (info.format != Format::Text && info.bytes == 0)
             {
                 return Err(TransferError::InvalidOffer);
@@ -134,20 +154,36 @@ impl Receiver {
         if kinds[1] && (!kinds[0] || kinds[2]) || kinds[2] && kinds[0] {
             return Err(TransferError::InvalidOffer);
         }
-        self.pending = Some((id, UnvalidatedItem {
-            parts: representations.iter().copied().map(|info| (info, Vec::new())).collect(),
-        }));
+        self.pending = Some((
+            id,
+            UnvalidatedItem {
+                parts: representations
+                    .iter()
+                    .copied()
+                    .map(|info| (info, Vec::new()))
+                    .collect(),
+            },
+        ));
         Ok(())
     }
 
     /// Reliable ordered transport does not require overlap or gap repair.
     /// Any invalid chunk aborts the entire item; partial items are never visible.
-    pub fn chunk(&mut self, id: u64, format: Format, offset: u32, chunk: &[u8]) -> Result<(), TransferError> {
+    pub fn chunk(
+        &mut self,
+        id: u64,
+        format: Format,
+        offset: u32,
+        chunk: &[u8],
+    ) -> Result<(), TransferError> {
         let mut pending = self.pending.take().ok_or(TransferError::UnexpectedChunk)?;
         if pending.0 != id || chunk.is_empty() || chunk.len() > MAX_CHUNK_BYTES {
             return Err(TransferError::UnexpectedChunk);
         }
-        let (info, bytes) = pending.1.parts.iter_mut()
+        let (info, bytes) = pending
+            .1
+            .parts
+            .iter_mut()
             .find(|(info, _)| info.format == format)
             .ok_or(TransferError::UnexpectedChunk)?;
         if offset as usize != bytes.len() || chunk.len() > info.bytes as usize - bytes.len() {
@@ -160,7 +196,12 @@ impl Receiver {
 
     pub fn finish(&mut self, id: u64) -> Result<UnvalidatedItem, TransferError> {
         let (active, item) = self.pending.take().ok_or(TransferError::Incomplete)?;
-        if id != active || item.parts.iter().any(|(info, bytes)| info.bytes as usize != bytes.len()) {
+        if id != active
+            || item
+                .parts
+                .iter()
+                .any(|(info, bytes)| info.bytes as usize != bytes.len())
+        {
             return Err(TransferError::Incomplete);
         }
         Ok(item)
@@ -177,7 +218,10 @@ mod tests {
         let messages = [
             Transfer::Begin {
                 id: 7,
-                representations: vec![Representation { format: Format::Text, bytes: 6 }],
+                representations: vec![Representation {
+                    format: Format::Text,
+                    bytes: 6,
+                }],
             },
             Transfer::Chunk {
                 id: 7,
@@ -195,9 +239,10 @@ mod tests {
             if index < 2 {
                 assert!(item.is_none());
             } else {
-                assert_eq!(item.unwrap().into_parts().collect::<Vec<_>>(), vec![
-                    (Format::Text, b"secret".to_vec()),
-                ]);
+                assert_eq!(
+                    item.unwrap().into_parts().collect::<Vec<_>>(),
+                    vec![(Format::Text, b"secret".to_vec()),]
+                );
             }
         }
     }
@@ -205,32 +250,55 @@ mod tests {
     #[test]
     fn representations_are_committed_together_and_redacted() {
         let mut rx = Receiver::default();
-        rx.begin(3, &[
-            Representation { format: Format::Text, bytes: 4 },
-            Representation { format: Format::Html, bytes: 11 },
-        ]).unwrap();
+        rx.begin(
+            3,
+            &[
+                Representation {
+                    format: Format::Text,
+                    bytes: 4,
+                },
+                Representation {
+                    format: Format::Html,
+                    bytes: 11,
+                },
+            ],
+        )
+        .unwrap();
         rx.chunk(3, Format::Html, 0, b"<b>t").unwrap();
         rx.chunk(3, Format::Text, 0, b"text").unwrap();
         rx.chunk(3, Format::Html, 4, b"ext</b>").unwrap();
         let item = rx.finish(3).unwrap();
         assert_eq!(format!("{item:?}"), "UnvalidatedItem([redacted])");
-        assert_eq!(item.into_parts().collect::<Vec<_>>(), vec![
-            (Format::Text, b"text".to_vec()), (Format::Html, b"<b>text</b>".to_vec()),
-        ]);
+        assert_eq!(
+            item.into_parts().collect::<Vec<_>>(),
+            vec![
+                (Format::Text, b"text".to_vec()),
+                (Format::Html, b"<b>text</b>".to_vec()),
+            ]
+        );
     }
 
     #[test]
     fn reset_and_bad_chunks_do_not_commit_partial_items() {
         let mut rx = Receiver::default();
-        let png = [Representation { format: Format::Png, bytes: 8 }];
+        let png = [Representation {
+            format: Format::Png,
+            bytes: 8,
+        }];
         rx.begin(1, &png).unwrap();
         rx.chunk(1, Format::Png, 0, &[0; 4]).unwrap();
         rx.reset();
         assert_eq!(rx.finish(1).unwrap_err(), TransferError::Incomplete);
         rx.begin(2, &png).unwrap();
-        assert_eq!(rx.chunk(2, Format::Png, 1, &[0; 4]), Err(TransferError::UnexpectedChunk));
+        assert_eq!(
+            rx.chunk(2, Format::Png, 1, &[0; 4]),
+            Err(TransferError::UnexpectedChunk)
+        );
         assert_eq!(rx.finish(2).unwrap_err(), TransferError::Incomplete);
-        let too_large = [Representation { format: Format::Png, bytes: (MAX_PNG_BYTES + 1) as u32 }];
+        let too_large = [Representation {
+            format: Format::Png,
+            bytes: (MAX_PNG_BYTES + 1) as u32,
+        }];
         assert_eq!(rx.begin(3, &too_large), Err(TransferError::InvalidOffer));
     }
 }
