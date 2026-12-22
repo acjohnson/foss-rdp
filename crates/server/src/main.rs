@@ -2276,7 +2276,9 @@ mod clipboard_test {
     #[ignore = "requires two isolated X11 displays"]
     async fn production_server_and_viewer_paste_rich_selections_on_two_x11_displays() {
         use foss_rdp_client::viewer_clipboard::ViewerClipboard;
-        use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, encode_clipboard_png, RgbaImage};
+        use foss_rdp_protocol::clipboard_png::{
+            decode_clipboard_png, encode_clipboard_png, RgbaImage,
+        };
         use platform::clipboard::SystemClipboard;
 
         let Ok(viewer_display) = env::var("FOSS_RDP_TEST_VIEWER_X11_DISPLAY") else {
@@ -2311,7 +2313,9 @@ mod clipboard_test {
                 .build()
                 .unwrap();
             let (client, info) = runtime.block_on(async {
-                let mut client = Client::connect(&address, "native-clipboard-test").await.unwrap();
+                let mut client = Client::connect(&address, "native-clipboard-test")
+                    .await
+                    .unwrap();
                 let info = client.request_stream(0).await.unwrap();
                 (client, info)
             });
@@ -2395,11 +2399,11 @@ mod clipboard_test {
                         source.write_png(&png).unwrap();
                         wait(|| {
                             tick();
-                            destination.read_png() == Ok(Some(png.clone()))
+                            destination.read_png().ok().flatten().as_deref() == Some(png.as_slice())
                         })
                         .await;
-                        let image =
-                            decode_clipboard_png(&destination.read_png().unwrap().unwrap()).unwrap();
+                        let image = decode_clipboard_png(&destination.read_png().unwrap().unwrap())
+                            .unwrap();
                         assert_eq!((image.width, image.height), (3, 1));
                         assert_eq!(image.rgba, expected);
                         assert_eq!(destination.read_text(), Ok(None));
