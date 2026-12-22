@@ -127,7 +127,8 @@ mod tests {
             return;
         }
         let mut first = SystemClipboard::detect().expect("GNOME Shell clipboard bridge");
-        let mut second = SystemClipboard::detect().expect("second GNOME Shell clipboard connection");
+        let mut second =
+            SystemClipboard::detect().expect("second GNOME Shell clipboard connection");
         assert!(matches!(&first.0, Backend::Gnome(_)));
         for value in ["héllo GNOME 📝\n\n", "", &"é".repeat(MAX_TEXT_BYTES / 2)] {
             let text = ClipboardText::try_from(value.to_owned()).unwrap();

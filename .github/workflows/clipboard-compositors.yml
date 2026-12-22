@@ -48,7 +48,7 @@ jobs:
             -w /work debian:forky-slim bash -euc '
               apt-get update -qq
               extras=()
-              if [[ "$DESKTOP" == gnome ]]; then extras=(gnome-shell libglib2.0-bin dconf-gsettings-backend); fi
+              if [[ "$DESKTOP" == gnome ]]; then extras=(gnome-shell libglib2.0-bin dconf-gsettings-backend xwayland); fi
               apt-get install -y -qq --no-install-recommends "$COMPOSITOR_PACKAGE" dbus-daemon \
                 "${extras[@]}" wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 libcap2-bin xvfb xauth \
                 >/tmp/clipboard-apt.log 2>&1 || { tail -n 14 /tmp/clipboard-apt.log; exit 1; }
