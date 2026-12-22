@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 enum Event {
-    Local(Option<TextItem>),
+    Local(Option<TextItem>, Option<Option<Vec<u8>>>),
     Remote(u64, u64, bool),
 }
 
@@ -57,8 +57,13 @@ impl ViewerClipboard {
             let (worker_generation, event) = self.worker.take().unwrap().join().unwrap();
             if worker_generation == generation && connected {
                 match event {
-                    Event::Local(Some(text)) if self.enabled => {
-                        session.observe_clipboard_item(text);
+                    Event::Local(text, png) if self.enabled => {
+                        if let Some(png) = png {
+                            session.observe_clipboard_png(png);
+                        }
+                        if let Some(text) = text {
+                            session.observe_clipboard_item(text);
+                        }
                     }
                     Event::Remote(epoch, id, written) => {
                         session.finish_clipboard(epoch, id, written);
@@ -68,7 +73,10 @@ impl ViewerClipboard {
             }
         }
         if connected && self.wanted && !self.enabled && self.backend.is_some() {
-            self.enabled = session.set_clipboard(true);
+            self.enabled = session.set_clipboard_formats(
+                true,
+                self.backend.as_ref().is_some_and(ClipboardBackend::supports_png),
+            );
         }
         if !self.enabled || !session.clipboard_active() || self.worker.is_some() {
             return;
@@ -76,6 +84,9 @@ impl ViewerClipboard {
         let Some(mut backend) = self.backend.clone() else {
             return;
         };
+        if session.apply_clipboard_png(|bytes| ClipboardBackend::write_png(&mut backend, bytes).unwrap_or(false)) {
+            return;
+        }
         if let Some((epoch, id, text)) = session.take_clipboard_item() {
             self.worker = Some(std::thread::spawn(move || {
                 let written = backend.write_item(&text).is_ok();
@@ -84,8 +95,9 @@ impl ViewerClipboard {
         } else if Instant::now() >= self.next_poll {
             self.next_poll = Instant::now() + Duration::from_millis(350);
             self.worker = Some(std::thread::spawn(move || {
+                let png = ClipboardBackend::read_png(&mut backend).ok();
                 let text = backend.read_item().ok().flatten();
-                (generation, Event::Local(text))
+                (generation, Event::Local(text, png))
             }));
         }
     }

@@ -432,10 +432,10 @@ fn clipboard_reconnect_drops_pending_updates_and_stale_write_acknowledgments() {
                             Ok(Some(ClientMessage::Ping { seq })) => {
                                 conn.send(&ServerMessage::Pong { seq }).await.unwrap();
                             }
-                            Ok(Some(ClientMessage::ClipboardConsent { enabled: true })) => {
+                            Ok(Some(ClientMessage::ClipboardConsent { enabled: true, .. })) => {
                                 assert!(!negotiated);
                                 negotiated = true;
-                                conn.send(&ServerMessage::ClipboardConsent { enabled: true })
+                                conn.send(&ServerMessage::ClipboardConsent { enabled: true, png: false })
                                     .await
                                     .unwrap();
                                 let value = if generation == 1 {

@@ -132,6 +132,32 @@ impl ClipboardBackend for SystemClipboard {
         }
     }
 
+    fn supports_png(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return matches!(self.0, Backend::X11(_));
+        #[cfg(target_os = "windows")]
+        return true;
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        false
+    }
+
+    fn read_png(&mut self) -> Result<Option<Vec<u8>>, ()> {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        return Self::read_png(self).map_err(|_| ());
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        Ok(None)
+    }
+
+    fn write_png(&mut self, bytes: &[u8]) -> Result<bool, ()> {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        return Self::write_png(self, bytes).map(|()| true).map_err(|_| ());
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            let _ = bytes;
+            Ok(false)
+        }
+    }
+
     fn read_item(&mut self) -> Result<Option<TextItem>, ()> {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if let Ok(Some((text, html))) = self.read_html() {

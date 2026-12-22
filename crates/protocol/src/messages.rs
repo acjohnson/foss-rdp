@@ -53,6 +53,11 @@ pub enum ClientMessage {
     /// Only send after the server advertises clipboard-text-v1.
     ClipboardConsent {
         enabled: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        png: bool,
+    },
+    ClipboardImage {
+        transfer: crate::clipboard_transfer::Transfer,
     },
     /// Only send after both endpoints opt in on the current stream.
     ClipboardUpdate {
@@ -130,6 +135,11 @@ pub enum ServerMessage {
     /// Sent only to a client that has sent ClipboardConsent.
     ClipboardConsent {
         enabled: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        png: bool,
+    },
+    ClipboardImage {
+        transfer: crate::clipboard_transfer::Transfer,
     },
     ClipboardUpdate {
         text: crate::clipboard::ClipboardText,
@@ -159,7 +169,7 @@ pub enum ServerMessage {
 fn redacted_debug(value: &impl Serialize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     let mut value = serde_json::to_value(value).map_err(|_| std::fmt::Error)?;
     if let Some(object) = value.as_object_mut() {
-        for key in ["token", "resumption", "text", "html"] {
+        for key in ["token", "resumption", "text", "html", "transfer"] {
             if object.contains_key(key) {
                 object.insert(key.into(), "[redacted]".into());
             }

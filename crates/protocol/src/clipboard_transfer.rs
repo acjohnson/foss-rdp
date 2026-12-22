@@ -174,6 +174,12 @@ pub struct UnvalidatedItem {
 }
 
 impl UnvalidatedItem {
+    pub fn into_png(self) -> Option<Vec<u8>> {
+        let mut parts = self.into_parts();
+        let (format, bytes) = parts.next()?;
+        (format == Format::Png && parts.next().is_none()).then_some(bytes)
+    }
+
     pub fn into_parts(self) -> impl Iterator<Item = (Format, Vec<u8>)> {
         self.parts
             .into_iter()

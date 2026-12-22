@@ -158,6 +158,18 @@ pub trait ClipboardBackend {
 
     fn read_text(&mut self) -> Result<Option<ClipboardText>, Self::Error>;
     fn write_text(&mut self, text: &ClipboardText) -> Result<(), Self::Error>;
+    fn supports_png(&self) -> bool {
+        false
+    }
+
+    fn read_png(&mut self) -> Result<Option<Vec<u8>>, Self::Error> {
+        Ok(None)
+    }
+
+    fn write_png(&mut self, _bytes: &[u8]) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+
     fn read_item(&mut self) -> Result<Option<TextItem>, Self::Error> {
         self.read_text().map(|text| text.map(Into::into))
     }
@@ -191,6 +203,26 @@ impl<B: ClipboardBackend> ClipboardEndpoint<B> {
 
     pub fn poll(&mut self) -> Result<Option<ClipboardText>, B::Error> {
         self.poll_item().map(|item| item.map(|item| item.text))
+    }
+
+    pub fn supports_png(&self) -> bool {
+        self.backend.supports_png()
+    }
+
+    pub fn read_png(&mut self) -> Result<Option<Vec<u8>>, B::Error> {
+        if self.sync.can_transfer() {
+            self.backend.read_png()
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn write_png(&mut self, bytes: &[u8]) -> Result<bool, B::Error> {
+        if self.sync.can_transfer() {
+            self.backend.write_png(bytes)
+        } else {
+            Ok(false)
+        }
     }
 
     pub fn poll_item(&mut self) -> Result<Option<TextItem>, B::Error> {

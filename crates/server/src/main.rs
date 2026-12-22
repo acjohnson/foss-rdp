@@ -114,6 +114,7 @@ struct RetainedSession {
 }
 
 use foss_rdp_protocol::clipboard::TextItem;
+use foss_rdp_protocol::clipboard_transfer::{self, Format};
 
 type ClipboardText = foss_rdp_protocol::clipboard::ClipboardText;
 type ClipboardBackend = Box<dyn foss_rdp_protocol::clipboard::ClipboardBackend<Error = ()> + Send>;
@@ -128,6 +129,18 @@ impl foss_rdp_protocol::clipboard::ClipboardBackend for ServerClipboard {
 
     fn write_text(&mut self, text: &ClipboardText) -> Result<(), ()> {
         self.0.write_text(text)
+    }
+
+    fn supports_png(&self) -> bool {
+        self.0.supports_png()
+    }
+
+    fn read_png(&mut self) -> Result<Option<Vec<u8>>, ()> {
+        self.0.read_png()
+    }
+
+    fn write_png(&mut self, bytes: &[u8]) -> Result<bool, ()> {
+        self.0.write_png(bytes)
     }
 
     fn read_item(&mut self) -> Result<Option<TextItem>, ()> {
@@ -167,6 +180,10 @@ async fn handle_client_with_clipboard(
 
     // A backend is supplied only after server-side permission is granted.
     let mut clipboard = backend.map(|backend| ClipboardEndpoint::new(ServerClipboard(backend)));
+    let mut image_receiver = clipboard_transfer::Receiver::default();
+    let mut image_enabled = false;
+    let mut image_baseline = None;
+    let mut image_id = 0u64;
     let mut clipboard_tick = tokio::time::interval(Duration::from_millis(100));
     clipboard_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let resume_token = resumption::token();
@@ -309,6 +326,25 @@ async fn handle_client_with_clipboard(
                             break Ok(());
                         }
                     }
+                    if image_enabled {
+                        if let Ok(png) = endpoint.read_png() {
+                            if png != image_baseline {
+                                image_baseline = png;
+                                if let Some(bytes) = &image_baseline {
+                                    image_id = image_id.wrapping_add(1);
+                                    if let Ok(messages) = clipboard_transfer::outgoing(
+                                        image_id, &[(Format::Png, bytes)],
+                                    ) {
+                                        for transfer in messages {
+                                            if out_tx.send(ServerMessage::ClipboardImage { transfer }).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 continue;
             }
@@ -331,20 +367,37 @@ async fn handle_client_with_clipboard(
             Err(err) => break Err(err),
         };
         match msg {
-            ClientMessage::ClipboardConsent { enabled } => {
+            ClientMessage::ClipboardConsent { enabled, png } => {
                 if let Some(endpoint) = clipboard.as_mut() {
                     let enabled = enabled && job.is_some();
+                    image_enabled = false;
+                    image_receiver.reset();
                     endpoint.reset(enabled.then_some(CAPABILITY));
                     endpoint.set_local(enabled);
                     endpoint.set_peer(enabled);
                     // Establish the baseline before acknowledging consent.
                     let _ = endpoint.poll();
+                    image_enabled = enabled && png && endpoint.supports_png();
+                    image_baseline = if image_enabled { endpoint.read_png().ok().flatten() } else { None };
                     if out_tx
-                        .send(ServerMessage::ClipboardConsent { enabled })
+                        .send(ServerMessage::ClipboardConsent { enabled, png: image_enabled })
                         .await
                         .is_err()
                     {
                         break Ok(());
+                    }
+                }
+            }
+            ClientMessage::ClipboardImage { transfer } => {
+                if image_enabled && job.is_some() {
+                    if let Ok(Some(item)) = image_receiver.receive(transfer) {
+                        if let Some(bytes) = item.into_png() {
+                            if let Some(endpoint) = clipboard.as_mut() {
+                                if endpoint.write_png(&bytes).unwrap_or(false) {
+                                    image_baseline = Some(bytes);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -389,6 +442,8 @@ async fn handle_client_with_clipboard(
                     resumable = false;
                     drop(input.take());
                     if let Some(endpoint) = clipboard.as_mut() {
+                        image_enabled = false;
+                        image_receiver.reset();
                         endpoint.reset(None);
                     }
                     stop_stream(&mut job).await;
@@ -472,6 +527,8 @@ async fn handle_client_with_clipboard(
             }
             ClientMessage::StopStream => {
                 if let Some(endpoint) = clipboard.as_mut() {
+                    image_enabled = false;
+                    image_receiver.reset();
                     endpoint.reset(None);
                 }
                 if resume_offered {
@@ -2146,7 +2203,7 @@ mod clipboard_test {
     use foss_rdp_protocol::clipboard::ClipboardBackend as _;
     use std::sync::Mutex;
 
-    struct Memory(Arc<Mutex<TextItem>>);
+    struct Memory(Arc<Mutex<TextItem>>, Arc<Mutex<Option<Vec<u8>>>>);
     impl foss_rdp_protocol::clipboard::ClipboardBackend for Memory {
         type Error = ();
 
@@ -2157,6 +2214,20 @@ mod clipboard_test {
         fn write_text(&mut self, text: &ClipboardText) -> Result<(), ()> {
             *self.0.lock().unwrap() = text.clone().into();
             Ok(())
+        }
+
+        fn supports_png(&self) -> bool {
+            true
+        }
+
+        fn read_png(&mut self) -> Result<Option<Vec<u8>>, ()> {
+            Ok(self.1.lock().unwrap().clone())
+        }
+
+        fn write_png(&mut self, bytes: &[u8]) -> Result<bool, ()> {
+            foss_rdp_protocol::clipboard_png::decode_clipboard_png(bytes).map_err(|_| ())?;
+            *self.1.lock().unwrap() = Some(bytes.to_vec());
+            Ok(true)
         }
 
         fn read_item(&mut self) -> Result<Option<TextItem>, ()> {
@@ -2187,7 +2258,12 @@ mod clipboard_test {
     #[ignore = "requires isolated X11; exercised by Linux workspace CI under Xvfb"]
     async fn real_server_and_shared_viewer_sync_clipboard() {
         let remote = Arc::new(Mutex::new(text("server baseline").into()));
-        run(Memory(remote.clone()), Some(Box::new(Memory(remote)))).await;
+        let png = Arc::new(Mutex::new(None));
+        run(
+            Memory(remote.clone(), png.clone()),
+            Some(Box::new(Memory(remote, png))),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -2242,7 +2318,7 @@ mod clipboard_test {
                 })
             ));
             client
-                .send(&ClientMessage::ClipboardConsent { enabled: true })
+                .send(&ClientMessage::ClipboardConsent { enabled: true, png: false })
                 .await
                 .unwrap();
             client
@@ -2324,7 +2400,7 @@ mod clipboard_test {
                 .block_on(async {
                     wait(|| viewer.clipboard_supported()).await;
                     assert!(!viewer.observe_clipboard(text("not opted in")));
-                    assert!(viewer.set_clipboard(true));
+                    assert!(viewer.set_clipboard_formats(true, test_html));
                     wait(|| viewer.clipboard_active()).await;
                     assert!(!viewer.observe_clipboard(text("client baseline")));
                     assert_eq!(remote.read_text(), Ok(Some(text("server baseline"))));
@@ -2364,6 +2440,40 @@ mod clipboard_test {
                         assert_eq!(incoming, reply);
                         viewer.finish_clipboard(epoch, id, true);
                         assert!(!viewer.observe_clipboard_item(reply));
+                        use foss_rdp_protocol::clipboard_png::{
+                            decode_clipboard_png, encode_clipboard_png, RgbaImage,
+                        };
+                        let pixels = vec![1, 2, 3, 255, 4, 5, 6, 128, 7, 8, 9, 0];
+                        let png = encode_clipboard_png(&RgbaImage {
+                            width: 3,
+                            height: 1,
+                            rgba: pixels.clone(),
+                        })
+                        .unwrap();
+                        viewer.observe_clipboard_png(None);
+                        viewer.observe_clipboard_png(Some(png.clone()));
+                        wait(|| remote.read_png() == Ok(Some(png.clone()))).await;
+                        let received = decode_clipboard_png(&remote.read_png().unwrap().unwrap()).unwrap();
+                        assert_eq!((received.width, received.height), (3, 1));
+                        assert_eq!(received.rgba, pixels);
+                        let mut reply = pixels.clone();
+                        reply[0] = 42;
+                        let png = encode_clipboard_png(&RgbaImage {
+                            width: 3,
+                            height: 1,
+                            rgba: reply.clone(),
+                        })
+                        .unwrap();
+                        assert!(remote.write_png(&png).unwrap());
+                        wait(|| {
+                            viewer.apply_clipboard_png(|bytes| {
+                                let received = decode_clipboard_png(bytes).unwrap();
+                                assert_eq!((received.width, received.height), (3, 1));
+                                assert_eq!(received.rgba, reply);
+                                true
+                            })
+                        })
+                        .await;
                     }
                     assert!(viewer.set_clipboard(false));
                     assert!(!viewer.observe_clipboard(text("after opt-out")));
