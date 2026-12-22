@@ -13,6 +13,9 @@
 
 pub mod audio;
 pub mod clipboard;
+pub mod clipboard_html;
+pub mod clipboard_png;
+pub mod clipboard_transfer;
 pub mod framing;
 pub mod messages;
 

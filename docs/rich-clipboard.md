@@ -1,0 +1,51 @@
+# Rich clipboard and image transfers
+
+This is the implementation plan for the follow-up to plain-text clipboard
+sharing. Existing builds still exchange plain text only.
+
+## Interoperability contract
+
+- Keep `clipboard-text-v1` and its text messages unchanged. Advertise rich
+  formats separately; an older client ignores the new advertisement. Neither
+  endpoint sends new message variants until both explicitly negotiate them.
+- Treat multiple representations of a clipboard selection as one item:
+  `text/plain` plus `text/html` for formatted text, or `image/png` for a picture.
+  Publish the representations together so the destination application can
+  choose the best format. If rich negotiation or validation fails, retain a
+  valid plain-text representation when one exists. Do not invent text for an
+  image-only selection. Files, embedded objects, and RTF are out of scope.
+- Keep transfer state scoped to the current connection and clipboard setting.
+  Never export the initial contents on connect, re-enable, or reconnect;
+  never log payloads; and do not re-export an item applied from the peer.
+- Give metadata and payload independent bounds. For pictures, bound encoded
+  bytes, dimensions, and total decoded pixels before allocating; reject
+  malformed or animated PNG. Avoid sending pictures as JSON arrays of bytes
+  or blocking video behind a full-size clipboard update. Test malformed data
+  with the production validators, not just header parsing.
+- Sanitize HTML with a parser and an allowlist before publishing it to the OS
+  clipboard. Preserve inert formatting and safe links; remove active content,
+  embedded objects, and references that can fetch resources on paste. Do not
+  render inbound HTML in the viewer. Use a maintained PNG decoder rather than
+  implementing one in the transport.
+
+## First vertical slice: X11 and Win32
+
+X11 offers the formats as targets on one `CLIPBOARD` selection, including
+bounded incremental transfers for larger representations. Win32 publishes
+Unicode text, the registered `HTML Format` with byte offsets, and a native
+bitmap representation for consumers that do not request PNG. Transport PNG
+is not a claim that destination apps accept a registered PNG format.
+
+Test separate clipboard owners and consumers on both OS backends, then run a
+real server and viewer session over TCP. In both directions, verify:
+
+1. A rich consumer sees formatting (including a link and a list) and a plain
+   consumer reads the same selection's text.
+2. A picture consumer gets the expected dimensions, alpha, and pixel values.
+3. Text-only peers still connect and paste; invalid rich data does not break
+   video; opting out or reconnecting drops pending data and stale write acks.
+
+Then extend the same contract to AppKit, Wayland data-control, the GNOME Shell
+bridge, and Flutter. Flutter's plain-text clipboard API alone cannot preserve
+multiple formats; use native clipboard integration where supported. Verify
+mobile paste permissions and platform-specific format fallbacks independently.
