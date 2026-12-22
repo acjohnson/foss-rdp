@@ -7,7 +7,8 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk
+gi.require_version("GdkWayland", "4.0")
+from gi.repository import Gdk, GdkWayland, GLib, Gtk
 
 
 app = Gtk.Application(application_id="org.fossrdp.ClipboardProbe")
@@ -47,19 +48,28 @@ def activate(application):
 
         clipboard.read_async([mime], GLib.PRIORITY_DEFAULT, None, finish)
 
-    ready_file = Path(os.environ["XDG_RUNTIME_DIR"]) / "foss-rdp-clipboard-reader-ready"
+    runtime_dir = Path(os.environ["XDG_RUNTIME_DIR"])
+    exported = False
 
-    mapped_file = ready_file.with_name("foss-rdp-clipboard-reader-mapped")
+    def save_handle(_surface, handle, *_args):
+        if not handle:
+            print("GTK could not export its Wayland toplevel", flush=True)
+            application.quit()
+            return
+        temporary = runtime_dir / "foss-rdp-clipboard-reader-handle.tmp"
+        temporary.write_text(handle.removeprefix("wayland:"))
+        temporary.rename(runtime_dir / "foss-rdp-clipboard-reader-handle")
+        print("GTK Wayland parent handle exported", flush=True)
 
     def ready():
-        if window.get_mapped() and not mapped_file.exists():
-            mapped_file.touch()
-            print("GTK Wayland window mapped", flush=True)
-        if not window.is_active():
-            return GLib.SOURCE_CONTINUE
-        if not ready_file.exists():
-            print("GTK Wayland window focused; waiting for portal offer", flush=True)
-            ready_file.touch()
+        nonlocal exported
+        if window.get_mapped() and not exported:
+            exported = True
+            surface = window.get_surface()
+            assert isinstance(surface, GdkWayland.WaylandToplevel)
+            if not surface.export_handle(save_handle, None):
+                application.quit()
+                return GLib.SOURCE_REMOVE
         formats = clipboard.get_formats()
         if not formats.contain_mime_type("text/html"):
             return GLib.SOURCE_CONTINUE

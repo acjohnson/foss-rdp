@@ -1132,12 +1132,13 @@ impl Drop for WaylandCapture {
 pub(crate) fn open_input(
     frame_size: Option<(u32, u32)>,
 ) -> Result<Box<dyn InputInjector>, InputError> {
-    open_input_session(frame_size, false).map(|input| Box::new(input) as Box<dyn InputInjector>)
+    open_input_session(frame_size, false, None).map(|input| Box::new(input) as Box<dyn InputInjector>)
 }
 
 fn open_input_session(
     frame_size: Option<(u32, u32)>,
     require_clipboard: bool,
+    parent: Option<&ashpd::WindowIdentifier>,
 ) -> Result<PortalInput, InputError> {
     use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
     let runtime = portal_runtime().map_err(input_failed)?;
@@ -1190,7 +1191,7 @@ fn open_input_session(
                 .map_err(input_failed)?;
         }
         let response = portal
-            .start(&session, None, Default::default())
+            .start(&session, parent, Default::default())
             .await
             .map_err(input_failed)?
             .response()
@@ -1819,29 +1820,29 @@ mod tests {
         use std::io::Write;
 
         let Some(reader) = std::env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
-            open_input_session(None, true).expect("grant clipboard on RemoteDesktop session");
+            open_input_session(None, true, None).expect("grant clipboard on RemoteDesktop session");
             return;
         };
         let runtime_dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
-        let mapped = runtime_dir.join("foss-rdp-clipboard-reader-mapped");
-        let ready = runtime_dir.join("foss-rdp-clipboard-reader-ready");
+        let handle_file = runtime_dir.join("foss-rdp-clipboard-reader-handle");
         let mut reader = std::process::Command::new("/usr/bin/python3")
             .arg(reader)
             .env("GDK_BACKEND", "wayland")
             .spawn()
             .expect("start independent GTK clipboard reader");
-        // Map the reader before opening the modal dialog so Shell can restore
-        // focus to it when Share dismisses the dialog, without pointer access.
+        // Parent the real consent dialog to the reader's Wayland toplevel.
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !mapped.exists() && Instant::now() < deadline {
+        while !handle_file.exists() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(50));
         }
-        if !mapped.exists() {
+        if !handle_file.exists() {
             let _ = reader.kill();
             let _ = reader.wait();
-            panic!("GTK Wayland reader did not map");
+            panic!("GTK Wayland reader did not export a window handle");
         }
-        let input = match open_input_session(None, true) {
+        let handle = std::fs::read_to_string(handle_file).expect("read Wayland parent handle");
+        let parent = ashpd::WindowIdentifier::from(ashpd::WindowIdentifierType::Wayland(handle));
+        let input = match open_input_session(None, true, Some(&parent)) {
             Ok(input) => input,
             Err(error) => {
                 let _ = reader.kill();
@@ -1858,13 +1859,6 @@ mod tests {
             futures_util::pin_mut!(transfers);
             let formats = ["text/html", "text/plain;charset=utf-8"];
             let result = tokio::time::timeout(Duration::from_secs(20), async {
-                tokio::time::timeout(Duration::from_secs(8), async {
-                    while !ready.exists() {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                })
-                .await
-                .expect("mapped GTK reader did not gain focus after GNOME consent");
                 clipboard
                     .set_selection(
                         &input.session,
