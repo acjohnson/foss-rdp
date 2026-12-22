@@ -470,7 +470,13 @@ pub unsafe extern "C" fn frdp_session_set_rich_clipboard(
     enabled: u8,
 ) -> i32 {
     match unsafe { session.as_ref() } {
-        Some(session) if session.live.set_clipboard_formats(enabled != 0, enabled != 0) => 0,
+        Some(session)
+            if session
+                .live
+                .set_clipboard_formats(enabled != 0, enabled != 0) =>
+        {
+            0
+        }
         _ => -1,
     }
 }
@@ -600,7 +606,11 @@ pub unsafe extern "C" fn frdp_session_take_rich_clipboard(
 #[no_mangle]
 pub unsafe extern "C" fn frdp_clipboard_bytes_free(data: *mut u8, length: usize) {
     if !data.is_null() {
-        unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(data, length))) };
+        unsafe {
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                data, length,
+            )))
+        };
     }
 }
 
@@ -617,8 +627,12 @@ pub unsafe extern "C" fn frdp_session_finish_rich_clipboard(
 ) {
     if let Some(session) = unsafe { session.as_ref() } {
         match kind {
-            1 => session.live.finish_clipboard(generation, delivery_id, written != 0),
-            2 => session.live.finish_clipboard_png(generation, delivery_id, written != 0),
+            1 => session
+                .live
+                .finish_clipboard(generation, delivery_id, written != 0),
+            2 => session
+                .live
+                .finish_clipboard_png(generation, delivery_id, written != 0),
             _ => {}
         }
     }
