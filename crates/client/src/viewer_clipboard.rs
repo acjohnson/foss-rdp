@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 enum Event {
     Local(Option<TextItem>, Option<Option<Vec<u8>>>),
     Remote(u64, u64, bool),
+    RemotePng(u64, u64, bool),
 }
 
 pub struct ViewerClipboard {
@@ -78,6 +79,9 @@ impl ViewerClipboard {
                     Event::Remote(epoch, id, written) => {
                         session.finish_clipboard(epoch, id, written);
                     }
+                    Event::RemotePng(epoch, id, written) => {
+                        session.finish_clipboard_png(epoch, id, written);
+                    }
                     _ => {}
                 }
             }
@@ -96,12 +100,12 @@ impl ViewerClipboard {
         let Some(mut backend) = self.backend.clone() else {
             return;
         };
-        if session.apply_clipboard_png(|bytes| {
-            ClipboardBackend::write_png(&mut backend, bytes).unwrap_or(false)
-        }) {
-            return;
-        }
-        if let Some((epoch, id, text)) = session.take_clipboard_item() {
+        if let Some((epoch, id, png)) = session.take_clipboard_png() {
+            self.worker = Some(std::thread::spawn(move || {
+                let written = ClipboardBackend::write_png(&mut backend, &png).unwrap_or(false);
+                (generation, Event::RemotePng(epoch, id, written))
+            }));
+        } else if let Some((epoch, id, text)) = session.take_clipboard_item() {
             self.worker = Some(std::thread::spawn(move || {
                 let written = backend.write_item(&text).is_ok();
                 (generation, Event::Remote(epoch, id, written))

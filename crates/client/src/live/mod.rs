@@ -66,6 +66,7 @@ struct ViewerClipboard {
     image_enabled: bool,
     image_baseline: Option<Option<Vec<u8>>>,
     pending_png: Option<Vec<u8>>,
+    image_in_flight: Option<(u64, Vec<u8>)>,
     delivery_id: u64,
     in_flight: Option<(u64, TextItem)>,
 }
@@ -262,6 +263,10 @@ impl LiveSession {
                 state.sync.set_local(false);
                 state.pending = None;
                 state.in_flight = None;
+                state.image_enabled = false;
+                state.pending_png = None;
+                state.image_in_flight = None;
+                state.image_baseline = None;
                 self.congested.store(true, Ordering::Release);
             }
             return false;
@@ -273,13 +278,18 @@ impl LiveSession {
             state.image_enabled = false;
             state.image_baseline = None;
             state.pending_png = None;
+            state.image_in_flight = None;
         }
         true
     }
 
     pub fn observe_clipboard_png(&self, png: Option<Vec<u8>>) {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.sync.can_transfer() || !state.image_enabled || state.pending_png.is_some() {
+        if !state.sync.can_transfer()
+            || !state.image_enabled
+            || state.pending_png.is_some()
+            || state.image_in_flight.is_some()
+        {
             return;
         }
         if state.image_baseline.as_ref() == Some(&png) {
@@ -299,19 +309,47 @@ impl LiveSession {
         state.image_baseline = Some(png);
     }
 
-    pub fn apply_clipboard_png(&self, write: impl FnOnce(&[u8]) -> bool) -> bool {
+    /// Reserve an image for an asynchronous platform clipboard write.
+    pub fn take_clipboard_png(&self) -> Option<(u64, u64, Vec<u8>)> {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.sync.can_transfer() || !state.image_enabled {
-            return false;
+        if !state.sync.can_transfer()
+            || !state.image_enabled
+            || state.image_in_flight.is_some()
+            || state.in_flight.is_some()
+        {
+            return None;
         }
-        let Some(bytes) = state.pending_png.take() else {
+        let bytes = state.pending_png.take()?;
+        state.delivery_id = state.delivery_id.wrapping_add(1);
+        let id = state.delivery_id;
+        state.image_in_flight = Some((id, bytes.clone()));
+        Some((state.generation, id, bytes))
+    }
+
+    pub fn finish_clipboard_png(&self, generation: u64, id: u64, written: bool) {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation != generation
+            || state
+                .image_in_flight
+                .as_ref()
+                .is_none_or(|(active, _)| *active != id)
+        {
+            return;
+        }
+        if let Some((_, bytes)) = state.image_in_flight.take() {
+            if written && state.image_enabled && state.sync.can_transfer() {
+                state.image_baseline = Some(Some(bytes));
+            }
+        }
+    }
+
+    pub fn apply_clipboard_png(&self, write: impl FnOnce(&[u8]) -> bool) -> bool {
+        let Some((generation, id, bytes)) = self.take_clipboard_png() else {
             return false;
         };
-        if write(&bytes) {
-            state.image_baseline = Some(Some(bytes));
-            return true;
-        }
-        false
+        let written = write(&bytes);
+        self.finish_clipboard_png(generation, id, written);
+        written
     }
 
     /// Observe text read from the operating system on the viewer thread.
@@ -324,7 +362,7 @@ impl LiveSession {
         let Ok(slot) = self.commands.try_reserve() else {
             return false;
         };
-        if state.in_flight.is_some() {
+        if state.in_flight.is_some() || state.image_in_flight.is_some() {
             return false;
         }
         if let Some(update) = state.sync.observe_item(item) {
@@ -342,7 +380,7 @@ impl LiveSession {
 
     pub fn take_clipboard_item(&self) -> Option<(u64, u64, TextItem)> {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.sync.can_transfer() || state.in_flight.is_some() {
+        if !state.sync.can_transfer() || state.in_flight.is_some() || state.image_in_flight.is_some() {
             return None;
         }
         let text = state.pending.take()?;
@@ -375,7 +413,7 @@ impl LiveSession {
     /// not update the echo-suppression baseline.
     pub fn apply_clipboard(&self, write: impl FnOnce(&ClipboardText) -> bool) -> bool {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.sync.can_transfer() || state.in_flight.is_some() {
+        if !state.sync.can_transfer() || state.in_flight.is_some() || state.image_in_flight.is_some() {
             return false;
         }
         let Some(text) = state.pending.take() else {
@@ -734,6 +772,7 @@ async fn run_connected(
                         state.image_enabled = png && state.sync.can_transfer();
                         state.image_baseline = None;
                         state.pending_png = None;
+                        state.image_in_flight = None;
                         image_receiver.reset();
                         if !enabled { state.pending = None; state.in_flight = None; }
                     }
