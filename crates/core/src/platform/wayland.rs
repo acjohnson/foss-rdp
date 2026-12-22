@@ -1821,7 +1821,7 @@ mod tests {
         use foss_rdp_protocol::clipboard_png::{
             decode_clipboard_png, encode_clipboard_png, RgbaImage,
         };
-        use std::io::{Read, Write};
+        use super::super::clipboard_portal::{read_selection, write_selection};
 
         let Some(reader) = std::env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
             open_input_session(None, true, None).expect("grant clipboard on RemoteDesktop session");
@@ -1910,17 +1910,9 @@ mod tests {
                         "image/png" => &png,
                         _ => panic!("unexpected MIME request: {mime}"),
                     };
-                    let fd = clipboard
-                        .selection_write(&session, serial)
+                    write_selection(&clipboard, &session, serial, payload)
                         .await
-                        .expect("transfer pipe");
-                    std::fs::File::from(OwnedFd::from(fd))
-                        .write_all(payload)
-                        .expect("write transfer");
-                    clipboard
-                        .selection_write_done(&session, serial, true)
-                        .await
-                        .expect("finish transfer");
+                        .expect("serve clipboard transfer");
                     served.insert(mime);
                 };
                 assert!(
@@ -1932,21 +1924,10 @@ mod tests {
                     ("text/plain;charset=utf-8", Some("GTK clipboard")),
                     ("image/png", None),
                 ] {
-                    let fd = clipboard
-                        .selection_read(&gtk_owner, mime)
+                    let limit = expected.map_or(1024, |text| text.len());
+                    let bytes = read_selection(&clipboard, &gtk_owner, mime, limit)
                         .await
-                        .expect("open reverse clipboard transfer");
-                    let len = expected.map_or(1024, |text| text.len()) as u64;
-                    let bytes = tokio::task::spawn_blocking(move || {
-                        let mut bytes = Vec::new();
-                        std::fs::File::from(OwnedFd::from(fd))
-                            .take(len + 1)
-                            .read_to_end(&mut bytes)?;
-                        Ok::<_, std::io::Error>(bytes)
-                    })
-                    .await
-                    .expect("join GTK clipboard read")
-                    .expect("read GTK clipboard payload");
+                        .expect("read GTK clipboard payload");
                     if let Some(expected) = expected {
                         assert_eq!(bytes, expected.as_bytes(), "GTK clipboard {mime}");
                     } else {
