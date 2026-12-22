@@ -1200,6 +1200,11 @@ fn open_input_session(
                 "RemoteDesktop portal did not grant clipboard access".into(),
             ));
         }
+        if require_clipboard && !response.devices().contains(DeviceType::Pointer) {
+            return Err(InputError::Failed(
+                "RemoteDesktop portal did not grant pointer access for the test".into(),
+            ));
+        }
         let stream = response.streams().first().ok_or(InputError::Failed(
             "portal returned no screen streams".into(),
         ))?;
