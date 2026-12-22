@@ -13,6 +13,52 @@ pub enum HtmlFormatError {
     InvalidFragment,
 }
 
+/// Accept a conservative subset of clipboard HTML. Only attribute-free
+/// formatting elements are emitted; other markup is shown as literal text.
+/// This is not a general-purpose HTML sanitizer and does not preserve links.
+pub fn sanitize_fragment(fragment: &str) -> Result<String, HtmlFormatError> {
+    if fragment.len() > MAX_HTML_BYTES {
+        return Err(HtmlFormatError::Oversized);
+    }
+    if fragment.contains('\0') {
+        return Err(HtmlFormatError::InvalidFragment);
+    }
+    const TAGS: &[&str] = &[
+        "b", "strong", "i", "em", "u", "s", "p", "div", "span", "br", "ul", "ol", "li",
+        "blockquote", "pre", "code", "sub", "sup", "h1", "h2", "h3", "h4", "h5", "h6",
+    ];
+    let mut out = String::with_capacity(fragment.len());
+    let mut remaining = fragment;
+    while let Some((text, markup)) = remaining.split_once('<') {
+        out.push_str(text);
+        remaining = markup;
+        // No attributes, comments, raw-text elements, or foreign namespaces.
+        // Looking ahead only a few bytes also avoids repeatedly scanning the
+        // remainder of the input when malformed markup contains many '<'s.
+        let end = markup.bytes().take(16).position(|byte| byte == b'>');
+        if let Some(end) = end {
+            let token = &markup[..end];
+            let name = token.strip_prefix('/').unwrap_or(token);
+            if TAGS.contains(&name) && token != "/br" {
+                out.push('<');
+                out.push_str(token);
+                out.push('>');
+                remaining = &markup[end + 1..];
+                continue;
+            }
+        }
+        out.push_str("&lt;");
+        if out.len() > MAX_HTML_BYTES {
+            return Err(HtmlFormatError::Oversized);
+        }
+    }
+    out.push_str(remaining);
+    if out.len() > MAX_HTML_BYTES {
+        return Err(HtmlFormatError::Oversized);
+    }
+    Ok(out)
+}
+
 fn header(start: usize, end: usize, fragment_start: usize, fragment_end: usize) -> String {
     format!(
         "Version:1.0\r\nStartHTML:{start:010}\r\nEndHTML:{end:010}\r\n\
@@ -113,6 +159,21 @@ pub fn decode_win32_html(data: &[u8]) -> Result<&str, HtmlFormatError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitizer_only_emits_inert_attribute_free_tags() {
+        let input = "<b>bold &amp; italic <i>yes</i></b><img src=x onerror=y><script>x</script>";
+        let output = sanitize_fragment(input).unwrap();
+        assert_eq!(
+            output,
+            "<b>bold &amp; italic <i>yes</i></b>&lt;img src=x onerror=y>&lt;script>x&lt;/script>"
+        );
+        assert_eq!(sanitize_fragment(&output).unwrap(), output);
+        assert_eq!(
+            sanitize_fragment(&"<".repeat(MAX_HTML_BYTES)),
+            Err(HtmlFormatError::Oversized)
+        );
+    }
 
     #[test]
     fn offsets_are_bytes_and_nul_is_not_part_of_fragment() {

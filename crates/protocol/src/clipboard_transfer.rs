@@ -295,7 +295,10 @@ mod tests {
         let parts = [(Format::Png, image.as_slice())];
         let mut messages = outgoing(12, &parts).unwrap();
         let mut receiver = Receiver::default();
-        assert!(receiver.receive(messages.next().unwrap()).unwrap().is_none());
+        assert!(receiver
+            .receive(messages.next().unwrap())
+            .unwrap()
+            .is_none());
         for (expected_offset, expected_len) in [(0, MAX_CHUNK_BYTES), (MAX_CHUNK_BYTES, 1)] {
             let message = messages.next().unwrap();
             assert!(matches!(&message, Transfer::Chunk { offset, bytes, .. }
@@ -305,7 +308,10 @@ mod tests {
         let item = receiver.receive(messages.next().unwrap()).unwrap().unwrap();
         assert!(messages.next().is_none());
         drop(messages);
-        assert_eq!(item.into_parts().collect::<Vec<_>>(), vec![(Format::Png, image)]);
+        assert_eq!(
+            item.into_parts().collect::<Vec<_>>(),
+            vec![(Format::Png, image)]
+        );
     }
 
     #[test]
