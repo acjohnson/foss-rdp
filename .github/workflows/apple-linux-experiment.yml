@@ -89,13 +89,14 @@ jobs:
         with:
           key: darling-cross-ffi
 
-      - name: Install pinned Darling and cross-compiler headers
+      - name: Install pinned Darling GUI frameworks and cross-compiler headers
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p experiment-results
           set -o pipefail
-          bash scripts/apple/install-darling.sh "$RUNNER_TEMP/darling-install" 2>&1 | tee experiment-results/install.log
+          # The real desktop FFI library links AppKit for native clipboard support.
+          bash scripts/apple/install-darling.sh "$RUNNER_TEMP/darling-install" gui nightly 2>&1 | tee experiment-results/install.log
           sudo apt-get install -y libc++-18-dev libc++abi-18-dev llvm-18
           python3 -m venv "$RUNNER_TEMP/zig-headers"
           "$RUNNER_TEMP/zig-headers/bin/pip" install --require-hashes -r scripts/apple/requirements.txt
