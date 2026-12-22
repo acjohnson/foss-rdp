@@ -38,6 +38,7 @@ cleanup() {
     status=$?
     if ((status != 0)); then
         tail -n 15 "$XDG_RUNTIME_DIR/compositor.log" >&2
+        grep -E "Foss RDP clipboard:|Extension foss-rdp-clipboard" "$XDG_RUNTIME_DIR/compositor.log" | tail -6 >&2 || true
     fi
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true

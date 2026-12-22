@@ -52,6 +52,7 @@ jobs:
                 api=$(apt-cache search --names-only "^libmutter-[0-9]+-dev$" | cut -d" " -f1 | sort -V | tail -1)
                 test -n "$api"
                 extras=(gnome-shell libglib2.0-bin dconf-gsettings-backend xwayland "$api" gcc pkg-config gobject-introspection)
+                if apt-cache show gir1.2-girepository-3.0 >/dev/null 2>&1; then extras+=(gir1.2-girepository-3.0); fi
               fi
               apt-get install -y -qq --no-install-recommends "$COMPOSITOR_PACKAGE" dbus-daemon \
                 "${extras[@]}" wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 libcap2-bin xvfb xauth \

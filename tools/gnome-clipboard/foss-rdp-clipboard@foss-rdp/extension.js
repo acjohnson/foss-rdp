@@ -58,13 +58,26 @@ let richSource = null;
 const nativePath = Gio.File.new_for_uri(import.meta.url).get_parent().get_child('native').get_path();
 if (GLib.file_test(`${nativePath}/FossClipboard-1.0.typelib`, GLib.FileTest.IS_REGULAR)) {
     try {
-        const {default: GIRepository} = await import('gi://GIRepository?version=2.0');
-        GIRepository.Repository.prepend_search_path(nativePath);
-        GIRepository.Repository.prepend_library_path(nativePath);
+        // Newer GJS uses GLib's GIRepository 3.0 default instance. Older
+        // GNOME Shell releases use the static GIRepository 2.0 path API.
+        let repository;
+        try {
+            const {default: GIRepository} = await import('gi://GIRepository?version=3.0');
+            repository = GIRepository.Repository.dup_default();
+        } catch (_) {
+            const {default: GIRepository} = await import('gi://GIRepository?version=2.0');
+            repository = GIRepository.Repository;
+        }
+        repository.prepend_search_path(nativePath);
+        repository.prepend_library_path(nativePath);
         const {default: FossClipboard} = await import('gi://FossClipboard?version=1.0');
+        if (typeof FossClipboard.rich_source_new !== 'function')
+            throw new Error('native selection constructor unavailable');
         richSource = FossClipboard.rich_source_new;
-    } catch (_) {
-        // Text and PNG remain available if the installed module does not match Shell.
+        console.info('Foss RDP clipboard: native HTML selection source loaded');
+    } catch (error) {
+        // Module load errors do not contain any clipboard data.
+        console.warn(`Foss RDP clipboard: native HTML selection source unavailable: ${error.message}`);
     }
 }
 
@@ -149,10 +162,11 @@ export default class ClipboardExtension extends Extension {
         });
         const input = connection.get_input_stream();
         const output = connection.get_output_stream();
+        let op;
         try {
             const header = await readExact(input, 5, cancel);
             const length = new DataView(header.buffer).getUint32(1);
-            const op = header[0];
+            op = header[0];
             const limit = op === 4 || op === 5 ? PNG_LIMIT : op === 7 ? 2 * LIMIT + 4 : LIMIT;
             if (length > limit || (op !== 2 && op !== 5 && op !== 7 && length !== 0)) {
                 await reply(output, ERROR, cancel);
@@ -257,7 +271,9 @@ export default class ClipboardExtension extends Extension {
                 break;
             }
         } catch (_) {
-            // Clipboard values are never logged, including on invalid input.
+            // Clipboard values and exception text are never logged here.
+            if ((op === 6 || op === 7) && !cancel.is_cancelled())
+                console.warn(`Foss RDP clipboard: HTML operation ${op} failed`);
             if (!cancel.is_cancelled()) {
                 try {
                     await reply(output, ERROR, cancel);
