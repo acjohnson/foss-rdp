@@ -296,7 +296,10 @@ pub(super) fn write(text: &ClipboardText) -> Result<(), ()> {
 pub(super) fn write_html(text: &ClipboardText, html: &str) -> Result<(), ()> {
     let fragment = sanitize_fragment(html).map_err(|_| ())?;
     let data = encode_win32_html(&fragment).map_err(|_| ())?;
-    write_formats(text, Some((registered_format("HTML Format")?, allocate(&data)?)))
+    write_formats(
+        text,
+        Some((registered_format("HTML Format")?, allocate(&data)?)),
+    )
 }
 
 fn write_formats(text: &ClipboardText, html: Option<(u32, OwnedMemory)>) -> Result<(), ()> {
