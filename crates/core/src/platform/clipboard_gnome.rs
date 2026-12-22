@@ -15,15 +15,19 @@ impl GnomeClipboard {
         let display = std::env::var_os("WAYLAND_DISPLAY")?;
         let display = Path::new(&display).file_name()?.to_str()?;
         if !display.starts_with("wayland-")
-            || !display.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+            || !display
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
         {
             return None;
         }
         // SAFETY: geteuid has no arguments or memory requirements.
         let uid = unsafe { libc::geteuid() };
         let permissions = runtime.symlink_metadata().ok()?;
-        if !runtime.is_absolute() || !permissions.is_dir()
-            || permissions.uid() != uid || permissions.mode() & 0o077 != 0
+        if !runtime.is_absolute()
+            || !permissions.is_dir()
+            || permissions.uid() != uid
+            || permissions.mode() & 0o077 != 0
         {
             return None;
         }
@@ -33,7 +37,11 @@ impl GnomeClipboard {
             return None;
         }
         let clipboard = Self(path);
-        clipboard.request(0, &[]).ok()??.is_empty().then_some(clipboard)
+        clipboard
+            .request(0, &[])
+            .ok()??
+            .is_empty()
+            .then_some(clipboard)
     }
 
     fn request(&self, op: u8, text: &[u8]) -> Result<Option<Vec<u8>>, ()> {
@@ -62,7 +70,9 @@ impl GnomeClipboard {
 
     pub(super) fn read(&self) -> Result<Option<ClipboardText>, ()> {
         Ok(self.request(1, &[])?.and_then(|data| {
-            String::from_utf8(data).ok().and_then(|text| ClipboardText::try_from(text).ok())
+            String::from_utf8(data)
+                .ok()
+                .and_then(|text| ClipboardText::try_from(text).ok())
         }))
     }
 

@@ -48,7 +48,7 @@ jobs:
             -w /work debian:forky-slim bash -euc '
               apt-get update -qq
               extras=()
-              if [[ "$DESKTOP" == gnome ]]; then extras=(gnome-shell libglib2.0-bin); fi
+              if [[ "$DESKTOP" == gnome ]]; then extras=(gnome-shell libglib2.0-bin dconf-gsettings-backend); fi
               apt-get install -y -qq --no-install-recommends "$COMPOSITOR_PACKAGE" dbus-daemon \
                 "${extras[@]}" wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 libcap2-bin xvfb xauth \
                 >/tmp/clipboard-apt.log 2>&1 || { tail -n 14 /tmp/clipboard-apt.log; exit 1; }
@@ -63,6 +63,9 @@ jobs:
               if [[ "$DESKTOP" == gnome ]]; then
                 mkdir -p /run/dbus
                 dbus-daemon --system --fork
+                # No logind is running in this container. Let Shell select its
+                # supported headless session fallback instead of auto-starting it.
+                if [[ -d /run/systemd/seats ]]; then rmdir /run/systemd/seats; fi
                 dpkg-query -W gnome-shell
                 runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome
                 exec runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome-bridge

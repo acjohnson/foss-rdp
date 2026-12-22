@@ -80,6 +80,10 @@ require local Screen Recording and Accessibility permissions, respectively.
   `--max-video-size 1920x1200` to request a smaller coded frame. Higher `--fps` settings
   are targets, not guaranteed delivered frame rates. See [M4 measurements](M4.md)
   and [Linux native GL viewer rendering](docs/rust-native-gl.md).
+- **Clipboard.** Plain-text sharing is off by default. Set
+  `FOSS_RDP_SERVER_CLIPBOARD=1` on a trusted host, then use the Flutter clipboard
+  button or **Left Ctrl + Left Alt + B** in the Rust viewer. GNOME Wayland needs
+  the bundled opt-in Shell extension. See the [clipboard guide](docs/clipboard.md).
 - **Audio.** Linux system-output audio is on by default in supported Rust and
   Flutter sessions via PulseAudio or PipeWire-Pulse. Mute in the viewer or use
   server `--no-audio`. It is best-effort, not a lip-sync guarantee. See

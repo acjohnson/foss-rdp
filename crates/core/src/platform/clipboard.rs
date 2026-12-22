@@ -29,7 +29,10 @@ impl SystemClipboard {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                 return super::clipboard_wayland::WaylandClipboard::new()
                     .map(|clipboard| Self(Backend::Wayland(clipboard)))
-                    .or_else(|| super::clipboard_gnome::GnomeClipboard::detect().map(|clipboard| Self(Backend::Gnome(clipboard))));
+                    .or_else(|| {
+                        super::clipboard_gnome::GnomeClipboard::detect()
+                            .map(|clipboard| Self(Backend::Gnome(clipboard)))
+                    });
             }
             if std::env::var_os("DISPLAY").is_some() {
                 return super::clipboard_x11::X11Clipboard::new()
