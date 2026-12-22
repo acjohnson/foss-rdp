@@ -75,6 +75,24 @@ impl SystemClipboard {
 
 #[cfg(target_os = "linux")]
 impl SystemClipboard {
+    pub fn read_png(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        match &self.0 {
+            Backend::X11(clipboard) => clipboard
+                .read_png()
+                .map_err(|()| std::io::Error::other("could not read X11 clipboard PNG")),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn write_png(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match &self.0 {
+            Backend::X11(clipboard) => clipboard
+                .write_png(data)
+                .map_err(|()| std::io::Error::other("could not write X11 clipboard PNG")),
+            _ => Err(std::io::ErrorKind::Unsupported.into()),
+        }
+    }
+
     /// Read HTML when the active backend supports a rich selection.
     pub fn read_html(&mut self) -> std::io::Result<Option<(ClipboardText, String)>> {
         match &self.0 {
@@ -235,5 +253,30 @@ mod tests {
         let empty = ClipboardText::try_from(String::new()).unwrap();
         first.write(&empty).expect("write empty X11 clipboard text");
         assert_eq!(second.read(), Ok(Some(empty)));
+        use foss_rdp_protocol::clipboard_png::{
+            decode_clipboard_png, encode_clipboard_png, RgbaImage,
+        };
+        let mut value = 0x1234_5678u32;
+        let mut pixels = Vec::with_capacity(128 * 128 * 4);
+        for _ in 0..128 * 128 {
+            value ^= value << 13;
+            value ^= value >> 17;
+            value ^= value << 5;
+            pixels.extend(value.to_le_bytes());
+        }
+        pixels[..12].copy_from_slice(&[10, 20, 30, 255, 50, 60, 70, 128, 80, 90, 100, 0]);
+        let image = RgbaImage {
+            width: 128,
+            height: 128,
+            rgba: pixels,
+        };
+        let png = encode_clipboard_png(&image).unwrap();
+        assert!(png.len() > 32 * 1024);
+        second.write_png(&png).expect("claim X11 PNG selection");
+        assert_eq!(first.read(), Ok(None));
+        let bytes = first.read_png().unwrap().unwrap();
+        let result = decode_clipboard_png(&bytes).unwrap();
+        assert_eq!((result.width, result.height), (image.width, image.height));
+        assert_eq!(result.rgba, image.rgba);
     }
 }
