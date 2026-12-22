@@ -36,6 +36,10 @@ stage 'Install Android 35 emulator image' 8m "$tools/sdkmanager" --install emula
 stage 'Generate production clipboard probe shell' 3m \
     bash "$root/scripts/mobile/prepare-clipboard-probe.sh" android "$work/app"
 stage 'Build probe APK' 12m bash -c 'cd "$1" && flutter build apk --debug' _ "$work/app"
+stage 'Generate the independent paste consumer' 3m \
+    bash "$root/scripts/mobile/prepare-clipboard-probe.sh" android "$work/peer" clipboard_peer
+stage 'Build the independent consumer APK' 8m \
+    bash -c 'cd "$1" && flutter build apk --debug' _ "$work/peer"
 # Keep avdmanager and the emulator on one explicit storage directory.
 export ANDROID_USER_HOME="$work/android-user"
 export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
@@ -71,13 +75,29 @@ done
 [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]
 stage 'Unlock the emulator' 30s adb shell input keyevent 82
 stage 'Install probe APK' 1m adb install "$work/app/build/app/outputs/flutter-apk/app-debug.apk"
-timeout 15 adb logcat -c
-stage 'Launch clipboard probe' 1m adb shell am start -W -n org.fossrdp.clipboard_probe/.MainActivity
-for _ in $(seq 1 50); do
-    log=$(timeout 10 adb logcat -d -s flutter AndroidRuntime)
-    if grep -F 'FOSS_MOBILE_CLIPBOARD_FAIL' <<< "$log"; then exit 1; fi
-    if grep -F 'FOSS_MOBILE_CLIPBOARD_PASS' <<< "$log"; then exit 0; fi
-    sleep 1
-done
-printf '%s\n' "$log" >&2
-exit 1
+stage 'Install independent consumer APK' 1m adb install "$work/peer/build/app/outputs/flutter-apk/app-debug.apk"
+
+run_probe() {
+    local package=$1 route=$2 log
+    timeout 15 adb logcat -c
+    stage "Launch $package $route" 1m adb shell am start -W -n "$package/.MainActivity" --es route "$route"
+    for _ in $(seq 1 50); do
+        log=$(timeout 10 adb logcat -d -s flutter AndroidRuntime)
+        if grep -F 'FOSS_MOBILE_CLIPBOARD_FAIL' <<< "$log"; then return 1; fi
+        if grep -F 'FOSS_MOBILE_CLIPBOARD_PASS' <<< "$log"; then return 0; fi
+        sleep 1
+    done
+    printf '%s\n' "$log" >&2
+    return 1
+}
+
+writer=org.fossrdp.clipboard_probe
+peer=org.fossrdp.clipboard_peer
+run_probe "$writer" /writer-html
+run_probe "$peer" /peer-html
+# Kill only the consumer before the next read. Keep the source app available
+# throughout PNG paste so Android can open its granted content-provider URI.
+stage 'Restart writer for the PNG fixture' 30s adb shell am force-stop "$writer"
+run_probe "$writer" /
+stage 'Restart independent consumer' 30s adb shell am force-stop "$peer"
+run_probe "$peer" /peer-png

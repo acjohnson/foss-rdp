@@ -27,6 +27,17 @@ Future<void> _run() async {
   final formatted = Uint8List.fromList([
     1, 0, 0, 0, plainBytes.length, ...plainBytes, ...utf8.encode(html),
   ]);
+  final route = ui.PlatformDispatcher.instance.defaultRouteName;
+  if (route == '/peer-html') {
+    final read = await _readWhenFocused();
+    _require(read != null && _equal(read, formatted), 'cross-app HTML and fallback');
+    return;
+  }
+  if (route == '/peer-png') {
+    final read = await _readWhenFocused();
+    await _verifyPng(read);
+    return;
+  }
   // Android may not have window focus by the first Flutter frame.
   var written = false;
   for (var i = 0; i < 40 && !written; i++) {
@@ -36,11 +47,25 @@ Future<void> _run() async {
   _require(written, 'write native HTML and fallback');
   final read = await _clipboard.invokeMethod<Uint8List>('read');
   _require(read != null && _equal(read, formatted), 'read native HTML and fallback');
+  if (route == '/writer-html') return;
 
   final png = base64.decode(_fixture);
   final imageItem = Uint8List.fromList([2, ...png]);
   _require(await _clipboard.invokeMethod<bool>('write', imageItem) == true, 'write native PNG');
-  final pasted = await _clipboard.invokeMethod<Uint8List>('read');
+  await _verifyPng(await _clipboard.invokeMethod<Uint8List>('read'));
+}
+
+Future<Uint8List?> _readWhenFocused() async {
+  for (var i = 0; i < 40; i++) {
+    final data = await _clipboard.invokeMethod<Uint8List>('read');
+    if (data != null && data.isNotEmpty) return data;
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+  }
+  return null;
+}
+
+Future<void> _verifyPng(Uint8List? pasted) async {
+  final imageItem = Uint8List.fromList([2, ...base64.decode(_fixture)]);
   // Exact bytes preserve the source RGB even at alpha zero. Image APIs that
   // premultiply color can legitimately lose those otherwise invisible values.
   _require(pasted != null && _equal(pasted, imageItem), 'native PNG bytes changed');

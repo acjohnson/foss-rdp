@@ -3,6 +3,7 @@
 set -euo pipefail
 platform=${1:?usage: prepare-clipboard-probe.sh android|ios DIR}
 output=${2:?output directory is required}
+project=${3:-clipboard_probe}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 case "$platform" in
     android) language=(--android-language kotlin) ;;
@@ -10,7 +11,7 @@ case "$platform" in
     *) exit 2 ;;
 esac
 flutter create --platforms="$platform" "${language[@]}" --org org.fossrdp \
-    --project-name clipboard_probe "$output"
+    --project-name "$project" "$output"
 cp "$root/flutter/tool/mobile_clipboard_probe.dart" "$output/lib/main.dart"
 if [[ "$platform" == android ]]; then
     mkdir -p "$output/tool/android"
