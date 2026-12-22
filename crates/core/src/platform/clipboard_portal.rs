@@ -6,9 +6,59 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::Duration;
 
 use ashpd::desktop::{clipboard::Clipboard, remote_desktop::RemoteDesktop, Session};
+use foss_rdp_protocol::clipboard::{ClipboardText, TextItem, MAX_TEXT_BYTES};
+use foss_rdp_protocol::clipboard_html::sanitize_fragment;
+use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, MAX_PNG_BYTES};
 use tokio::io::unix::AsyncFd;
 
 const DEADLINE: Duration = Duration::from_secs(3);
+
+pub(super) const TEXT: &str = "text/plain;charset=utf-8";
+pub(super) const HTML: &str = "text/html";
+pub(super) const PNG: &str = "image/png";
+const TEXT_MIMES: [&str; 3] = [TEXT, "text/plain", "UTF8_STRING"];
+
+/// Read only representations the local owner actually advertised. Invalid
+/// HTML does not suppress its plain fallback, and an image is never treated
+/// as an empty text selection.
+pub(super) async fn read_item(
+    clipboard: &Clipboard,
+    session: &Session<RemoteDesktop>,
+    advertised: &[String],
+) -> Result<Option<TextItem>, ()> {
+    let Some(mime) = TEXT_MIMES
+        .into_iter()
+        .find(|mime| advertised.iter().any(|offered| offered == mime))
+    else {
+        return Ok(None);
+    };
+    let plain = read_selection(clipboard, session, mime, MAX_TEXT_BYTES).await?;
+    let text = ClipboardText::try_from(String::from_utf8(plain).map_err(|_| ())?).map_err(|_| ())?;
+    let html = if advertised.iter().any(|offered| offered == HTML) {
+        read_selection(clipboard, session, HTML, MAX_TEXT_BYTES)
+            .await
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|html| sanitize_fragment(&html).ok())
+            .and_then(|html| ClipboardText::try_from(html).ok())
+    } else {
+        None
+    };
+    Ok(Some(TextItem { text, html }))
+}
+
+pub(super) async fn read_png(
+    clipboard: &Clipboard,
+    session: &Session<RemoteDesktop>,
+    advertised: &[String],
+) -> Result<Option<Vec<u8>>, ()> {
+    if !advertised.iter().any(|offered| offered == PNG) {
+        return Ok(None);
+    }
+    let bytes = read_selection(clipboard, session, PNG, MAX_PNG_BYTES).await?;
+    decode_clipboard_png(&bytes).map_err(|_| ())?;
+    Ok(Some(bytes))
+}
 
 fn nonblocking(fd: OwnedFd) -> io::Result<AsyncFd<File>> {
     // SAFETY: fd owns a live descriptor for the duration of both calls.
@@ -55,7 +105,7 @@ async fn write_pipe(fd: OwnedFd, mut bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) async fn read_selection(
+async fn read_selection(
     clipboard: &Clipboard,
     session: &Session<RemoteDesktop>,
     mime: &str,

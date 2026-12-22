@@ -1816,7 +1816,9 @@ mod tests {
     #[test]
     #[ignore = "requires an authorized GNOME Wayland RemoteDesktop session"]
     fn remote_desktop_portal_grants_clipboard() {
-        use super::super::clipboard_portal::{read_selection, write_selection};
+        use super::super::clipboard_portal::{
+            read_item, read_png, write_selection, HTML, PNG, TEXT,
+        };
         use ashpd::desktop::clipboard::{Clipboard, SetSelectionOptions};
         use ashpd::desktop::remote_desktop::RemoteDesktop;
         use foss_rdp_protocol::clipboard_png::{
@@ -1874,7 +1876,7 @@ mod tests {
                 .await
                 .expect("subscribe to clipboard owner changes");
             futures_util::pin_mut!(owners);
-            let formats = ["text/html", "text/plain;charset=utf-8", "image/png"];
+            let formats = [HTML, TEXT, PNG];
             let result = tokio::time::timeout(Duration::from_secs(20), async {
                 clipboard
                     .set_selection(
@@ -1885,7 +1887,7 @@ mod tests {
                     .expect("offer HTML, plain text, and PNG on one selection");
 
                 let mut served = std::collections::HashSet::new();
-                let gtk_owner = loop {
+                let (gtk_owner, gtk_formats) = loop {
                     assert!(
                         reader.try_wait().expect("reader status").is_none(),
                         "GTK peer exited before copying"
@@ -1897,7 +1899,7 @@ mod tests {
                             if owner.session_is_owner() == Some(false)
                                 && formats.iter().all(|mime| owner.mime_types().iter().any(|offered| offered == mime))
                             {
-                                break session;
+                                break (session, owner.mime_types().to_vec());
                             }
                             continue;
                         }
@@ -1905,9 +1907,9 @@ mod tests {
                     };
                     eprintln!("GTK clipboard request {serial}: {mime}");
                     let payload = match mime.as_str() {
-                        "text/html" => b"<b>Portal clipboard</b>".as_slice(),
-                        "text/plain;charset=utf-8" => b"Portal clipboard".as_slice(),
-                        "image/png" => &png,
+                        HTML => b"<b>Portal clipboard</b>".as_slice(),
+                        TEXT => b"Portal clipboard".as_slice(),
+                        PNG => &png,
                         _ => panic!("unexpected MIME request: {mime}"),
                     };
                     write_selection(&clipboard, &session, serial, payload)
@@ -1919,24 +1921,23 @@ mod tests {
                     formats.iter().all(|mime| served.contains(*mime)),
                     "GTK did not request each advertised MIME type: {served:?}"
                 );
-                for (mime, expected) in [
-                    ("text/html", Some("<i>GTK clipboard</i>")),
-                    ("text/plain;charset=utf-8", Some("GTK clipboard")),
-                    ("image/png", None),
-                ] {
-                    let limit = expected.map_or(1024, |text| text.len());
-                    let bytes = read_selection(&clipboard, &gtk_owner, mime, limit)
-                        .await
-                        .expect("read GTK clipboard payload");
-                    if let Some(expected) = expected {
-                        assert_eq!(bytes, expected.as_bytes(), "GTK clipboard {mime}");
-                    } else {
-                        let image = decode_clipboard_png(&bytes).expect("decode GTK clipboard PNG");
-                        assert_eq!((image.width, image.height), (2, 1));
-                        assert_eq!(image.rgba, [33, 44, 55, 0, 100, 110, 120, 128]);
-                    }
-                    eprintln!("Portal read GTK Wayland {mime}");
-                }
+                let item = read_item(&clipboard, &gtk_owner, &gtk_formats)
+                    .await
+                    .expect("read GTK rich text")
+                    .expect("GTK offered text");
+                assert_eq!(String::from(item.text), "GTK clipboard");
+                assert_eq!(
+                    String::from(item.html.expect("GTK offered HTML")),
+                    "<i>GTK clipboard</i>"
+                );
+                let bytes = read_png(&clipboard, &gtk_owner, &gtk_formats)
+                    .await
+                    .expect("read GTK PNG")
+                    .expect("GTK offered PNG");
+                let image = decode_clipboard_png(&bytes).expect("decode GTK clipboard PNG");
+                assert_eq!((image.width, image.height), (2, 1));
+                assert_eq!(image.rgba, [33, 44, 55, 0, 100, 110, 120, 128]);
+                eprintln!("Portal verified GTK Wayland plain text, HTML, and PNG");
                 std::fs::write(runtime_dir.join("foss-rdp-clipboard-reverse-verified"), [])
                     .expect("signal GTK reader to exit");
                 while reader.try_wait().expect("reader status").is_none() {
