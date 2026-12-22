@@ -14,6 +14,14 @@ flutter create --platforms="$platform" "${language[@]}" --org org.fossrdp \
     --project-name "$project" "$output"
 cp "$root/flutter/tool/mobile_clipboard_probe.dart" "$output/lib/main.dart"
 if [[ "$platform" == android ]]; then
+    # Flutter's plugin adds its own Maven repository for engine artifacts.
+    # Don't query Google Maven or Central for io.flutter: a 429 from a repo
+    # that doesn't host those artifacts can abort resolution before fallback.
+    gradle="$output/android/build.gradle.kts"
+    for repository in google mavenCentral; do
+        grep -Eq "^[[:space:]]*$repository\\(\\)[[:space:]]*$" "$gradle"
+        sed -i -E "s/^([[:space:]]*)$repository\\(\\)[[:space:]]*$/\\1$repository { content { excludeGroup(\"io.flutter\") } }/" "$gradle"
+    done
     mkdir -p "$output/tool/android"
     cp "$root/flutter/tool/install_android_clipboard.py" "$output/tool/"
     cp "$root/flutter/tool/android/MainActivity.kt.in" "$output/tool/android/"

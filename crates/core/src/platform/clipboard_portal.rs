@@ -18,7 +18,9 @@ fn nonblocking(fd: OwnedFd) -> io::Result<AsyncFd<File>> {
     {
         return Err(io::Error::last_os_error());
     }
-    AsyncFd::new(File::from(fd))
+    // SAFETY: File owns the descriptor; its identity is stable until AsyncFd
+    // deregisters it, and this wrapper never closes or replaces it in place.
+    unsafe { AsyncFd::register(File::from(fd)) }.map_err(io::Error::from)
 }
 
 async fn read_pipe(fd: OwnedFd, limit: usize) -> io::Result<Vec<u8>> {
