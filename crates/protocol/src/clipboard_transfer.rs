@@ -39,7 +39,7 @@ pub struct Representation {
 }
 
 /// Ordered messages within one negotiated clipboard transfer.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum Transfer {
     Begin {
@@ -50,11 +50,43 @@ pub enum Transfer {
         id: u64,
         format: Format,
         offset: u32,
+        #[serde(deserialize_with = "bounded_chunk")]
         bytes: Vec<u8>,
     },
     Finish {
         id: u64,
     },
+}
+
+fn bounded_chunk<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct ChunkVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ChunkVisitor {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "an array of at most {MAX_CHUNK_BYTES} bytes")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MAX_CHUNK_BYTES));
+            while let Some(byte) = seq.next_element()? {
+                if bytes.len() == MAX_CHUNK_BYTES {
+                    return Err(serde::de::Error::invalid_length(MAX_CHUNK_BYTES + 1, &self));
+                }
+                bytes.push(byte);
+            }
+            Ok(bytes)
+        }
+    }
+
+    deserializer.deserialize_seq(ChunkVisitor)
 }
 
 impl std::fmt::Debug for Transfer {
@@ -211,6 +243,23 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deserialization_rejects_oversized_chunks() {
+        for len in [MAX_CHUNK_BYTES, MAX_CHUNK_BYTES + 1] {
+            let message = Transfer::Chunk {
+                id: 1,
+                format: Format::Png,
+                offset: 0,
+                bytes: vec![255; len],
+            };
+            let wire = serde_json::to_vec(&message).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Transfer>(&wire).is_ok(),
+                len == MAX_CHUNK_BYTES
+            );
+        }
+    }
 
     #[test]
     fn serialized_transfers_publish_only_on_finish() {
