@@ -93,6 +93,16 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json -- --include-ignored
 
+      - name: Test rich clipboard paste across two native X11 desktops
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s '-screen 0 640x480x24 -noreset' bash -c '
+            export FOSS_RDP_TEST_VIEWER_X11_DISPLAY="$DISPLAY"
+            xvfb-run -a -s "-screen 0 640x480x24 -noreset" \
+              python3 scripts/cargo-diagnostics.py cargo test -p foss-rdp-server \
+              --message-format=json production_server_and_viewer_paste_rich_selections_on_two_x11_displays -- --ignored
+          '
+
       - name: Rust software decode and native YUV GL reference
         if: runner.os == 'Linux'
         env:

@@ -31,12 +31,16 @@ enum Command {
 pub(super) struct X11Clipboard(SyncSender<Command>);
 impl X11Clipboard {
     pub(super) fn new() -> Option<Self> {
+        Self::for_display(None)
+    }
+
+    pub(super) fn for_display(display: Option<String>) -> Option<Self> {
         let (sender, commands) = mpsc::sync_channel(1);
         let (ready, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("foss-rdp-x11-clipboard".into())
             .spawn(move || {
-                let Ok(mut clipboard) = Selection::connect() else {
+                let Ok(mut clipboard) = Selection::connect(display.as_deref()) else {
                     return;
                 };
                 if ready.send(()).is_ok() {
@@ -111,8 +115,8 @@ struct Selection {
 }
 
 impl Selection {
-    fn connect() -> Result<Self, ()> {
-        let (conn, screen) = x11rb::connect(None).map_err(|_| ())?;
+    fn connect(display: Option<&str>) -> Result<Self, ()> {
+        let (conn, screen) = x11rb::connect(display).map_err(|_| ())?;
         let root = conn.setup().roots[screen].root;
         let window = window(&conn, root)?;
         let atom = |name: &[u8]| -> Result<Atom, ()> {

@@ -21,8 +21,12 @@ pub struct ViewerClipboard {
 
 impl ViewerClipboard {
     pub fn new(allow: bool) -> Self {
+        Self::with_backend(allow.then(SystemClipboard::detect).flatten())
+    }
+
+    pub fn with_backend(backend: Option<SystemClipboard>) -> Self {
         Self {
-            backend: allow.then(SystemClipboard::detect).flatten(),
+            backend,
             wanted: true,
             enabled: false,
             generation: 0,

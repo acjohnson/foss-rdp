@@ -22,6 +22,13 @@ enum Backend {
 }
 
 impl SystemClipboard {
+    /// Open the X11 selection on an explicit display instead of inheriting it.
+    #[cfg(target_os = "linux")]
+    pub fn for_x11_display(display: &str) -> Option<Self> {
+        super::clipboard_x11::X11Clipboard::for_display(Some(display.to_owned()))
+            .map(|clipboard| Self(Backend::X11(clipboard)))
+    }
+
     /// Detect a usable desktop clipboard backend without reading clipboard contents.
     pub fn detect() -> Option<Self> {
         #[cfg(target_os = "linux")]

@@ -2273,6 +2273,154 @@ mod clipboard_test {
     }
 
     #[tokio::test]
+    #[ignore = "requires two isolated X11 displays"]
+    async fn production_server_and_viewer_paste_rich_selections_on_two_x11_displays() {
+        use foss_rdp_client::viewer_clipboard::ViewerClipboard;
+        use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, encode_clipboard_png, RgbaImage};
+        use platform::clipboard::SystemClipboard;
+
+        let Ok(viewer_display) = env::var("FOSS_RDP_TEST_VIEWER_X11_DISPLAY") else {
+            return;
+        };
+        let server_display = env::var("DISPLAY").unwrap();
+        assert_ne!(server_display, viewer_display);
+        let mut remote = SystemClipboard::for_x11_display(&server_display).unwrap();
+        let mut local = SystemClipboard::for_x11_display(&viewer_display).unwrap();
+        let local_backend = SystemClipboard::for_x11_display(&viewer_display).unwrap();
+        remote.write_text(&text("server baseline")).unwrap();
+        local.write_text(&text("viewer baseline")).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let cli::Action::Run(config) = cli::parse_args(
+                ["--fps", "10", "--no-input", "--capture-backend", "x11"]
+                    .into_iter()
+                    .map(str::to_owned),
+                |_| None,
+            )
+            .unwrap() else {
+                panic!("expected server configuration")
+            };
+            handle_client_with_leases(stream, Arc::new(config), Arc::default()).await
+        });
+        tokio::task::spawn_blocking(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let (client, info) = runtime.block_on(async {
+                let mut client = Client::connect(&address, "native-clipboard-test").await.unwrap();
+                let info = client.request_stream(0).await.unwrap();
+                (client, info)
+            });
+            let viewer = live::LiveSession::start(
+                runtime,
+                client,
+                info,
+                live::Options {
+                    address,
+                    name: "native-clipboard-test".into(),
+                    display: 0,
+                    timeout: Duration::from_secs(5),
+                    recording: None,
+                },
+            )
+            .unwrap();
+            let mut engine = ViewerClipboard::with_backend(Some(local_backend));
+            let mut tick = || {
+                let (generation, connected) = {
+                    let status = viewer.status.lock().unwrap();
+                    (status.generation, status.phase == "connected")
+                };
+                engine.tick(&viewer, generation, connected);
+            };
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    wait(|| {
+                        tick();
+                        viewer.clipboard_active()
+                    })
+                    .await;
+                    let until = std::time::Instant::now() + Duration::from_millis(700);
+                    wait(|| {
+                        tick();
+                        std::time::Instant::now() >= until
+                    })
+                    .await;
+                    assert_eq!(remote.read_text(), Ok(Some(text("server baseline"))));
+                    assert_eq!(local.read_text(), Ok(Some(text("viewer baseline"))));
+
+                    let outgoing = TextItem {
+                        text: text("remote"),
+                        html: Some(text("<b>remote</b>")),
+                    };
+                    local.write_item(&outgoing).unwrap();
+                    wait(|| {
+                        tick();
+                        remote.read_item() == Ok(Some(outgoing.clone()))
+                    })
+                    .await;
+                    assert_eq!(remote.read_text(), Ok(Some(outgoing.text)));
+                    let rich = TextItem {
+                        text: text("viewer"),
+                        html: Some(text("<i>viewer</i>")),
+                    };
+                    remote.write_item(&rich).unwrap();
+                    wait(|| {
+                        tick();
+                        local.read_item() == Ok(Some(rich.clone()))
+                    })
+                    .await;
+                    assert_eq!(local.read_text(), Ok(Some(rich.text)));
+
+                    let mut expected = vec![1, 2, 3, 255, 4, 5, 6, 128, 7, 8, 9, 0];
+                    for direction in 0..2 {
+                        expected[0] += 1;
+                        let png = encode_clipboard_png(&RgbaImage {
+                            width: 3,
+                            height: 1,
+                            rgba: expected.clone(),
+                        })
+                        .unwrap();
+                        let (source, destination) = if direction == 0 {
+                            (&mut local, &mut remote)
+                        } else {
+                            (&mut remote, &mut local)
+                        };
+                        source.write_png(&png).unwrap();
+                        wait(|| {
+                            tick();
+                            destination.read_png() == Ok(Some(png.clone()))
+                        })
+                        .await;
+                        let image =
+                            decode_clipboard_png(&destination.read_png().unwrap().unwrap()).unwrap();
+                        assert_eq!((image.width, image.height), (3, 1));
+                        assert_eq!(image.rgba, expected);
+                        assert_eq!(destination.read_text(), Ok(None));
+                    }
+                });
+        })
+        .await
+        .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(8), server)
+            .await
+            .unwrap()
+            .unwrap();
+        match result {
+            Ok(()) => {}
+            Err(TransportError::Io(error))
+                if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            Err(other) => panic!("unexpected server teardown error: {other}"),
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "requires isolated Wayland data-control and Xvfb for video"]
     async fn production_server_syncs_native_wayland_clipboard() {
         if env::var_os("FOSS_RDP_TEST_WAYLAND_CLIPBOARD").is_none() {
