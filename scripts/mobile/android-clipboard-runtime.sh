@@ -3,8 +3,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 cleanup() {
-    adb logcat -d -s flutter AndroidRuntime > "${CLIPBOARD_LOG:-$PWD/clipboard-android.log}" || true
-    adb emu kill >/dev/null 2>&1 || true
+    timeout 15 adb logcat -d -s flutter AndroidRuntime > "${CLIPBOARD_LOG:-$PWD/clipboard-android.log}" || true
+    timeout 10 adb emu kill >/dev/null 2>&1 || true
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -17,16 +17,35 @@ if [[ ! -x "$tools/sdkmanager" || ! -x "$tools/avdmanager" ]]; then
     tools=$(dirname "$sdkmanager_path")
 fi
 export PATH="$sdk/platform-tools:$tools:$PATH"
+stage() {
+    local label=$1 limit=$2
+    shift 2
+    printf '::group::%s\n' "$label"
+    local status=0
+    timeout --kill-after=10 "$limit" "$@" </dev/null || status=$?
+    printf '::endgroup::\n'
+    if ((status != 0)); then
+        echo "::error::Android clipboard stage '$label' exited $status (124 means timed out)"
+        return "$status"
+    fi
+}
+
 image='system-images;android-35;google_apis;x86_64'
-echo 'Provisioning Android 35 emulator image'
-"$tools/sdkmanager" --install emulator platform-tools "$image"
-printf 'no\n' | "$tools/avdmanager" create avd --force --name foss-clipboard --package "$image"
+stage 'Install Android 35 emulator image' 8m "$tools/sdkmanager" --install emulator platform-tools "$image"
+# Build before starting the emulator so Gradle and boot do not compete for RAM.
+stage 'Generate production clipboard probe shell' 3m \
+    bash "$root/scripts/mobile/prepare-clipboard-probe.sh" android "$work/app"
+stage 'Build probe APK' 12m bash -c 'cd "$1" && flutter build apk --debug' _ "$work/app"
+printf 'no\n' | timeout --kill-after=10 1m "$tools/avdmanager" create avd --force \
+    --name foss-clipboard --package "$image"
+echo 'Start Android emulator'
 "$sdk/emulator/emulator" -avd foss-clipboard -no-window -no-audio -no-boot-anim \
     -no-snapshot -gpu swiftshader_indirect -accel on > "$work/emulator.log" 2>&1 &
 emulator_pid=$!
-bash "$root/scripts/mobile/prepare-clipboard-probe.sh" android "$work/app"
-(cd "$work/app" && flutter build apk --debug)
-timeout 120 adb wait-for-device
+if ! stage 'Wait for emulator device' 2m adb wait-for-device; then
+    tail -100 "$work/emulator.log" >&2
+    exit 1
+fi
 for _ in $(seq 1 60); do
     [[ $(adb shell getprop sys.boot_completed | tr -d '\r') != 1 ]] || break
     if ! kill -0 "$emulator_pid" 2>/dev/null; then
@@ -36,12 +55,12 @@ for _ in $(seq 1 60); do
     sleep 2
 done
 [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]
-adb shell input keyevent 82
-adb install "$work/app/build/app/outputs/flutter-apk/app-debug.apk"
-adb logcat -c
-adb shell am start -W -n org.fossrdp.clipboard_probe/.MainActivity
+stage 'Unlock the emulator' 30s adb shell input keyevent 82
+stage 'Install probe APK' 1m adb install "$work/app/build/app/outputs/flutter-apk/app-debug.apk"
+timeout 15 adb logcat -c
+stage 'Launch clipboard probe' 1m adb shell am start -W -n org.fossrdp.clipboard_probe/.MainActivity
 for _ in $(seq 1 50); do
-    log=$(adb logcat -d -s flutter AndroidRuntime)
+    log=$(timeout 10 adb logcat -d -s flutter AndroidRuntime)
     if grep -F 'FOSS_MOBILE_CLIPBOARD_FAIL' <<< "$log"; then exit 1; fi
     if grep -F 'FOSS_MOBILE_CLIPBOARD_PASS' <<< "$log"; then exit 0; fi
     sleep 1
