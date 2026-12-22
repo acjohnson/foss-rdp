@@ -1,13 +1,17 @@
 # Clipboard sharing
 
-On a trusted network, the server operator can set `FOSS_RDP_SERVER_CLIPBOARD=1`
-when starting the server to permit clipboard sharing on client opt-in. This is
-an explicit process-wide permission, not user authentication. Leave it unset
-on untrusted networks. Each viewer starts with sharing off; use Left Ctrl +
-Left Alt + B in the Rust viewer, or the clipboard button in Flutter. Reconnects
-require a new opt-in. Sharing is limited to plain UTF-8 text up to 64 KiB;
-enabling it does not send the clipboard's existing contents. The transport
-is unauthenticated and unencrypted, so only enable it on a trusted network.
+Plain-text sync is enabled by default when the server and viewer both support
+it. Existing clipboard contents are not sent when a connection starts; only
+changes made after sync starts are shared. Each connection starts with an
+empty transfer queue and a fresh clipboard baseline. A viewer's off setting
+survives automatic reconnects within that viewer window.
+
+Use **Left Ctrl + Left Alt + B** in the Rust viewer or the clipboard button
+in Flutter to turn sync off. Set `FOSS_RDP_SERVER_CLIPBOARD=0` before starting
+the server to disable it for all viewers. The server uses the shared desktop
+clipboard, not a separate clipboard per remote viewer. The transport is
+unauthenticated and unencrypted: **use only on trusted networks and with
+trusted peers**. Sync shares plain UTF-8 text up to 64 KiB.
 
 The X11 backend uses an in-process X11 selection owner and does not require
 `xclip`. macOS uses the AppKit pasteboard API directly. Wayland uses
@@ -45,6 +49,6 @@ in Extensions or run `gnome-extensions enable foss-rdp-clipboard@foss-rdp`.
 From a source checkout, copy from `tools/gnome-clipboard/` instead. The bridge
 only exposes bounded plain text through a same-user socket in the private
 session runtime directory. It is never installed or enabled automatically.
-The normal server and viewer opt-ins still apply. Disable the extension to
+Once enabled, supported connections sync by default. Disable the extension to
 remove the bridge. Without it, the clipboard stays unavailable and video and
 input continue to work as before.

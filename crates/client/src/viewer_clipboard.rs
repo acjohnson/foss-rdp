@@ -11,6 +11,7 @@ enum Event {
 
 pub struct ViewerClipboard {
     backend: Option<SystemClipboard>,
+    wanted: bool,
     enabled: bool,
     generation: u64,
     next_poll: Instant,
@@ -18,9 +19,10 @@ pub struct ViewerClipboard {
 }
 
 impl ViewerClipboard {
-    pub fn new() -> Self {
+    pub fn new(allow: bool) -> Self {
         Self {
-            backend: SystemClipboard::detect(),
+            backend: allow.then(SystemClipboard::detect).flatten(),
+            wanted: true,
             enabled: false,
             generation: 0,
             next_poll: Instant::now(),
@@ -29,13 +31,16 @@ impl ViewerClipboard {
     }
 
     pub fn toggle(&mut self, session: &LiveSession) {
-        if self.backend.is_some() && session.set_clipboard(!self.enabled) {
-            self.enabled = !self.enabled;
-            if self.enabled {
-                println!("Clipboard sharing requested for this session");
-            } else {
-                println!("Clipboard sharing disabled");
-            }
+        if self.backend.is_none() || !session.clipboard_supported() {
+            return;
+        }
+        self.wanted = !self.wanted;
+        if self.wanted {
+            println!("Clipboard sharing enabled");
+        } else {
+            let _ = session.set_clipboard(false);
+            self.enabled = false;
+            println!("Clipboard sharing disabled");
         }
     }
 
@@ -61,6 +66,9 @@ impl ViewerClipboard {
                     _ => {}
                 }
             }
+        }
+        if connected && self.wanted && !self.enabled && self.backend.is_some() {
+            self.enabled = session.set_clipboard(true);
         }
         if !self.enabled || !session.clipboard_active() || self.worker.is_some() {
             return;

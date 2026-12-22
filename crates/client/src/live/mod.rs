@@ -238,7 +238,7 @@ impl LiveSession {
             .can_transfer()
     }
 
-    /// The caller must obtain fresh user consent for every stream generation.
+    /// Apply the viewer clipboard setting to the current stream generation.
     pub fn set_clipboard(&self, enabled: bool) -> bool {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
         if !state.supported {

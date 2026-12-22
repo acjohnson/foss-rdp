@@ -399,7 +399,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let mut last_phase = String::new();
     let mut audio_shortcut_down = false;
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    let mut clipboard = viewer_clipboard::ViewerClipboard::new();
+    let mut clipboard = viewer_clipboard::ViewerClipboard::new(recording.is_none());
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     let mut clipboard_shortcut_down = false;
     'viewer: while window.is_open() {

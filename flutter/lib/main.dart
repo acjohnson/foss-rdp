@@ -259,9 +259,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   Timer? _timer;
   Timer? _audioTimer;
   Timer? _clipboardTimer;
+  bool _clipboardWanted = true;
   bool _clipboardRequested = false;
   bool _clipboardBusy = false;
   int _clipboardEpoch = 0;
+  Object? _clipboardGeneration;
   Map<String, dynamic> _audio = {};
   Map<String, dynamic> _connection = {};
   late final FrameTimingsSubscription _frameTimings;
@@ -318,7 +320,6 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         }).catchError((Object _) {}));
       }
       if (connection['generation'] != _connection['generation']) {
-        _cancelClipboard();
         // Stale in-flight gestures would send buttons into a new connection.
         _touch.reset();
         _startPolling();
@@ -515,26 +516,36 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   }
 
   void _toggleClipboard() {
-    if (_clipboardRequested) {
-      setState(_cancelClipboard);
-    } else if (_session.setClipboard(true)) {
-      setState(() {
-        _clipboardEpoch++;
-        _clipboardRequested = true;
-      });
-    }
+    setState(() {
+      _clipboardWanted = !_clipboardWanted;
+      if (!_clipboardWanted) _cancelClipboard();
+    });
   }
 
   Future<void> _syncClipboard() async {
-    if (!_clipboardRequested || _clipboardBusy ||
-        (_session.clipboardFlags & 2) == 0 ||
+    if (!_clipboardWanted || _clipboardBusy ||
         ((Platform.isAndroid || Platform.isIOS) &&
             WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)) {
       return;
     }
+    final flags = _session.clipboardFlags;
+    if ((flags & 1) == 0) {
+      _clipboardRequested = false;
+      return;
+    }
+    final generation = _session.connectionStatus['generation'];
+    if (_clipboardGeneration != generation) {
+      _clipboardEpoch++;
+      _clipboardRequested = false;
+      _clipboardGeneration = generation;
+    }
+    if (!_clipboardRequested) {
+      _clipboardRequested = _session.setClipboard(true);
+      return;
+    }
+    if ((flags & 2) == 0) return;
     _clipboardBusy = true;
     final epoch = _clipboardEpoch;
-    final generation = _session.connectionStatus['generation'];
     try {
       final update = _session.takeClipboard();
       if (update != null) {
@@ -553,7 +564,12 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         }
       }
     } on PlatformException {
-      if (mounted) setState(_cancelClipboard);
+      if (mounted) {
+        setState(() {
+          _clipboardWanted = false;
+          _cancelClipboard();
+        });
+      }
     } finally {
       _clipboardBusy = false;
     }
@@ -998,12 +1014,12 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             ),
             if ((_session.clipboardFlags & 1) != 0)
               IconButton(
-                tooltip: _clipboardRequested
+                tooltip: _clipboardWanted
                     ? 'Disable clipboard sharing'
-                    : 'Enable clipboard sharing for this session',
+                    : 'Enable clipboard sharing',
                 onPressed: _toggleClipboard,
                 icon: Icon(
-                  _clipboardRequested ? Icons.content_paste : Icons.content_copy,
+                  _clipboardWanted ? Icons.content_paste : Icons.content_copy,
                 ),
               ),
             if (_audio['available'] == true)
