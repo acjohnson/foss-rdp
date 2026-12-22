@@ -141,23 +141,27 @@ impl ClipboardBackend for SystemClipboard {
     fn supports_png(&self) -> bool {
         #[cfg(target_os = "linux")]
         return matches!(self.0, Backend::X11(_) | Backend::Wayland(_));
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         return true;
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         false
     }
 
     fn read_png(&mut self) -> Result<Option<Vec<u8>>, ()> {
+        #[cfg(target_os = "macos")]
+        return macos::read_png();
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         return Self::read_png(self).map_err(|_| ());
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         Ok(None)
     }
 
     fn write_png(&mut self, bytes: &[u8]) -> Result<bool, ()> {
+        #[cfg(target_os = "macos")]
+        return macos::write_png(bytes).map(|()| true);
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         return Self::write_png(self, bytes).map(|()| true).map_err(|_| ());
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         {
             let _ = bytes;
             Ok(false)
@@ -176,6 +180,9 @@ impl ClipboardBackend for SystemClipboard {
                 html: ClipboardText::try_from(html).ok(),
             }));
         }
+        #[cfg(target_os = "macos")]
+        return macos::read_item();
+        #[cfg(not(target_os = "macos"))]
         self.read_text().map(|text| text.map(Into::into))
     }
 
@@ -190,6 +197,12 @@ impl ClipboardBackend for SystemClipboard {
                 .write_html(&item.text, &String::from(html.clone()))
                 .is_ok()
             {
+                return Ok(());
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(html) = &item.html {
+            if macos::write_html(&item.text, html).is_ok() {
                 return Ok(());
             }
         }
@@ -214,11 +227,22 @@ impl ClipboardBackend for SystemClipboard {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{ClipboardText, MAX_TEXT_BYTES};
+    use super::{ClipboardText, TextItem, MAX_TEXT_BYTES};
+    use foss_rdp_protocol::clipboard_html::sanitize_fragment;
+    use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, MAX_PNG_BYTES};
 
     unsafe extern "C" {
         fn frdp_macos_clipboard_read(out: *mut u8, capacity: usize) -> isize;
         fn frdp_macos_clipboard_write(bytes: *const u8, length: usize) -> bool;
+        fn frdp_macos_clipboard_change_count() -> isize;
+        fn frdp_macos_clipboard_read_rich(image: bool, out: *mut u8, capacity: usize) -> isize;
+        fn frdp_macos_clipboard_write_rich(
+            image: bool,
+            bytes: *const u8,
+            length: usize,
+            fallback: *const u8,
+            fallback_length: usize,
+        ) -> bool;
     }
 
     pub(super) fn read() -> Result<Option<ClipboardText>, ()> {
@@ -235,6 +259,72 @@ mod macos {
         Ok(String::from_utf8(bytes)
             .ok()
             .and_then(|text| ClipboardText::try_from(text).ok()))
+    }
+
+    fn read_rich(image: bool, limit: usize) -> Result<Option<Vec<u8>>, ()> {
+        let mut bytes = vec![0; limit];
+        // SAFETY: the caller-owned buffer is writable up to limit bytes.
+        let n = unsafe { frdp_macos_clipboard_read_rich(image, bytes.as_mut_ptr(), limit) };
+        let Ok(n) = usize::try_from(n) else {
+            return Ok(None);
+        };
+        if n > limit {
+            return Err(());
+        }
+        bytes.truncate(n);
+        Ok(Some(bytes))
+    }
+
+    pub(super) fn read_item() -> Result<Option<TextItem>, ()> {
+        // SAFETY: the change count accessor takes no arguments.
+        let before = unsafe { frdp_macos_clipboard_change_count() };
+        let Some(text) = read()? else {
+            return Ok(None);
+        };
+        let html = read_rich(false, MAX_TEXT_BYTES)?
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|html| sanitize_fragment(&html).ok())
+            .and_then(|html| ClipboardText::try_from(html).ok());
+        // Drop samples collected across a pasteboard ownership change.
+        let after = unsafe { frdp_macos_clipboard_change_count() };
+        Ok((before == after).then_some(TextItem { text, html }))
+    }
+
+    pub(super) fn read_png() -> Result<Option<Vec<u8>>, ()> {
+        let bytes = read_rich(true, MAX_PNG_BYTES)?;
+        if let Some(data) = &bytes {
+            decode_clipboard_png(data).map_err(|_| ())?;
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn write_png(data: &[u8]) -> Result<(), ()> {
+        decode_clipboard_png(data).map_err(|_| ())?;
+        write_rich(true, data, &[])
+    }
+
+    pub(super) fn write_html(text: &ClipboardText, html: &ClipboardText) -> Result<(), ()> {
+        let fragment = sanitize_fragment(&String::from(html.clone())).map_err(|_| ())?;
+        write_rich(
+            false,
+            fragment.as_bytes(),
+            String::from(text.clone()).as_bytes(),
+        )
+    }
+
+    fn write_rich(image: bool, data: &[u8], fallback: &[u8]) -> Result<(), ()> {
+        // SAFETY: both slices remain valid for the call. ObjC copies their bytes.
+        unsafe {
+            frdp_macos_clipboard_write_rich(
+                image,
+                data.as_ptr(),
+                data.len(),
+                fallback.as_ptr(),
+                fallback.len(),
+            )
+        }
+        .then_some(())
+        .ok_or(())
     }
 
     pub(super) fn write(text: &ClipboardText) -> Result<(), ()> {

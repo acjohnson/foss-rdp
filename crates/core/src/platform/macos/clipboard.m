@@ -37,3 +37,47 @@ bool frdp_macos_clipboard_write(const uint8_t *bytes, size_t length) {
         return [pasteboard writeObjects:@[item]];
     }
 }
+
+ptrdiff_t frdp_macos_clipboard_change_count(void) {
+    @autoreleasepool {
+        return (ptrdiff_t)[NSPasteboard generalPasteboard].changeCount;
+    }
+}
+
+ptrdiff_t frdp_macos_clipboard_read_rich(bool image, uint8_t *out, size_t capacity) {
+    @autoreleasepool {
+        NSPasteboardItem *item = [NSPasteboard generalPasteboard].pasteboardItems.firstObject;
+        NSPasteboardType type = image ? NSPasteboardTypePNG : NSPasteboardTypeHTML;
+        NSData *data = [item dataForType:type];
+        if (data == nil || data.length > capacity) {
+            return -1;
+        }
+        if (data.length != 0) {
+            memcpy(out, data.bytes, data.length);
+        }
+        return (ptrdiff_t)data.length;
+    }
+}
+
+bool frdp_macos_clipboard_write_rich(bool image, const uint8_t *bytes, size_t length,
+                                    const uint8_t *fallback, size_t fallback_length) {
+    @autoreleasepool {
+        NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+        NSPasteboardType type = image ? NSPasteboardTypePNG : NSPasteboardTypeHTML;
+        if (!image) {
+            NSString *text = [[NSString alloc] initWithBytes:fallback
+                                                       length:fallback_length
+                                                     encoding:NSUTF8StringEncoding];
+            if (text == nil || ![item setString:text forType:NSPasteboardTypeString]) {
+                return false;
+            }
+        }
+        NSData *data = [NSData dataWithBytes:bytes length:length];
+        if (![item setData:data forType:type]) {
+            return false;
+        }
+        NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+        [pasteboard clearContents];
+        return [pasteboard writeObjects:@[item]];
+    }
+}
