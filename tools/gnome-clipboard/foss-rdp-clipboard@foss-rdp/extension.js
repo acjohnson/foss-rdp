@@ -4,6 +4,8 @@ import Meta from 'gi://Meta';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const LIMIT = 64 * 1024;
+const PNG_LIMIT = 4 * 1024 * 1024;
+const PNG = 'image/png';
 const TIMEOUT_MS = 1000;
 const MAX_CONNECTIONS = 8;
 const MIME = 'text/plain;charset=utf-8';
@@ -108,41 +110,57 @@ export default class ClipboardExtension extends Extension {
         try {
             const header = await readExact(input, 5, cancel);
             const length = new DataView(header.buffer).getUint32(1);
-            if (length > LIMIT || (header[0] !== 2 && length !== 0)) {
+            const op = header[0];
+            const limit = op === 4 || op === 5 ? PNG_LIMIT : LIMIT;
+            if (length > limit || (op !== 2 && op !== 5 && length !== 0)) {
                 await reply(output, ERROR, cancel);
                 return;
             }
-            switch (header[0]) {
+            switch (op) {
             case 0:
                 await reply(output, OK, cancel); // Capability probe never reads clipboard data.
                 break;
-            case 1: {
+            case 3:
+                await reply(output, OK, cancel); // PNG support probe.
+                break;
+            case 1:
+            case 4: {
                 const types = this._selection.get_mimetypes(CLIPBOARD) ?? [];
-                const mime = TYPES.find(type => types.includes(type));
+                const mime = (op === 4 ? [PNG] : TYPES).find(type => types.includes(type));
                 if (mime === undefined) {
                     await reply(output, NO_TEXT, cancel);
                     break;
                 }
                 const stream = Gio.MemoryOutputStream.new_resizable();
                 await asyncCall(this._selection, 'transfer_async', 'transfer_finish',
-                    [CLIPBOARD, mime, LIMIT + 1, stream, cancel]);
+                    [CLIPBOARD, mime, limit + 1, stream, cancel]);
                 stream.close(null);
                 const bytes = stream.steal_as_bytes().get_data();
-                if (bytes.length > LIMIT) {
+                if (bytes.length > limit) {
                     await reply(output, NO_TEXT, cancel);
                 } else {
                     await reply(output, OK, cancel, bytes);
                 }
                 break;
             }
-            case 2: {
+            case 2:
+            case 5: {
                 const bytes = await readExact(input, length, cancel);
-                new TextDecoder('utf-8', {fatal: true}).decode(bytes);
-                if (bytes.includes(0) || cancel.is_cancelled()) {
+                let valid;
+                if (op === 5) {
+                    // Shell never decodes images. The Rust endpoint validates
+                    // the complete PNG before it asks us to publish it.
+                    valid = bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10]
+                        .every((byte, index) => bytes[index] === byte);
+                } else {
+                    new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+                    valid = !bytes.includes(0);
+                }
+                if (!valid || cancel.is_cancelled()) {
                     await reply(output, ERROR, cancel);
                     break;
                 }
-                const owner = Meta.SelectionSourceMemory.new(MIME, new GLib.Bytes(bytes));
+                const owner = Meta.SelectionSourceMemory.new(op === 5 ? PNG : MIME, new GLib.Bytes(bytes));
                 this._selection.set_owner(CLIPBOARD, owner);
                 this._owner = owner;
                 await reply(output, OK, cancel);

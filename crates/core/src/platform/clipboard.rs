@@ -83,7 +83,9 @@ impl SystemClipboard {
             Backend::X11(clipboard) => clipboard
                 .read_png()
                 .map_err(|()| std::io::Error::other("could not read X11 clipboard PNG")),
-            _ => Ok(None),
+            Backend::Gnome(clipboard) => clipboard
+                .read_png()
+                .map_err(|()| std::io::Error::other("could not read GNOME clipboard PNG")),
         }
     }
 
@@ -95,7 +97,9 @@ impl SystemClipboard {
             Backend::X11(clipboard) => clipboard
                 .write_png(data)
                 .map_err(|()| std::io::Error::other("could not write X11 clipboard PNG")),
-            _ => Err(std::io::ErrorKind::Unsupported.into()),
+            Backend::Gnome(clipboard) => clipboard
+                .write_png(data)
+                .map_err(|()| std::io::Error::other("could not write GNOME clipboard PNG")),
         }
     }
 
@@ -140,7 +144,10 @@ impl ClipboardBackend for SystemClipboard {
 
     fn supports_png(&self) -> bool {
         #[cfg(target_os = "linux")]
-        return matches!(self.0, Backend::X11(_) | Backend::Wayland(_));
+        return match &self.0 {
+            Backend::X11(_) | Backend::Wayland(_) => true,
+            Backend::Gnome(clipboard) => clipboard.supports_png(),
+        };
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         return true;
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
@@ -356,6 +363,25 @@ mod tests {
             assert_eq!(second.read_text(), Ok(Some(text)));
             std::mem::swap(&mut first, &mut second);
         }
+        use foss_rdp_protocol::clipboard_png::{
+            decode_clipboard_png, encode_clipboard_png, RgbaImage,
+        };
+        assert!(first.supports_png());
+        let pixels = vec![10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 0];
+        let png = encode_clipboard_png(&RgbaImage {
+            width: 3,
+            height: 1,
+            rgba: pixels.clone(),
+        })
+        .unwrap();
+        first
+            .write_png(&png)
+            .expect("publish PNG through GNOME Shell");
+        let bytes = second.read_png().unwrap().unwrap();
+        let decoded = decode_clipboard_png(&bytes).unwrap();
+        assert_eq!((decoded.width, decoded.height), (3, 1));
+        assert_eq!(decoded.rgba, pixels);
+        assert_eq!(second.read_text(), Ok(None));
     }
 
     #[test]
