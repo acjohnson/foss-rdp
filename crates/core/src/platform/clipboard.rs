@@ -48,6 +48,21 @@ impl SystemClipboard {
     }
 }
 
+#[cfg(target_os = "windows")]
+impl SystemClipboard {
+    /// Read formatted text and its Unicode fallback from the same clipboard owner.
+    pub fn read_html(&mut self) -> std::io::Result<Option<(ClipboardText, String)>> {
+        super::clipboard_windows::read_html()
+            .map_err(|()| std::io::Error::other("could not read Windows clipboard HTML"))
+    }
+
+    /// Publish sanitized HTML and Unicode fallback in one clipboard update.
+    pub fn write_html(&mut self, text: &ClipboardText, html: &str) -> std::io::Result<()> {
+        super::clipboard_windows::write_html(text, html)
+            .map_err(|()| std::io::Error::other("could not write Windows clipboard HTML"))
+    }
+}
+
 impl ClipboardBackend for SystemClipboard {
     type Error = ();
 
