@@ -1200,11 +1200,6 @@ fn open_input_session(
                 "RemoteDesktop portal did not grant clipboard access".into(),
             ));
         }
-        if require_clipboard && !response.devices().contains(DeviceType::Pointer) {
-            return Err(InputError::Failed(
-                "RemoteDesktop portal did not grant pointer access for the test".into(),
-            ));
-        }
         let stream = response.streams().first().ok_or(InputError::Failed(
             "portal returned no screen streams".into(),
         ))?;
@@ -1823,9 +1818,8 @@ mod tests {
         use ashpd::desktop::remote_desktop::RemoteDesktop;
         use std::io::Write;
 
-        let mut input =
-            open_input_session(None, true).expect("grant clipboard on RemoteDesktop session");
         let Some(reader) = std::env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
+            open_input_session(None, true).expect("grant clipboard on RemoteDesktop session");
             return;
         };
         let runtime_dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
@@ -1836,30 +1830,25 @@ mod tests {
             .env("GDK_BACKEND", "wayland")
             .spawn()
             .expect("start independent GTK clipboard reader");
+        // Map the reader before opening the modal dialog so Shell can restore
+        // focus to it when Share dismisses the dialog, without pointer access.
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !ready.exists() && Instant::now() < deadline {
-            if mapped.exists() {
-                // A normal pointer click gives the GTK window focus in the
-                // headless session, which has no physical input devices.
-                input
-                    .inject(&InputEvent::PointerMove { x: 0.5, y: 0.5 })
-                    .expect("move pointer");
-                for pressed in [true, false] {
-                    input
-                        .inject(&InputEvent::PointerButton { button: 1, pressed })
-                        .expect("click reader");
-                }
-            }
-            thread::sleep(Duration::from_millis(250));
+        while !mapped.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
         }
-        if !ready.exists() {
+        if !mapped.exists() {
             let _ = reader.kill();
             let _ = reader.wait();
-            panic!(
-                "GTK Wayland reader did not gain focus (mapped: {})",
-                mapped.exists()
-            );
+            panic!("GTK Wayland reader did not map");
         }
+        let input = match open_input_session(None, true) {
+            Ok(input) => input,
+            Err(error) => {
+                let _ = reader.kill();
+                let _ = reader.wait();
+                panic!("grant clipboard on RemoteDesktop session: {error}");
+            }
+        };
         input.runtime.block_on(async {
             let clipboard = Clipboard::new().await.expect("connect to Clipboard portal");
             let transfers = clipboard
@@ -1869,6 +1858,9 @@ mod tests {
             futures_util::pin_mut!(transfers);
             let formats = ["text/html", "text/plain;charset=utf-8"];
             let result = tokio::time::timeout(Duration::from_secs(20), async {
+                while !ready.exists() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
                 clipboard
                     .set_selection(
                         &input.session,

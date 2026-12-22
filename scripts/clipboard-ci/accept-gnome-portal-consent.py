@@ -16,21 +16,6 @@ def showing(node):
     return node.getState().contains(pyatspi.STATE_SHOWING)
 
 
-def allow_remote_interaction(nodes):
-    for row in nodes:
-        if row.name.replace("_", "") != "Allow Remote Interaction" or not showing(row):
-            continue
-        for control in descendants(row):
-            if control.getState().contains(pyatspi.STATE_CHECKED):
-                return True
-            if control.getRoleName() not in {"toggle button", "switch", "check box"}:
-                continue
-            if showing(control) and control.queryAction().doAction(0):
-                # Wait for the accessibility state change before pressing Share.
-                return False
-    return False
-
-
 def main():
     deadline = time.monotonic() + 60
     observed = set()
@@ -48,7 +33,7 @@ def main():
                         node.name.replace("_", "") == "Allow Clipboard Access" and showing(node)
                         for node in nodes
                     )
-                    if not clipboard or not allow_remote_interaction(nodes):
+                    if not clipboard:
                         continue
                     for node in nodes:
                         if (
