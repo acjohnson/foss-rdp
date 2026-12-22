@@ -35,8 +35,10 @@ export CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER="$output/darwin-link"
 export SDKROOT="$sysroot"
 export CARGO_TERM_COLOR=never
 export MACOSX_DEPLOYMENT_TARGET=10.15
-# Cargo.lock remains authoritative, even for experiments.
-timeout --kill-after=15 600 cargo build --locked --release -p foss-rdp-ffi --target x86_64-apple-darwin
+# The CLI-only Darling sysroot has no AppKit. Probe the real shared ABI
+# without the optional desktop clipboard backend; release builds keep it.
+timeout --kill-after=15 600 cargo build --locked --release -p foss-rdp-ffi \
+  --no-default-features --target x86_64-apple-darwin
 library="$(pwd)/target/x86_64-apple-darwin/release/libfoss_rdp_ffi.dylib"
 file "$library" | tee "$output/dylib-file.txt"
 grep -q 'Mach-O 64-bit x86_64 dynamically linked shared library' "$output/dylib-file.txt"

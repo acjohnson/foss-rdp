@@ -27,7 +27,10 @@ macro_rules! report_error {
 /// `frdp_session_poll_frame` and `frdp_session_disconnect`.
 pub struct FrdpSession {
     live: LiveSession,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(all(
+        feature = "desktop-clipboard",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
     desktop_clipboard: Option<foss_rdp_client::viewer_clipboard::ViewerClipboard>,
 }
 
@@ -148,7 +151,10 @@ pub unsafe extern "C" fn frdp_session_connect(
     unsafe { *info_out = info };
     Box::into_raw(Box::new(FrdpSession {
         live,
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        #[cfg(all(
+            feature = "desktop-clipboard",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ))]
         desktop_clipboard: None,
     }))
 }
@@ -313,7 +319,10 @@ pub unsafe extern "C" fn frdp_session_desktop_clipboard_tick(
     session: *mut FrdpSession,
     wanted: u8,
 ) -> u8 {
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(all(
+        feature = "desktop-clipboard",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
     {
         use foss_rdp_client::viewer_clipboard::ViewerClipboard;
         // SAFETY: the caller serializes access to the live session.
@@ -341,7 +350,10 @@ pub unsafe extern "C" fn frdp_session_desktop_clipboard_tick(
         clipboard.tick(&session.live, generation, connected);
         1
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    #[cfg(not(all(
+        feature = "desktop-clipboard",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    )))]
     {
         let _ = (session, wanted);
         0
