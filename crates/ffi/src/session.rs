@@ -330,7 +330,11 @@ pub unsafe extern "C" fn frdp_session_desktop_clipboard_tick(
             return 0;
         }
         let (generation, connected) = {
-            let status = session.live.status.lock().unwrap_or_else(|e| e.into_inner());
+            let status = session
+                .live
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             (status.generation, status.phase == "connected")
         };
         clipboard.set_wanted(&session.live, wanted != 0);
