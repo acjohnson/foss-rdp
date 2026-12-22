@@ -1816,12 +1816,12 @@ mod tests {
     #[test]
     #[ignore = "requires an authorized GNOME Wayland RemoteDesktop session"]
     fn remote_desktop_portal_grants_clipboard() {
+        use super::super::clipboard_portal::{read_selection, write_selection};
         use ashpd::desktop::clipboard::{Clipboard, SetSelectionOptions};
         use ashpd::desktop::remote_desktop::RemoteDesktop;
         use foss_rdp_protocol::clipboard_png::{
             decode_clipboard_png, encode_clipboard_png, RgbaImage,
         };
-        use super::super::clipboard_portal::{read_selection, write_selection};
 
         let Some(reader) = std::env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
             open_input_session(None, true, None).expect("grant clipboard on RemoteDesktop session");
