@@ -1818,7 +1818,7 @@ mod tests {
     fn remote_desktop_portal_grants_clipboard() {
         use ashpd::desktop::clipboard::{Clipboard, SetSelectionOptions};
         use ashpd::desktop::remote_desktop::RemoteDesktop;
-        use std::io::Write;
+        use std::io::{Read, Write};
 
         let Some(reader) = std::env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
             open_input_session(None, true, None).expect("grant clipboard on RemoteDesktop session");
@@ -1858,6 +1858,11 @@ mod tests {
                 .await
                 .expect("subscribe to clipboard transfers");
             futures_util::pin_mut!(transfers);
+            let owners = clipboard
+                .receive_selection_owner_changed::<RemoteDesktop>()
+                .await
+                .expect("subscribe to clipboard owner changes");
+            futures_util::pin_mut!(owners);
             let formats = ["text/html", "text/plain;charset=utf-8"];
             let result = tokio::time::timeout(Duration::from_secs(20), async {
                 clipboard
@@ -1869,9 +1874,22 @@ mod tests {
                     .expect("offer HTML and plain text on one selection");
 
                 let mut served = std::collections::HashSet::new();
-                while reader.try_wait().expect("reader status").is_none() {
+                let gtk_owner = loop {
+                    assert!(
+                        reader.try_wait().expect("reader status").is_none(),
+                        "GTK peer exited before copying"
+                    );
                     let (session, mime, serial) = tokio::select! {
                         request = transfers.next() => request.expect("transfer signal"),
+                        change = owners.next() => {
+                            let (session, owner) = change.expect("owner change signal");
+                            if owner.session_is_owner() == Some(false)
+                                && formats.iter().all(|mime| owner.mime_types().iter().any(|offered| offered == mime))
+                            {
+                                break session;
+                            }
+                            continue;
+                        }
                         _ = tokio::time::sleep(Duration::from_millis(20)) => continue,
                     };
                     eprintln!("GTK clipboard request {serial}: {mime}");
@@ -1892,11 +1910,38 @@ mod tests {
                         .await
                         .expect("finish transfer");
                     served.insert(mime);
-                }
+                };
                 assert!(
                     formats.iter().all(|mime| served.contains(*mime)),
                     "GTK did not request each advertised MIME type: {served:?}"
                 );
+                for (mime, expected) in [
+                    ("text/html", "<i>GTK clipboard</i>"),
+                    ("text/plain;charset=utf-8", "GTK clipboard"),
+                ] {
+                    let fd = clipboard
+                        .selection_read(&gtk_owner, mime)
+                        .await
+                        .expect("open reverse clipboard transfer");
+                    let len = expected.len() as u64;
+                    let bytes = tokio::task::spawn_blocking(move || {
+                        let mut bytes = Vec::new();
+                        std::fs::File::from(OwnedFd::from(fd))
+                            .take(len + 1)
+                            .read_to_end(&mut bytes)?;
+                        Ok::<_, std::io::Error>(bytes)
+                    })
+                    .await
+                    .expect("join GTK clipboard read")
+                    .expect("read GTK clipboard payload");
+                    assert_eq!(bytes, expected.as_bytes(), "GTK clipboard {mime}");
+                    eprintln!("Portal read GTK Wayland {mime}");
+                }
+                std::fs::write(runtime_dir.join("foss-rdp-clipboard-reverse-verified"), [])
+                    .expect("signal GTK reader to exit");
+                while reader.try_wait().expect("reader status").is_none() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
             })
             .await;
             if result.is_err() {

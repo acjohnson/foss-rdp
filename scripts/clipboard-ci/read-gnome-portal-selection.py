@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Read both formats from the same selection as an ordinary Wayland app."""
+"""Paste and copy rich text as an ordinary GTK Wayland app."""
 import os
 from pathlib import Path
 
@@ -29,8 +29,24 @@ def activate(application):
         global status
         item = next(expected, None)
         if item is None:
-            status = 0
-            application.quit()
+            providers = [
+                Gdk.ContentProvider.new_for_bytes("text/html", GLib.Bytes.new(b"<i>GTK clipboard</i>")),
+                Gdk.ContentProvider.new_for_bytes(
+                    "text/plain;charset=utf-8", GLib.Bytes.new(b"GTK clipboard")
+                ),
+            ]
+            assert clipboard.set_content(Gdk.ContentProvider.new_union(providers))
+            print("GTK Wayland published HTML and plain text", flush=True)
+
+            def done():
+                global status
+                if not (runtime_dir / "foss-rdp-clipboard-reverse-verified").is_file():
+                    return GLib.SOURCE_CONTINUE
+                status = 0
+                application.quit()
+                return GLib.SOURCE_REMOVE
+
+            GLib.timeout_add(25, done)
             return
         mime, payload = item
 
