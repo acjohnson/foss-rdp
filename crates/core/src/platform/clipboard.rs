@@ -3,7 +3,7 @@
 
 #[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
 use foss_rdp_protocol::clipboard::MAX_TEXT_BYTES;
-use foss_rdp_protocol::clipboard::{ClipboardBackend, ClipboardText};
+use foss_rdp_protocol::clipboard::{ClipboardBackend, ClipboardText, TextItem};
 #[derive(Clone)]
 pub struct SystemClipboard(Backend);
 
@@ -102,6 +102,27 @@ impl ClipboardBackend for SystemClipboard {
             #[cfg(target_os = "windows")]
             Backend::Windows => super::clipboard_windows::read(),
         }
+    }
+
+    fn read_item(&mut self) -> Result<Option<TextItem>, ()> {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if let Ok(Some((text, html))) = self.read_html() {
+            return Ok(Some(TextItem {
+                text,
+                html: ClipboardText::try_from(html).ok(),
+            }));
+        }
+        self.read_text().map(|text| text.map(Into::into))
+    }
+
+    fn write_item(&mut self, item: &TextItem) -> Result<(), ()> {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if let Some(html) = &item.html {
+            if self.write_html(&item.text, &String::from(html.clone())).is_ok() {
+                return Ok(());
+            }
+        }
+        self.write_text(&item.text)
     }
 
     fn write_text(&mut self, text: &ClipboardText) -> Result<(), ()> {

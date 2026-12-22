@@ -1,11 +1,11 @@
 use foss_rdp_client::live::LiveSession;
 use foss_rdp_core::platform::clipboard::SystemClipboard;
-use foss_rdp_protocol::clipboard::{ClipboardBackend, ClipboardText};
+use foss_rdp_protocol::clipboard::{ClipboardBackend, TextItem};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 enum Event {
-    Local(Option<ClipboardText>),
+    Local(Option<TextItem>),
     Remote(u64, u64, bool),
 }
 
@@ -58,7 +58,7 @@ impl ViewerClipboard {
             if worker_generation == generation && connected {
                 match event {
                     Event::Local(Some(text)) if self.enabled => {
-                        session.observe_clipboard(text);
+                        session.observe_clipboard_item(text);
                     }
                     Event::Remote(epoch, id, written) => {
                         session.finish_clipboard(epoch, id, written);
@@ -76,15 +76,15 @@ impl ViewerClipboard {
         let Some(mut backend) = self.backend.clone() else {
             return;
         };
-        if let Some((epoch, id, text)) = session.take_clipboard() {
+        if let Some((epoch, id, text)) = session.take_clipboard_item() {
             self.worker = Some(std::thread::spawn(move || {
-                let written = backend.write_text(&text).is_ok();
+                let written = backend.write_item(&text).is_ok();
                 (generation, Event::Remote(epoch, id, written))
             }));
         } else if Instant::now() >= self.next_poll {
             self.next_poll = Instant::now() + Duration::from_millis(350);
             self.worker = Some(std::thread::spawn(move || {
-                let text = backend.read_text().ok().flatten();
+                let text = backend.read_item().ok().flatten();
                 (generation, Event::Local(text))
             }));
         }

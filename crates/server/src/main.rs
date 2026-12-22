@@ -113,6 +113,8 @@ struct RetainedSession {
     input: Option<InputJob>,
 }
 
+use foss_rdp_protocol::clipboard::TextItem;
+
 type ClipboardText = foss_rdp_protocol::clipboard::ClipboardText;
 type ClipboardBackend = Box<dyn foss_rdp_protocol::clipboard::ClipboardBackend<Error = ()> + Send>;
 
@@ -126,6 +128,14 @@ impl foss_rdp_protocol::clipboard::ClipboardBackend for ServerClipboard {
 
     fn write_text(&mut self, text: &ClipboardText) -> Result<(), ()> {
         self.0.write_text(text)
+    }
+
+    fn read_item(&mut self) -> Result<Option<TextItem>, ()> {
+        self.0.read_item()
+    }
+
+    fn write_item(&mut self, item: &TextItem) -> Result<(), ()> {
+        self.0.write_item(item)
     }
 }
 
@@ -294,8 +304,8 @@ async fn handle_client_with_clipboard(
             }
             _ = clipboard_tick.tick(), if clipboard.is_some() && job.is_some() => {
                 if let Some(endpoint) = clipboard.as_mut() {
-                    if let Ok(Some(text)) = endpoint.poll() {
-                        if out_tx.send(ServerMessage::ClipboardUpdate { text }).await.is_err() {
+                    if let Ok(Some(TextItem { text, html })) = endpoint.poll_item() {
+                        if out_tx.send(ServerMessage::ClipboardUpdate { text, html }).await.is_err() {
                             break Ok(());
                         }
                     }
@@ -338,9 +348,9 @@ async fn handle_client_with_clipboard(
                     }
                 }
             }
-            ClientMessage::ClipboardUpdate { text } => {
+            ClientMessage::ClipboardUpdate { text, html } => {
                 if let Some(endpoint) = clipboard.as_mut().filter(|_| job.is_some()) {
-                    let _ = endpoint.receive(text);
+                    let _ = endpoint.receive_item(TextItem { text, html });
                 }
             }
             ClientMessage::StartAudio { format } => {
@@ -2136,16 +2146,25 @@ mod clipboard_test {
     use foss_rdp_protocol::clipboard::ClipboardBackend as _;
     use std::sync::Mutex;
 
-    struct Memory(Arc<Mutex<ClipboardText>>);
+    struct Memory(Arc<Mutex<TextItem>>);
     impl foss_rdp_protocol::clipboard::ClipboardBackend for Memory {
         type Error = ();
 
         fn read_text(&mut self) -> Result<Option<ClipboardText>, ()> {
-            Ok(Some(self.0.lock().unwrap().clone()))
+            Ok(Some(self.0.lock().unwrap().text.clone()))
         }
 
         fn write_text(&mut self, text: &ClipboardText) -> Result<(), ()> {
-            *self.0.lock().unwrap() = text.clone();
+            *self.0.lock().unwrap() = text.clone().into();
+            Ok(())
+        }
+
+        fn read_item(&mut self) -> Result<Option<TextItem>, ()> {
+            Ok(Some(self.0.lock().unwrap().clone()))
+        }
+
+        fn write_item(&mut self, item: &TextItem) -> Result<(), ()> {
+            *self.0.lock().unwrap() = item.clone();
             Ok(())
         }
     }
@@ -2167,7 +2186,7 @@ mod clipboard_test {
     #[tokio::test]
     #[ignore = "requires isolated X11; exercised by Linux workspace CI under Xvfb"]
     async fn real_server_and_shared_viewer_sync_clipboard() {
-        let remote = Arc::new(Mutex::new(text("server baseline")));
+        let remote = Arc::new(Mutex::new(text("server baseline").into()));
         run(Memory(remote.clone()), Some(Box::new(Memory(remote)))).await;
     }
 
@@ -2228,6 +2247,7 @@ mod clipboard_test {
                 .unwrap();
             client
                 .send(&ClientMessage::ClipboardUpdate {
+                    html: None,
                     text: text("unsolicited"),
                 })
                 .await
@@ -2252,6 +2272,7 @@ mod clipboard_test {
         mut remote: impl foss_rdp_protocol::clipboard::ClipboardBackend<Error = ()> + Send + 'static,
         injected: Option<ClipboardBackend>,
     ) {
+        let test_html = injected.is_some();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let server = tokio::spawn(async move {
@@ -2321,6 +2342,29 @@ mod clipboard_test {
                     assert!(viewer.take_clipboard().is_none());
                     viewer.finish_clipboard(generation, id, true);
                     assert!(!viewer.observe_clipboard(text("server copy")));
+                    if test_html {
+                        let rich = TextItem {
+                            text: text("server copy"),
+                            html: Some(text("<b>server copy</b>")),
+                        };
+                        assert!(viewer.observe_clipboard_item(rich.clone()));
+                        wait(|| remote.read_item() == Ok(Some(rich.clone()))).await;
+                        let reply = TextItem {
+                            text: text("server copy"),
+                            html: Some(text("<i>server copy</i>")),
+                        };
+                        remote.write_item(&reply).unwrap();
+                        let mut delivery = None;
+                        wait(|| {
+                            delivery = viewer.take_clipboard_item();
+                            delivery.is_some()
+                        })
+                        .await;
+                        let (epoch, id, incoming) = delivery.unwrap();
+                        assert_eq!(incoming, reply);
+                        viewer.finish_clipboard(epoch, id, true);
+                        assert!(!viewer.observe_clipboard_item(reply));
+                    }
                     assert!(viewer.set_clipboard(false));
                     assert!(!viewer.observe_clipboard(text("after opt-out")));
                     assert_eq!(remote.read_text(), Ok(Some(text("server copy"))));

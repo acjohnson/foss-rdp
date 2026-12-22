@@ -443,13 +443,14 @@ fn clipboard_reconnect_drops_pending_updates_and_stale_write_acknowledgments() {
                                 } else {
                                     "new clipboard"
                                 };
-                                conn.send(&ServerMessage::ClipboardUpdate { text: text(value) })
+                                conn.send(&ServerMessage::ClipboardUpdate { text: text(value), html: None })
                                     .await
                                     .unwrap();
                             }
                             Ok(Some(ClientMessage::Input { .. })) if generation == 1 => {
                                 assert!(negotiated);
                                 conn.send(&ServerMessage::ClipboardUpdate {
+                                    html: None,
                                     text: text("old pending"),
                                 })
                                 .await

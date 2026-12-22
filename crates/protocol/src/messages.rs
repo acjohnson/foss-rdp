@@ -57,6 +57,8 @@ pub enum ClientMessage {
     /// Only send after both endpoints opt in on the current stream.
     ClipboardUpdate {
         text: crate::clipboard::ClipboardText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<crate::clipboard::ClipboardText>,
     },
     /// Input event (pointer, keyboard, wheel).
     Input {
@@ -131,6 +133,8 @@ pub enum ServerMessage {
     },
     ClipboardUpdate {
         text: crate::clipboard::ClipboardText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<crate::clipboard::ClipboardText>,
     },
     /// Audio-only failure: video/input can continue.
     AudioError {
@@ -155,7 +159,7 @@ pub enum ServerMessage {
 fn redacted_debug(value: &impl Serialize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     let mut value = serde_json::to_value(value).map_err(|_| std::fmt::Error)?;
     if let Some(object) = value.as_object_mut() {
-        for key in ["token", "resumption", "text"] {
+        for key in ["token", "resumption", "text", "html"] {
             if object.contains_key(key) {
                 object.insert(key.into(), "[redacted]".into());
             }
@@ -223,14 +227,17 @@ mod resumption_tests {
     fn clipboard_updates_round_trip_without_leaking_in_debug() {
         let secret = "private clipboard 📝";
         let text = crate::clipboard::ClipboardText::try_from(secret.to_owned()).unwrap();
-        let update = ClientMessage::ClipboardUpdate { text: text.clone() };
+        let update = ClientMessage::ClipboardUpdate {
+            text: text.clone(),
+            html: None,
+        };
         let wire = serde_json::to_string(&update).unwrap();
         assert!(matches!(
             serde_json::from_str::<ClientMessage>(&wire).unwrap(),
-            ClientMessage::ClipboardUpdate { text: received } if received == text
+            ClientMessage::ClipboardUpdate { text: received, .. } if received == text
         ));
         assert!(!format!("{update:?}").contains(secret));
-        let reply = ServerMessage::ClipboardUpdate { text };
+        let reply = ServerMessage::ClipboardUpdate { text, html: None };
         assert!(!format!("{reply:?}").contains(secret));
     }
 

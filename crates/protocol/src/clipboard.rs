@@ -35,6 +35,19 @@ impl std::fmt::Debug for ClipboardText {
     }
 }
 
+/// Text and optional HTML are a single clipboard observation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextItem {
+    pub text: ClipboardText,
+    pub html: Option<ClipboardText>,
+}
+
+impl From<ClipboardText> for TextItem {
+    fn from(text: ClipboardText) -> Self {
+        Self { text, html: None }
+    }
+}
+
 /// Connection-local consent. Create a fresh gate on every connection,
 /// including resumed streams; never inherit opt-in from a detached transport.
 #[derive(Default)]
@@ -70,7 +83,7 @@ impl ClipboardConsent {
 #[derive(Default)]
 pub struct ClipboardSync {
     consent: ClipboardConsent,
-    baseline: Option<ClipboardText>,
+    baseline: Option<TextItem>,
 }
 
 impl ClipboardSync {
@@ -95,17 +108,31 @@ impl ClipboardSync {
 
     /// Feed successful platform reads, not transient clipboard errors.
     pub fn observe_local(&mut self, text: ClipboardText) -> Option<ClipboardText> {
-        if !self.can_transfer() || self.baseline.as_ref() == Some(&text) {
+        self.observe_item(text.into()).map(|item| item.text)
+    }
+
+    pub fn observe_item(&mut self, item: TextItem) -> Option<TextItem> {
+        if !self.can_transfer() || self.baseline.as_ref() == Some(&item) {
             return None;
         }
-        self.baseline.replace(text.clone()).map(|_| text)
+        let dropped_html = self.baseline.as_ref().is_some_and(|previous| {
+            previous.text == item.text && previous.html.is_some() && item.html.is_none()
+        });
+        let previous = self.baseline.replace(item.clone());
+        // A text-only clipboard can apply the fallback of a rich update.
+        // Do not send that very same text back to the originating peer.
+        previous.filter(|_| !dropped_html).map(|_| item)
     }
 
     /// Call only after a successful, consent-checked platform write. That
     /// write must be serialized with local observations and consent changes.
     pub fn record_remote_write(&mut self, text: ClipboardText) {
+        self.record_remote_item(text.into());
+    }
+
+    pub fn record_remote_item(&mut self, item: TextItem) {
         if self.can_transfer() {
-            self.baseline = Some(text);
+            self.baseline = Some(item);
         }
     }
 
@@ -131,6 +158,13 @@ pub trait ClipboardBackend {
 
     fn read_text(&mut self) -> Result<Option<ClipboardText>, Self::Error>;
     fn write_text(&mut self, text: &ClipboardText) -> Result<(), Self::Error>;
+    fn read_item(&mut self) -> Result<Option<TextItem>, Self::Error> {
+        self.read_text().map(|text| text.map(Into::into))
+    }
+
+    fn write_item(&mut self, item: &TextItem) -> Result<(), Self::Error> {
+        self.write_text(&item.text)
+    }
 }
 
 impl<B: ClipboardBackend> ClipboardEndpoint<B> {
@@ -156,21 +190,29 @@ impl<B: ClipboardBackend> ClipboardEndpoint<B> {
     }
 
     pub fn poll(&mut self) -> Result<Option<ClipboardText>, B::Error> {
+        self.poll_item().map(|item| item.map(|item| item.text))
+    }
+
+    pub fn poll_item(&mut self) -> Result<Option<TextItem>, B::Error> {
         if !self.sync.can_transfer() {
             return Ok(None);
         }
         Ok(self
             .backend
-            .read_text()?
-            .and_then(|text| self.sync.observe_local(text)))
+            .read_item()?
+            .and_then(|item| self.sync.observe_item(item)))
     }
 
     pub fn receive(&mut self, text: ClipboardText) -> Result<bool, B::Error> {
+        self.receive_item(text.into())
+    }
+
+    pub fn receive_item(&mut self, item: TextItem) -> Result<bool, B::Error> {
         if !self.sync.can_transfer() {
             return Ok(false);
         }
-        self.backend.write_text(&text)?;
-        self.sync.record_remote_write(text);
+        self.backend.write_item(&item)?;
+        self.sync.record_remote_item(item);
         Ok(true)
     }
 }
