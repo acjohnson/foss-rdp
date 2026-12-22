@@ -1,5 +1,8 @@
 #!/usr/bin/python3
 """Read both formats from the same selection as an ordinary Wayland app."""
+import os
+from pathlib import Path
+
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -42,9 +45,18 @@ def activate(application):
 
         clipboard.read_async([mime], GLib.PRIORITY_DEFAULT, None, finish)
 
+    ready_file = Path(os.environ["XDG_RUNTIME_DIR"]) / "foss-rdp-clipboard-reader-ready"
+
     def ready():
         if not window.is_active():
             return GLib.SOURCE_CONTINUE
+        if not ready_file.exists():
+            print("GTK Wayland window focused; waiting for portal offer", flush=True)
+            ready_file.touch()
+        formats = clipboard.get_formats()
+        if not formats.contain_mime_type("text/html"):
+            return GLib.SOURCE_CONTINUE
+        print(f"GTK Wayland offer: {formats.to_string()}", flush=True)
         read_next()
         return GLib.SOURCE_REMOVE
 

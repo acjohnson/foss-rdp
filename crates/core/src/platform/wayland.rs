@@ -1831,20 +1831,29 @@ mod tests {
                 .expect("subscribe to clipboard transfers");
             futures_util::pin_mut!(transfers);
             let formats = ["text/html", "text/plain;charset=utf-8"];
-            clipboard
-                .set_selection(
-                    &input.session,
-                    SetSelectionOptions::default().set_mime_types(&formats),
-                )
-                .await
-                .expect("offer HTML and plain text on one selection");
-
             let mut reader = std::process::Command::new("/usr/bin/python3")
                 .arg(reader)
                 .env("GDK_BACKEND", "wayland")
                 .spawn()
                 .expect("start independent GTK clipboard reader");
             let result = tokio::time::timeout(Duration::from_secs(20), async {
+                let ready = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap())
+                    .join("foss-rdp-clipboard-reader-ready");
+                while !ready.exists() {
+                    assert!(
+                        reader.try_wait().expect("reader status").is_none(),
+                        "GTK reader exited before focus"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                clipboard
+                    .set_selection(
+                        &input.session,
+                        SetSelectionOptions::default().set_mime_types(&formats),
+                    )
+                    .await
+                    .expect("offer HTML and plain text on one selection");
+
                 let mut served = std::collections::HashSet::new();
                 while served.len() < formats.len() {
                     let (session, mime, serial) = transfers.next().await.expect("transfer signal");

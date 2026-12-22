@@ -48,13 +48,16 @@ pipewire_job=
 cleanup() {
     status=$?
     if ((status != 0)); then
-        for log in authorization pipewire; do
+        for log in pipewire; do
             if [[ -f "$XDG_RUNTIME_DIR/$log.log" ]]; then
                 tail -n 20 "$XDG_RUNTIME_DIR/$log.log" >&2
             fi
         done
         tail -n 15 "$XDG_RUNTIME_DIR/compositor.log" >&2
         grep -E "Foss RDP clipboard:|Extension foss-rdp-clipboard" "$XDG_RUNTIME_DIR/compositor.log" | tail -6 >&2 || true
+        if [[ -f "$XDG_RUNTIME_DIR/authorization.log" ]]; then
+            tail -n 25 "$XDG_RUNTIME_DIR/authorization.log" >&2
+        fi
     fi
     if [[ -n "$portal_job" ]]; then kill "$portal_job" 2>/dev/null || true; fi
     if [[ -n "$pipewire_job" ]]; then kill "$pipewire_job" 2>/dev/null || true; fi
