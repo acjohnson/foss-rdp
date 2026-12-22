@@ -370,7 +370,6 @@ async fn handle_client_with_clipboard(
             ClientMessage::ClipboardConsent { enabled, png } => {
                 if let Some(endpoint) = clipboard.as_mut() {
                     let enabled = enabled && job.is_some();
-                    image_enabled = false;
                     image_receiver.reset();
                     endpoint.reset(enabled.then_some(CAPABILITY));
                     endpoint.set_local(enabled);
