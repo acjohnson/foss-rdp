@@ -1132,13 +1132,13 @@ impl Drop for WaylandCapture {
 pub(crate) fn open_input(
     frame_size: Option<(u32, u32)>,
 ) -> Result<Box<dyn InputInjector>, InputError> {
-    open_input_session(frame_size, false)
+    open_input_session(frame_size, false).map(|input| Box::new(input) as Box<dyn InputInjector>)
 }
 
 fn open_input_session(
     frame_size: Option<(u32, u32)>,
     require_clipboard: bool,
-) -> Result<Box<dyn InputInjector>, InputError> {
+) -> Result<PortalInput, InputError> {
     use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
     let runtime = portal_runtime().map_err(input_failed)?;
     let (portal, session, stream_id, portal_size, frame, watch) = runtime.block_on(async {
@@ -1222,7 +1222,7 @@ fn open_input_session(
             watch,
         ))
     })?;
-    Ok(Box::new(PortalInput {
+    Ok(PortalInput {
         runtime,
         portal: PortalResource::new(runtime, portal),
         session: PortalResource::new(runtime, session),
@@ -1231,7 +1231,7 @@ fn open_input_session(
         frame,
         held: Vec::new(),
         watch,
-    }))
+    })
 }
 
 struct PortalInput {
@@ -1814,7 +1814,70 @@ mod tests {
     #[test]
     #[ignore = "requires an authorized GNOME Wayland RemoteDesktop session"]
     fn remote_desktop_portal_grants_clipboard() {
-        open_input_session(None, true).expect("grant clipboard on RemoteDesktop session");
+        use ashpd::desktop::clipboard::{Clipboard, SetSelectionOptions};
+        use ashpd::desktop::remote_desktop::RemoteDesktop;
+        use std::io::Write;
+
+        let input =
+            open_input_session(None, true).expect("grant clipboard on RemoteDesktop session");
+        let Some(reader) = std::env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
+            return;
+        };
+        input.runtime.block_on(async {
+            let clipboard = Clipboard::new().await.expect("connect to Clipboard portal");
+            let transfers = clipboard
+                .receive_selection_transfer::<RemoteDesktop>()
+                .await
+                .expect("subscribe to clipboard transfers");
+            futures_util::pin_mut!(transfers);
+            let formats = ["text/html", "text/plain;charset=utf-8"];
+            clipboard
+                .set_selection(
+                    &input.session,
+                    SetSelectionOptions::default().set_mime_types(&formats),
+                )
+                .await
+                .expect("offer HTML and plain text on one selection");
+
+            let mut reader = std::process::Command::new("/usr/bin/python3")
+                .arg(reader)
+                .env("GDK_BACKEND", "wayland")
+                .spawn()
+                .expect("start independent GTK clipboard reader");
+            let result = tokio::time::timeout(Duration::from_secs(20), async {
+                let mut served = std::collections::HashSet::new();
+                while served.len() < formats.len() {
+                    let (session, mime, serial) = transfers.next().await.expect("transfer signal");
+                    let payload = match mime.as_str() {
+                        "text/html" => "<b>Portal clipboard</b>",
+                        "text/plain;charset=utf-8" => "Portal clipboard",
+                        _ => panic!("unexpected MIME request: {mime}"),
+                    };
+                    let fd = clipboard
+                        .selection_write(&session, serial)
+                        .await
+                        .expect("transfer pipe");
+                    std::fs::File::from(OwnedFd::from(fd))
+                        .write_all(payload.as_bytes())
+                        .expect("write transfer");
+                    clipboard
+                        .selection_write_done(&session, serial, true)
+                        .await
+                        .expect("finish transfer");
+                    served.insert(mime);
+                }
+                while reader.try_wait().expect("reader status").is_none() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            if result.is_err() {
+                let _ = reader.kill();
+            }
+            let status = reader.wait().expect("reap GTK clipboard reader");
+            result.expect("GTK clipboard read timed out");
+            assert!(status.success(), "GTK reader failed: {status}");
+        });
     }
 
     #[test]

@@ -82,6 +82,7 @@ if [[ "$mode" == gnome-portal ]]; then
         sleep 0.1
     done
     [[ -S "$XDG_RUNTIME_DIR/pipewire-0" ]]
+    export FOSS_RDP_GNOME_CLIPBOARD_READER="$PWD/scripts/clipboard-ci/read-gnome-portal-selection.py"
     bash scripts/clipboard-ci/test-gnome-portal-authorization.sh /fixtures/foss_rdp_core \
         > "$XDG_RUNTIME_DIR/authorization.log" 2>&1 &
     portal_job=$!
