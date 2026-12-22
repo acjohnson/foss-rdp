@@ -36,8 +36,22 @@ stage 'Install Android 35 emulator image' 8m "$tools/sdkmanager" --install emula
 stage 'Generate production clipboard probe shell' 3m \
     bash "$root/scripts/mobile/prepare-clipboard-probe.sh" android "$work/app"
 stage 'Build probe APK' 12m bash -c 'cd "$1" && flutter build apk --debug' _ "$work/app"
-printf 'no\n' | timeout --kill-after=10 1m "$tools/avdmanager" create avd --force \
-    --name foss-clipboard --package "$image"
+# Keep avdmanager and the emulator on one explicit storage directory.
+export ANDROID_USER_HOME="$work/android-user"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_EMULATOR_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+echo 'Create Android emulator profile'
+timeout --kill-after=10 1m "$tools/avdmanager" create avd --force \
+    --name foss-clipboard --package "$image" --abi x86_64 \
+    --path "$ANDROID_AVD_HOME/foss-clipboard.avd" <<< 'no'
+if [[ ! -f "$ANDROID_AVD_HOME/foss-clipboard.ini" ]] ||
+    ! "$sdk/emulator/emulator" -list-avds | grep -Fxq foss-clipboard; then
+    echo '::error::The emulator cannot find the AVD created by avdmanager'
+    ls -al "$ANDROID_AVD_HOME"
+    "$tools/avdmanager" list avd || true
+    exit 1
+fi
 echo 'Start Android emulator'
 "$sdk/emulator/emulator" -avd foss-clipboard -no-window -no-audio -no-boot-anim \
     -no-snapshot -gpu swiftshader_indirect -accel on > "$work/emulator.log" 2>&1 &
