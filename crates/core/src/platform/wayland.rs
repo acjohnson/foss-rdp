@@ -1818,11 +1818,43 @@ mod tests {
         use ashpd::desktop::remote_desktop::RemoteDesktop;
         use std::io::Write;
 
-        let input =
+        let mut input =
             open_input_session(None, true).expect("grant clipboard on RemoteDesktop session");
         let Some(reader) = std::env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
             return;
         };
+        let runtime_dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+        let mapped = runtime_dir.join("foss-rdp-clipboard-reader-mapped");
+        let ready = runtime_dir.join("foss-rdp-clipboard-reader-ready");
+        let mut reader = std::process::Command::new("/usr/bin/python3")
+            .arg(reader)
+            .env("GDK_BACKEND", "wayland")
+            .spawn()
+            .expect("start independent GTK clipboard reader");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() && Instant::now() < deadline {
+            if mapped.exists() {
+                // A normal pointer click gives the GTK window focus in the
+                // headless session, which has no physical input devices.
+                input
+                    .inject(&InputEvent::PointerMove { x: 0.5, y: 0.5 })
+                    .expect("move pointer");
+                for pressed in [true, false] {
+                    input
+                        .inject(&InputEvent::PointerButton { button: 1, pressed })
+                        .expect("click reader");
+                }
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        if !ready.exists() {
+            let _ = reader.kill();
+            let _ = reader.wait();
+            panic!(
+                "GTK Wayland reader did not gain focus (mapped: {})",
+                mapped.exists()
+            );
+        }
         input.runtime.block_on(async {
             let clipboard = Clipboard::new().await.expect("connect to Clipboard portal");
             let transfers = clipboard
@@ -1831,21 +1863,7 @@ mod tests {
                 .expect("subscribe to clipboard transfers");
             futures_util::pin_mut!(transfers);
             let formats = ["text/html", "text/plain;charset=utf-8"];
-            let mut reader = std::process::Command::new("/usr/bin/python3")
-                .arg(reader)
-                .env("GDK_BACKEND", "wayland")
-                .spawn()
-                .expect("start independent GTK clipboard reader");
             let result = tokio::time::timeout(Duration::from_secs(20), async {
-                let ready = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap())
-                    .join("foss-rdp-clipboard-reader-ready");
-                while !ready.exists() {
-                    assert!(
-                        reader.try_wait().expect("reader status").is_none(),
-                        "GTK reader exited before focus"
-                    );
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
                 clipboard
                     .set_selection(
                         &input.session,

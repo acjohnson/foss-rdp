@@ -6,6 +6,7 @@ from pathlib import Path
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk
 
 
@@ -19,6 +20,7 @@ status = 1
 
 def activate(application):
     window = Gtk.ApplicationWindow(application=application, title="Clipboard reader")
+    window.fullscreen()
     window.present()
     clipboard = Gdk.Display.get_default().get_clipboard()
 
@@ -47,7 +49,12 @@ def activate(application):
 
     ready_file = Path(os.environ["XDG_RUNTIME_DIR"]) / "foss-rdp-clipboard-reader-ready"
 
+    mapped_file = ready_file.with_name("foss-rdp-clipboard-reader-mapped")
+
     def ready():
+        if window.get_mapped() and not mapped_file.exists():
+            mapped_file.touch()
+            print("GTK Wayland window mapped", flush=True)
         if not window.is_active():
             return GLib.SOURCE_CONTINUE
         if not ready_file.exists():
