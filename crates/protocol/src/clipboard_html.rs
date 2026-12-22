@@ -24,8 +24,30 @@ pub fn sanitize_fragment(fragment: &str) -> Result<String, HtmlFormatError> {
         return Err(HtmlFormatError::InvalidFragment);
     }
     const TAGS: &[&str] = &[
-        "b", "strong", "i", "em", "u", "s", "p", "div", "span", "br", "ul", "ol", "li",
-        "blockquote", "pre", "code", "sub", "sup", "h1", "h2", "h3", "h4", "h5", "h6",
+        "b",
+        "strong",
+        "i",
+        "em",
+        "u",
+        "s",
+        "p",
+        "div",
+        "span",
+        "br",
+        "ul",
+        "ol",
+        "li",
+        "blockquote",
+        "pre",
+        "code",
+        "sub",
+        "sup",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
     ];
     let mut out = String::with_capacity(fragment.len());
     let mut remaining = fragment;

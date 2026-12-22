@@ -63,6 +63,29 @@ impl SystemClipboard {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl SystemClipboard {
+    /// Read HTML when the active backend supports a rich selection.
+    pub fn read_html(&mut self) -> std::io::Result<Option<(ClipboardText, String)>> {
+        match &self.0 {
+            Backend::X11(clipboard) => clipboard
+                .read_html()
+                .map_err(|()| std::io::Error::other("could not read X11 clipboard HTML")),
+            _ => Ok(None),
+        }
+    }
+
+    /// Publish HTML and its plain-text fallback to the X11 selection.
+    pub fn write_html(&mut self, text: &ClipboardText, html: &str) -> std::io::Result<()> {
+        match &self.0 {
+            Backend::X11(clipboard) => clipboard
+                .write_html(text, html)
+                .map_err(|()| std::io::Error::other("could not write X11 clipboard HTML")),
+            _ => Err(std::io::ErrorKind::Unsupported.into()),
+        }
+    }
+}
+
 impl ClipboardBackend for SystemClipboard {
     type Error = ();
 
@@ -162,6 +185,11 @@ mod tests {
         let text = ClipboardText::try_from("héllo 📝\n\n".to_owned()).unwrap();
         first.write(&text).expect("claim X11 clipboard");
         assert_eq!(second.read(), Ok(Some(text)));
+        let rich = ClipboardText::try_from("formatted 📝".to_owned()).unwrap();
+        let html = "<b>formatted 📝</b>";
+        first.write_html(&rich, html).expect("claim rich X11 selection");
+        assert_eq!(second.read_html(), Ok(Some((rich.clone(), html.to_owned()))));
+        assert_eq!(second.read(), Ok(Some(rich)));
         let large = ClipboardText::try_from("é".repeat(MAX_TEXT_BYTES / 2)).unwrap();
         second.write(&large).expect("replace X11 clipboard owner");
         assert_eq!(first.read(), Ok(Some(large)));
