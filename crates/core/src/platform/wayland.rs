@@ -1132,6 +1132,13 @@ impl Drop for WaylandCapture {
 pub(crate) fn open_input(
     frame_size: Option<(u32, u32)>,
 ) -> Result<Box<dyn InputInjector>, InputError> {
+    open_input_session(frame_size, false)
+}
+
+fn open_input_session(
+    frame_size: Option<(u32, u32)>,
+    require_clipboard: bool,
+) -> Result<Box<dyn InputInjector>, InputError> {
     use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
     let runtime = portal_runtime().map_err(input_failed)?;
     let (portal, session, stream_id, portal_size, frame, watch) = runtime.block_on(async {
@@ -1173,12 +1180,26 @@ pub(crate) fn open_input(
             )
             .await
             .map_err(input_failed)?;
+        if require_clipboard {
+            let clipboard = ashpd::desktop::clipboard::Clipboard::new()
+                .await
+                .map_err(input_failed)?;
+            clipboard
+                .request(&session, Default::default())
+                .await
+                .map_err(input_failed)?;
+        }
         let response = portal
             .start(&session, None, Default::default())
             .await
             .map_err(input_failed)?
             .response()
             .map_err(input_failed)?;
+        if require_clipboard && !response.is_clipboard_enabled() {
+            return Err(InputError::Failed(
+                "RemoteDesktop portal did not grant clipboard access".into(),
+            ));
+        }
         let stream = response.streams().first().ok_or(InputError::Failed(
             "portal returned no screen streams".into(),
         ))?;
@@ -1786,6 +1807,14 @@ mod tests {
         input
             .inject(&InputEvent::PointerMove { x: 0.5, y: 0.5 })
             .expect("inject portal pointer event");
+    }
+
+    /// Exercise the actual server-side RemoteDesktop session setup. A portal
+    /// exposing the Clipboard interface does not necessarily grant access.
+    #[test]
+    #[ignore = "requires an authorized GNOME Wayland RemoteDesktop session"]
+    fn remote_desktop_portal_grants_clipboard() {
+        open_input_session(None, true).expect("grant clipboard on RemoteDesktop session");
     }
 
     #[test]
