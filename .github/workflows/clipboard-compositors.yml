@@ -25,6 +25,8 @@ jobs:
         include:
           - desktop: gnome
             package: mutter
+          - desktop: gnome-portal
+            package: gnome-shell
           - desktop: kde
             package: kwin-wayland
     steps:
@@ -54,6 +56,10 @@ jobs:
                 extras=(gnome-shell libglib2.0-bin dconf-gsettings-backend xwayland "$api" gcc pkg-config gobject-introspection)
                 if apt-cache show gir1.2-girepository-3.0 >/dev/null 2>&1; then extras+=(gir1.2-girepository-3.0); fi
               fi
+              if [[ "$DESKTOP" == gnome-portal ]]; then
+                extras=(xdg-desktop-portal xdg-desktop-portal-gnome libglib2.0-bin
+                  pipewire xwayland dbus-x11 at-spi2-core python3-pyatspi dconf-gsettings-backend)
+              fi
               apt-get install -y -qq --no-install-recommends "$COMPOSITOR_PACKAGE" dbus-daemon \
                 "${extras[@]}" wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 libcap2-bin xvfb xauth \
                 >/tmp/clipboard-apt.log 2>&1 || { tail -n 14 /tmp/clipboard-apt.log; exit 1; }
@@ -65,13 +71,16 @@ jobs:
                 if [[ -n $(getcap "$kwin") ]]; then setcap -r "$kwin"; fi
               fi
               useradd --create-home tester
-              if [[ "$DESKTOP" == gnome ]]; then
+              if [[ "$DESKTOP" == gnome* ]]; then
                 mkdir -p /run/dbus
                 dbus-daemon --system --fork
                 # No logind is running in this container. Let Shell select its
                 # supported headless session fallback instead of auto-starting it.
                 if [[ -d /run/systemd/seats ]]; then rmdir /run/systemd/seats; fi
                 dpkg-query -W gnome-shell
+                if [[ "$DESKTOP" == gnome-portal ]]; then
+                  exec runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome-portal
+                fi
                 runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome
                 exec runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome-bridge
               fi

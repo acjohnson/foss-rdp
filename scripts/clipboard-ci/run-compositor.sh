@@ -16,6 +16,15 @@ case "${1:?compositor required}" in
         command=(mutter --headless --wayland --virtual-monitor 640x480)
         mode=unavailable
         ;;
+    gnome-portal)
+        export XDG_CURRENT_DESKTOP=GNOME
+        export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data"
+        export GTK_A11Y=atspi
+        export LC_ALL=C.UTF-8
+        dbus-update-activation-environment XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_A11Y LC_ALL
+        command=(gnome-shell --headless --wayland --virtual-monitor 1280x800)
+        mode=gnome-portal
+        ;;
     gnome-bridge)
         export XDG_CURRENT_DESKTOP=GNOME
         export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data"
@@ -34,12 +43,21 @@ case "${1:?compositor required}" in
 esac
 "${command[@]}" > "$XDG_RUNTIME_DIR/compositor.log" 2>&1 &
 pid=$!
+portal_job=
+pipewire_job=
 cleanup() {
     status=$?
     if ((status != 0)); then
+        for log in authorization pipewire; do
+            if [[ -f "$XDG_RUNTIME_DIR/$log.log" ]]; then
+                tail -n 20 "$XDG_RUNTIME_DIR/$log.log" >&2
+            fi
+        done
         tail -n 15 "$XDG_RUNTIME_DIR/compositor.log" >&2
         grep -E "Foss RDP clipboard:|Extension foss-rdp-clipboard" "$XDG_RUNTIME_DIR/compositor.log" | tail -6 >&2 || true
     fi
+    if [[ -n "$portal_job" ]]; then kill "$portal_job" 2>/dev/null || true; fi
+    if [[ -n "$pipewire_job" ]]; then kill "$pipewire_job" 2>/dev/null || true; fi
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     rm -rf "$XDG_RUNTIME_DIR"
@@ -54,6 +72,24 @@ for _ in $(seq 1 100); do
 done
 [[ -n "$socket" ]]
 export WAYLAND_DISPLAY="${socket##*/}"
+if [[ "$mode" == gnome-portal ]]; then
+    dbus-update-activation-environment WAYLAND_DISPLAY
+    pipewire > "$XDG_RUNTIME_DIR/pipewire.log" 2>&1 &
+    pipewire_job=$!
+    for _ in $(seq 1 100); do
+        [[ ! -S "$XDG_RUNTIME_DIR/pipewire-0" ]] || break
+        kill -0 "$pipewire_job"
+        sleep 0.1
+    done
+    [[ -S "$XDG_RUNTIME_DIR/pipewire-0" ]]
+    bash scripts/clipboard-ci/test-gnome-portal-authorization.sh /fixtures/foss_rdp_core \
+        > "$XDG_RUNTIME_DIR/authorization.log" 2>&1 &
+    portal_job=$!
+    timeout --kill-after=5s 65s /usr/bin/python3 scripts/clipboard-ci/accept-gnome-portal-consent.py
+    wait "$portal_job"
+    cat "$XDG_RUNTIME_DIR/authorization.log"
+    exit 0
+fi
 if [[ "$mode" == gnome-bridge ]]; then
     bridge="$XDG_RUNTIME_DIR/foss-rdp-clipboard-${WAYLAND_DISPLAY}.sock"
     for _ in $(seq 1 100); do
