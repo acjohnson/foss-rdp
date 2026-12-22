@@ -30,6 +30,12 @@ stage() {
     fi
 }
 
+# Use the same SDK metadata and AVD home for install, creation, and launch.
+export ANDROID_USER_HOME="$work/android-user"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_EMULATOR_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+
 image='system-images;android-35;google_apis;x86_64'
 stage 'Install Android 35 emulator image' 8m "$tools/sdkmanager" --install emulator platform-tools "$image"
 # Build before starting the emulator so Gradle and boot do not compete for RAM.
@@ -40,15 +46,10 @@ stage 'Generate the independent paste consumer' 3m \
     bash "$root/scripts/mobile/prepare-clipboard-probe.sh" android "$work/peer" clipboard_peer
 stage 'Build the independent consumer APK' 8m \
     bash -c 'cd "$1" && flutter build apk --debug' _ "$work/peer"
-# Keep avdmanager and the emulator on one explicit storage directory.
-export ANDROID_USER_HOME="$work/android-user"
-export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
-export ANDROID_AVD_HOME="$ANDROID_EMULATOR_HOME/avd"
-mkdir -p "$ANDROID_AVD_HOME"
-echo 'Create Android emulator profile'
-timeout --kill-after=10 1m "$tools/avdmanager" create avd --force \
-    --name foss-clipboard --package "$image" --abi x86_64 \
-    --path "$ANDROID_AVD_HOME/foss-clipboard.avd" <<< 'no'
+# Supplying a stock profile avoids avdmanager's interactive hardware prompt.
+stage 'Create Android emulator profile' 3m "$tools/avdmanager" create avd --force \
+    --name foss-clipboard --package "$image" --abi x86_64 --device pixel_6 \
+    --path "$ANDROID_AVD_HOME/foss-clipboard.avd"
 if [[ ! -f "$ANDROID_AVD_HOME/foss-clipboard.ini" ]] ||
     ! "$sdk/emulator/emulator" -list-avds | grep -Fxq foss-clipboard; then
     echo '::error::The emulator cannot find the AVD created by avdmanager'
