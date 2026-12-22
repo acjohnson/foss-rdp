@@ -61,6 +61,16 @@ impl SystemClipboard {
         super::clipboard_windows::write_html(text, html)
             .map_err(|()| std::io::Error::other("could not write Windows clipboard HTML"))
     }
+
+    pub fn read_png(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        super::clipboard_windows::read_png()
+            .map_err(|()| std::io::Error::other("could not read Windows clipboard PNG"))
+    }
+
+    pub fn write_png(&mut self, data: &[u8]) -> std::io::Result<()> {
+        super::clipboard_windows::write_png(data)
+            .map_err(|()| std::io::Error::other("could not write Windows clipboard PNG"))
+    }
 }
 
 #[cfg(target_os = "linux")]
