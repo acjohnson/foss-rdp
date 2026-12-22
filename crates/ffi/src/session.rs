@@ -461,6 +461,169 @@ pub unsafe extern "C" fn frdp_session_finish_clipboard(
     }
 }
 
+/// Negotiate rich clipboard formats for a native mobile clipboard adapter.
+/// # Safety
+/// `session` must be null or a synchronized live session handle.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_set_rich_clipboard(
+    session: *const FrdpSession,
+    enabled: u8,
+) -> i32 {
+    match unsafe { session.as_ref() } {
+        Some(session) if session.live.set_clipboard_formats(enabled != 0, enabled != 0) => 0,
+        _ => -1,
+    }
+}
+
+/// Observe a packed clipboard item: empty for no selection, 1 followed by
+/// a big-endian u32 text length, UTF-8 text and optional HTML, or 2 followed by PNG.
+/// # Safety
+/// `session` must be null or a synchronized live session handle. `data` must
+/// point to `len` readable bytes unless `len` is zero.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_observe_rich_clipboard(
+    session: *const FrdpSession,
+    data: *const u8,
+    len: usize,
+    explicit: u8,
+) -> i32 {
+    use foss_rdp_protocol::clipboard::{ClipboardText, TextItem, MAX_TEXT_BYTES};
+    use foss_rdp_protocol::clipboard_html::sanitize_fragment;
+    use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, MAX_PNG_BYTES};
+
+    let Some(session) = (unsafe { session.as_ref() }) else {
+        return -1;
+    };
+    if len == 0 {
+        session.live.observe_clipboard_png(None);
+        return 0;
+    }
+    if data.is_null() || len > MAX_PNG_BYTES + 1 {
+        return -1;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    match bytes {
+        [2, png @ ..] if decode_clipboard_png(png).is_ok() => {
+            if explicit != 0 {
+                return i32::from(session.live.send_clipboard_png(png.to_vec()));
+            }
+            session.live.observe_clipboard_png(Some(png.to_vec()));
+            0
+        }
+        [1, a, b, c, d, body @ ..] => {
+            let boundary = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
+            let Some((text, html)) = body.split_at_checked(boundary) else {
+                return -1;
+            };
+            if text.len() > MAX_TEXT_BYTES || html.len() > MAX_TEXT_BYTES {
+                return -1;
+            }
+            let Some(text) = std::str::from_utf8(text)
+                .ok()
+                .and_then(|text| ClipboardText::try_from(text.to_owned()).ok())
+            else {
+                return -1;
+            };
+            let html = (!html.is_empty())
+                .then(|| std::str::from_utf8(html).ok())
+                .flatten()
+                .and_then(|html| sanitize_fragment(html).ok())
+                .and_then(|html| ClipboardText::try_from(html).ok());
+            session.live.observe_clipboard_png(None);
+            let item = TextItem { text, html };
+            if explicit != 0 {
+                i32::from(session.live.send_clipboard_item(item))
+            } else {
+                i32::from(session.live.observe_clipboard_item(item))
+            }
+        }
+        _ => -1,
+    }
+}
+
+/// Reserve the next remote PNG or text item in the packed clipboard format.
+/// Free a returned allocation with `frdp_clipboard_bytes_free` and acknowledge
+/// the write with `frdp_session_finish_rich_clipboard`.
+/// # Safety
+/// `session` must be null or a synchronized live session handle. `length`,
+/// `generation`, and `delivery_id` must be separate writable outputs or null.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_take_rich_clipboard(
+    session: *const FrdpSession,
+    length: *mut usize,
+    generation: *mut u64,
+    delivery_id: *mut u64,
+) -> *mut u8 {
+    if length.is_null() || generation.is_null() || delivery_id.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Some(session) = (unsafe { session.as_ref() }) else {
+        return std::ptr::null_mut();
+    };
+    let (epoch, id, bytes) = if let Some((epoch, id, png)) = session.live.take_clipboard_png() {
+        if foss_rdp_protocol::clipboard_png::decode_clipboard_png(&png).is_err() {
+            session.live.finish_clipboard_png(epoch, id, false);
+            return std::ptr::null_mut();
+        }
+        let mut bytes = Vec::with_capacity(1 + png.len());
+        bytes.push(2);
+        bytes.extend(png);
+        (epoch, id, bytes)
+    } else if let Some((epoch, id, item)) = session.live.take_clipboard_item() {
+        let text = String::from(item.text);
+        let html = item.html.and_then(|html| {
+            foss_rdp_protocol::clipboard_html::sanitize_fragment(&String::from(html)).ok()
+        });
+        let mut bytes = Vec::with_capacity(5 + text.len() + html.as_ref().map_or(0, String::len));
+        bytes.push(1);
+        bytes.extend_from_slice(&(text.len() as u32).to_be_bytes());
+        bytes.extend(text.into_bytes());
+        if let Some(html) = html {
+            bytes.extend(html.into_bytes());
+        }
+        (epoch, id, bytes)
+    } else {
+        return std::ptr::null_mut();
+    };
+    let bytes = bytes.into_boxed_slice();
+    unsafe {
+        length.write(bytes.len());
+        generation.write(epoch);
+        delivery_id.write(id);
+    }
+    Box::into_raw(bytes).cast::<u8>()
+}
+
+/// Free a packed clipboard item returned by `frdp_session_take_rich_clipboard`.
+/// # Safety
+/// `data` must be null or the original, not-yet-freed pointer with its exact length.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_clipboard_bytes_free(data: *mut u8, length: usize) {
+    if !data.is_null() {
+        unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(data, length))) };
+    }
+}
+
+/// Complete a reserved native clipboard write. `kind` is 1 for text, 2 for PNG.
+/// # Safety
+/// `session` must be null or a synchronized live session handle.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_finish_rich_clipboard(
+    session: *const FrdpSession,
+    generation: u64,
+    delivery_id: u64,
+    kind: u8,
+    written: u8,
+) {
+    if let Some(session) = unsafe { session.as_ref() } {
+        match kind {
+            1 => session.live.finish_clipboard(generation, delivery_id, written != 0),
+            2 => session.live.finish_clipboard_png(generation, delivery_id, written != 0),
+            _ => {}
+        }
+    }
+}
+
 /// Release a decoded frame returned by `frdp_session_poll_frame`.
 ///
 /// # Safety

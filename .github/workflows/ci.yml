@@ -434,7 +434,9 @@ jobs:
 
       - name: Generate Android shell
         working-directory: flutter
-        run: flutter create --platforms=android .
+        run: |
+          flutter create --platforms=android .
+          python3 tool/install_android_clipboard.py
 
       # Cache Gradle dependency artifacts/wrapper using the action's managed
       # cleanup (not whole ~/.gradle, daemon state or local credentials).

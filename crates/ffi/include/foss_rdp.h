@@ -64,6 +64,17 @@ void frdp_session_finish_clipboard(const FrdpSession *session,
                                    uint64_t generation, uint64_t delivery_id,
                                    uint8_t written);
 
+/* Native rich clipboard: 1 + big-endian UTF-8 text length + text + optional HTML,
+ * or 2 + PNG. A zero-length observation means no supported local selection. */
+int32_t frdp_session_set_rich_clipboard(const FrdpSession *session, uint8_t enabled);
+int32_t frdp_session_observe_rich_clipboard(const FrdpSession *session, const uint8_t *data,
+                                             size_t len, uint8_t explicit_send);
+uint8_t *frdp_session_take_rich_clipboard(const FrdpSession *session, size_t *length,
+                                         uint64_t *generation, uint64_t *delivery_id);
+void frdp_clipboard_bytes_free(uint8_t *data, size_t length);
+void frdp_session_finish_rich_clipboard(const FrdpSession *session, uint64_t generation,
+                                        uint64_t delivery_id, uint8_t kind, uint8_t written);
+
 /* Input APIs return 0 when queued and -1 for invalid/closed sessions. */
 int32_t frdp_session_pointer_move(FrdpSession *session, float x, float y);
 /* Button numbers: 1 = left, 2 = middle, 3 = right. */

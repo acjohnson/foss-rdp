@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:foss_rdp_texture/foss_rdp_texture.dart';
 import 'dart:ui' as ui;
 
@@ -259,6 +260,9 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   Timer? _timer;
   Timer? _audioTimer;
   Timer? _clipboardTimer;
+  static const _mobileClipboard = MethodChannel('foss_rdp/clipboard');
+  bool? _mobileClipboardAvailable;
+  bool get _isMobileClipboard => Platform.isAndroid || Platform.isIOS;
   bool _clipboardWanted = true;
   bool _clipboardRequested = false;
   bool _clipboardBusy = false;
@@ -513,7 +517,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     if (!_clipboardRequested) return;
     _clipboardEpoch++;
     _clipboardRequested = false;
-    _session.setClipboard(false);
+    if (_mobileClipboardAvailable == true) {
+      _session.setRichClipboard(false);
+    } else {
+      _session.setClipboard(false);
+    }
   }
 
   void _toggleClipboard() {
@@ -521,6 +529,53 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       _clipboardWanted = !_clipboardWanted;
       if (!_clipboardWanted) _cancelClipboard();
     });
+  }
+
+  Future<void> _sendMobileClipboard() async {
+    if (!_clipboardWanted || !_clipboardRequested || _clipboardBusy ||
+        _mobileClipboardAvailable != true ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    _clipboardBusy = true;
+    final epoch = _clipboardEpoch;
+    try {
+      final data = await _mobileClipboard.invokeMethod<Uint8List>('read');
+      if (mounted && epoch == _clipboardEpoch && data != null) {
+        _session.observeRichClipboard(data, explicit: true);
+      }
+    } on PlatformException {
+      // A denied paste permission must not be treated as an empty clipboard.
+    } finally {
+      _clipboardBusy = false;
+    }
+  }
+
+  Future<void> _syncMobileClipboard() async {
+    _clipboardBusy = true;
+    final epoch = _clipboardEpoch;
+    try {
+      final update = _session.takeRichClipboard();
+      if (update != null) {
+        var written = false;
+        try {
+          written = await _mobileClipboard.invokeMethod<bool>('write', update.data) ?? false;
+        } finally {
+          _session.finishRichClipboard(update.generation, update.id, update.data.first, written);
+        }
+      } else if (Platform.isAndroid) {
+        // Android only exposes the clipboard while the app is focused. On
+        // iOS, read only on an explicit user action to avoid paste prompts.
+        final data = await _mobileClipboard.invokeMethod<Uint8List>('read');
+        if (mounted && epoch == _clipboardEpoch && data != null) {
+          _session.observeRichClipboard(data);
+        }
+      }
+    } on PlatformException {
+      // Focus or permission changed while the native operation was pending.
+    } finally {
+      _clipboardBusy = false;
+    }
   }
 
   Future<void> _syncClipboard() async {
@@ -544,11 +599,30 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       _clipboardRequested = false;
       _clipboardGeneration = generation;
     }
+    if (_isMobileClipboard && _mobileClipboardAvailable == null) {
+      _clipboardBusy = true;
+      try {
+        _mobileClipboardAvailable = await _mobileClipboard.invokeMethod<bool>('available') ?? false;
+      } on MissingPluginException {
+        _mobileClipboardAvailable = false;
+      } on PlatformException {
+        _mobileClipboardAvailable = false;
+      } finally {
+        _clipboardBusy = false;
+      }
+      return;
+    }
     if (!_clipboardRequested) {
-      _clipboardRequested = _session.setClipboard(true);
+      _clipboardRequested = _mobileClipboardAvailable == true
+          ? _session.setRichClipboard(true)
+          : _session.setClipboard(true);
       return;
     }
     if ((flags & 2) == 0) return;
+    if (_mobileClipboardAvailable == true) {
+      await _syncMobileClipboard();
+      return;
+    }
     _clipboardBusy = true;
     final epoch = _clipboardEpoch;
     try {
@@ -1017,6 +1091,12 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                 ),
               ),
             ),
+            if (Platform.isIOS && (_session.clipboardFlags & 1) != 0)
+              IconButton(
+                tooltip: 'Send clipboard to remote',
+                onPressed: () => unawaited(_sendMobileClipboard()),
+                icon: const Icon(Icons.upload),
+              ),
             if ((_session.clipboardFlags & 1) != 0)
               IconButton(
                 tooltip: _clipboardWanted

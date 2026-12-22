@@ -283,6 +283,40 @@ impl LiveSession {
         true
     }
 
+    /// Explicit user-initiated paste from the local clipboard.
+    pub fn send_clipboard_png(&self, png: Vec<u8>) -> bool {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.sync.can_transfer() || !state.image_enabled {
+            return false;
+        }
+        if self
+            .commands
+            .try_send(Command::ClipboardPng(state.generation, png.clone()))
+            .is_err()
+        {
+            return false;
+        }
+        state.image_baseline = Some(Some(png));
+        true
+    }
+
+    /// Explicit user-initiated paste from the local clipboard.
+    pub fn send_clipboard_item(&self, item: TextItem) -> bool {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.sync.can_transfer() {
+            return false;
+        }
+        if self
+            .commands
+            .try_send(Command::ClipboardText(state.generation, item.clone()))
+            .is_err()
+        {
+            return false;
+        }
+        state.sync.record_remote_item(item);
+        true
+    }
+
     pub fn observe_clipboard_png(&self, png: Option<Vec<u8>>) {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
         if !state.sync.can_transfer()
