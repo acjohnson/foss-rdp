@@ -180,10 +180,6 @@ impl ClipboardBackend for SystemClipboard {
         if let Backend::Wayland(clipboard) = &self.0 {
             return clipboard.read_item();
         }
-        #[cfg(target_os = "linux")]
-        if let Backend::Gnome(clipboard) = &self.0 {
-            return clipboard.read_item();
-        }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if let Ok(Some((text, html))) = self.read_html() {
             return Ok(Some(TextItem {
@@ -200,10 +196,6 @@ impl ClipboardBackend for SystemClipboard {
     fn write_item(&mut self, item: &TextItem) -> Result<(), ()> {
         #[cfg(target_os = "linux")]
         if let Backend::Wayland(clipboard) = &self.0 {
-            return clipboard.write_item(item);
-        }
-        #[cfg(target_os = "linux")]
-        if let Backend::Gnome(clipboard) = &self.0 {
             return clipboard.write_item(item);
         }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -371,13 +363,6 @@ mod tests {
             assert_eq!(second.read_text(), Ok(Some(text)));
             std::mem::swap(&mut first, &mut second);
         }
-        let rich = TextItem {
-            text: ClipboardText::try_from("formatted 📝".to_owned()).unwrap(),
-            html: Some(ClipboardText::try_from("<b>formatted 📝</b>".to_owned()).unwrap()),
-        };
-        first.write_item(&rich).expect("publish GNOME HTML");
-        assert_eq!(second.read_text(), Ok(Some(rich.text.clone())));
-        assert_eq!(second.read_item(), Ok(Some(rich)));
         use foss_rdp_protocol::clipboard_png::{
             decode_clipboard_png, encode_clipboard_png, RgbaImage,
         };

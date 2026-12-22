@@ -1,13 +1,11 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const LIMIT = 64 * 1024;
 const PNG_LIMIT = 4 * 1024 * 1024;
 const PNG = 'image/png';
-const HTML = 'text/html';
 const TIMEOUT_MS = 1000;
 const MAX_CONNECTIONS = 8;
 const MIME = 'text/plain;charset=utf-8';
@@ -53,47 +51,6 @@ function reply(stream, status, cancel, data = new Uint8Array()) {
         [frame, GLib.PRIORITY_DEFAULT, cancel]);
 }
 
-// Mutter's built-in memory source offers only one MIME type. Both rich
-// text representations must be visible on the same selection owner.
-const RichTextSource = GObject.registerClass(class RichTextSource extends Meta.SelectionSource {
-    _init(text, html) {
-        super._init();
-        this._types = [MIME, HTML];
-        this._bytes = [new GLib.Bytes(text), new GLib.Bytes(html)];
-    }
-
-    vfunc_get_mimetypes() {
-        return this._types.slice();
-    }
-
-    vfunc_read_async(mime, cancel, callback) {
-        const task = Gio.Task.new(this, cancel, callback);
-        task.return_int(this._types.indexOf(mime));
-    }
-
-    vfunc_read_finish(result) {
-        const index = result.propagate_int();
-        return index >= 0 ? Gio.MemoryInputStream.new_from_bytes(this._bytes[index]) : null;
-    }
-});
-
-async function readSelection(selection, mime, limit, cancel) {
-    const stream = Gio.MemoryOutputStream.new_resizable();
-    await asyncCall(selection, 'transfer_async', 'transfer_finish',
-        [CLIPBOARD, mime, limit + 1, stream, cancel]);
-    stream.close(null);
-    const bytes = stream.steal_as_bytes().get_data();
-    return bytes.length > limit ? null : bytes;
-}
-
-function packText(text, html) {
-    const bytes = new Uint8Array(4 + text.length + html.length);
-    new DataView(bytes.buffer).setUint32(0, text.length);
-    bytes.set(text, 4);
-    bytes.set(html, 4 + text.length);
-    return bytes;
-}
-
 export default class ClipboardExtension extends Extension {
     enable() {
         // GNOME Shell owns this clipboard. No input simulation or focus changes.
@@ -104,11 +61,6 @@ export default class ClipboardExtension extends Extension {
             GLib.get_user_runtime_dir(), `foss-rdp-clipboard-${display}.sock`,
         ]);
         this._selection = global.display.get_selection();
-        this._serial = 0;
-        this._ownerSignal = this._selection.connect('owner-changed', (_selection, type) => {
-            if (type === CLIPBOARD)
-                this._serial++;
-        });
         this._clients = new Set();
         this._owner = null;
         this._socket = new Gio.SocketService();
@@ -134,9 +86,6 @@ export default class ClipboardExtension extends Extension {
         if (this._owner !== null)
             this._selection?.unset_owner(CLIPBOARD, this._owner);
         this._owner = null;
-        if (this._ownerSignal)
-            this._selection?.disconnect(this._ownerSignal);
-        this._ownerSignal = 0;
         this._selection = null;
         if (this._path) {
             try {
@@ -162,8 +111,8 @@ export default class ClipboardExtension extends Extension {
             const header = await readExact(input, 5, cancel);
             const length = new DataView(header.buffer).getUint32(1);
             const op = header[0];
-            const limit = op === 4 || op === 5 ? PNG_LIMIT : op === 7 ? 2 * LIMIT + 4 : LIMIT;
-            if (length > limit || (op !== 2 && op !== 5 && op !== 7 && length !== 0)) {
+            const limit = op === 4 || op === 5 ? PNG_LIMIT : LIMIT;
+            if (length > limit || (op !== 2 && op !== 5 && length !== 0)) {
                 await reply(output, ERROR, cancel);
                 return;
             }
@@ -192,50 +141,6 @@ export default class ClipboardExtension extends Extension {
                 } else {
                     await reply(output, OK, cancel, bytes);
                 }
-                break;
-            }
-            case 6: {
-                const selection = this._selection;
-                const serial = this._serial;
-                const types = selection.get_mimetypes(CLIPBOARD) ?? [];
-                const mime = TYPES.find(type => types.includes(type));
-                if (mime === undefined || !types.includes(HTML)) {
-                    await reply(output, NO_TEXT, cancel);
-                    break;
-                }
-                const text = await readSelection(selection, mime, LIMIT, cancel);
-                const html = await readSelection(selection, HTML, LIMIT, cancel);
-                if (serial !== this._serial || text === null || html === null) {
-                    await reply(output, NO_TEXT, cancel);
-                    break;
-                }
-                await reply(output, OK, cancel, packText(text, html));
-                break;
-            }
-            case 7: {
-                const bytes = await readExact(input, length, cancel);
-                if (length < 4) {
-                    await reply(output, ERROR, cancel);
-                    break;
-                }
-                const boundary = 4 + new DataView(bytes.buffer).getUint32(0);
-                if (boundary > length || boundary - 4 > LIMIT || length - boundary > LIMIT) {
-                    await reply(output, ERROR, cancel);
-                    break;
-                }
-                const text = bytes.subarray(4, boundary);
-                const html = bytes.subarray(boundary);
-                const decoder = new TextDecoder('utf-8', {fatal: true});
-                decoder.decode(text);
-                decoder.decode(html);
-                if (text.includes(0) || html.includes(0) || cancel.is_cancelled()) {
-                    await reply(output, ERROR, cancel);
-                    break;
-                }
-                const owner = new RichTextSource(text, html);
-                this._selection.set_owner(CLIPBOARD, owner);
-                this._owner = owner;
-                await reply(output, OK, cancel);
                 break;
             }
             case 2:

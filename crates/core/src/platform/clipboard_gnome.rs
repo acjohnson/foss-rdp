@@ -1,6 +1,5 @@
 //! Opt-in GNOME Shell integration for sessions without Wayland data-control.
-use foss_rdp_protocol::clipboard::{ClipboardText, TextItem, MAX_TEXT_BYTES};
-use foss_rdp_protocol::clipboard_html::sanitize_fragment;
+use foss_rdp_protocol::clipboard::{ClipboardText, MAX_TEXT_BYTES};
 use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, MAX_PNG_BYTES};
 use std::io::{Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -62,10 +61,10 @@ impl GnomeClipboard {
         let mut header = [0; 5];
         stream.read_exact(&mut header).map_err(|_| ())?;
         let length = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-        let limit = match op {
-            4 => MAX_PNG_BYTES,
-            6 => 2 * MAX_TEXT_BYTES + 4,
-            _ => MAX_TEXT_BYTES,
+        let limit = if op == 4 {
+            MAX_PNG_BYTES
+        } else {
+            MAX_TEXT_BYTES
         };
         match header[0] {
             0 if length <= limit => {
@@ -105,33 +104,6 @@ impl GnomeClipboard {
         }
     }
 
-    pub(super) fn read_item(&self) -> Result<Option<TextItem>, ()> {
-        if let Ok(Some(bytes)) = self.request(6, &[]) {
-            if let Some(item) = decode_item(&bytes) {
-                return Ok(Some(item));
-            }
-        }
-        self.read().map(|text| text.map(Into::into))
-    }
-
-    pub(super) fn write_item(&self, item: &TextItem) -> Result<(), ()> {
-        if let Some(html) = &item.html {
-            if let Ok(html) = sanitize_fragment(&String::from(html.clone())) {
-                let text = String::from(item.text.clone());
-                if html.len() <= MAX_TEXT_BYTES {
-                    let mut bytes = Vec::with_capacity(4 + text.len() + html.len());
-                    bytes.extend_from_slice(&(text.len() as u32).to_be_bytes());
-                    bytes.extend_from_slice(text.as_bytes());
-                    bytes.extend_from_slice(html.as_bytes());
-                    if self.request(7, &bytes) == Ok(Some(Vec::new())) {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        self.write(&item.text)
-    }
-
     pub(super) fn read(&self) -> Result<Option<ClipboardText>, ()> {
         Ok(self.request(1, &[])?.and_then(|data| {
             String::from_utf8(data)
@@ -147,19 +119,4 @@ impl GnomeClipboard {
             Err(())
         }
     }
-}
-
-fn decode_item(bytes: &[u8]) -> Option<TextItem> {
-    let (length, parts) = bytes.split_first_chunk::<4>()?;
-    let boundary = u32::from_be_bytes(*length) as usize;
-    let (text, html) = parts.split_at_checked(boundary)?;
-    if html.len() > MAX_TEXT_BYTES {
-        return None;
-    }
-    let text = ClipboardText::try_from(std::str::from_utf8(text).ok()?.to_owned()).ok()?;
-    let html = sanitize_fragment(std::str::from_utf8(html).ok()?).ok()?;
-    Some(TextItem {
-        text,
-        html: ClipboardText::try_from(html).ok(),
-    })
 }
