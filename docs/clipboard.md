@@ -64,5 +64,20 @@ exposes bounded plain text and PNG through a same-user socket in the private
 session runtime directory. It is never installed or enabled automatically.
 Once enabled, supported connections sync by default. Disable the extension to
 remove the bridge. Without it, the clipboard stays unavailable and video and
-input continue to work as before. GNOME HTML is not currently supported;
-formatted text falls back to plain text on the GNOME bridge.
+input continue to work as before.
+
+For HTML on GNOME, build the extension's optional native selection source
+against the Mutter development package that matches your installed GNOME Shell.
+The build also needs a C compiler, `pkg-config`, `g-ir-scanner` and
+`g-ir-compiler`. From the extracted Linux archive, after copying the extension:
+
+```sh
+bash gnome-clipboard/build-rich-source.sh \
+  "$extensions/foss-rdp-clipboard@foss-rdp"
+```
+
+Restart your GNOME session after installing the module. If multiple Mutter
+SDK versions are installed, pass the matching numeric `libmutter` API as the
+second argument. Rebuild after a Mutter API upgrade. Without the module, the
+bridge still supports plain text and PNG; formatted text is pasted as plain
+text. CI builds and tests the module inside a real GNOME Shell session.

@@ -2509,7 +2509,8 @@ mod clipboard_test {
         mut remote: impl foss_rdp_protocol::clipboard::ClipboardBackend<Error = ()> + Send + 'static,
         injected: Option<ClipboardBackend>,
     ) {
-        let test_html = injected.is_some();
+        let test_html = remote.supports_png();
+        let native = injected.is_none();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let server = tokio::spawn(async move {
@@ -2639,10 +2640,16 @@ mod clipboard_test {
                     }
                     assert!(viewer.set_clipboard(false));
                     assert!(!viewer.observe_clipboard(text("after opt-out")));
-                    assert_eq!(remote.read_text(), Ok(Some(text("server copy"))));
+                    let expected = if test_html && native {
+                        None // An image replaces all prior text representations.
+                    } else {
+                        Some(text("server copy"))
+                    };
+                    assert_eq!(remote.read_text(), Ok(expected));
                     remote.write_text(&text("after server opt-out")).unwrap();
                     tokio::time::sleep(Duration::from_millis(350)).await;
                     assert!(viewer.take_clipboard().is_none());
+                    assert!(viewer.take_clipboard_png().is_none());
                 });
         });
         viewer_test.await.unwrap();
