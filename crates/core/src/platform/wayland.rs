@@ -1818,6 +1818,7 @@ mod tests {
     fn remote_desktop_portal_grants_clipboard() {
         use ashpd::desktop::clipboard::{Clipboard, SetSelectionOptions};
         use ashpd::desktop::remote_desktop::RemoteDesktop;
+        use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, encode_clipboard_png, RgbaImage};
         use std::io::{Read, Write};
 
         let Some(reader) = std::env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
@@ -1825,6 +1826,14 @@ mod tests {
             return;
         };
         let runtime_dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+        let png = encode_clipboard_png(&RgbaImage {
+            width: 1,
+            height: 2,
+            rgba: vec![12, 24, 36, 128, 48, 60, 72, 255],
+        })
+        .expect("encode portal PNG fixture");
+        std::fs::write(runtime_dir.join("foss-rdp-clipboard-out.png"), &png)
+            .expect("write expected PNG bytes for GTK reader");
         let handle_file = runtime_dir.join("foss-rdp-clipboard-reader-handle");
         let mut reader = std::process::Command::new("/usr/bin/python3")
             .arg(reader)
@@ -1863,7 +1872,7 @@ mod tests {
                 .await
                 .expect("subscribe to clipboard owner changes");
             futures_util::pin_mut!(owners);
-            let formats = ["text/html", "text/plain;charset=utf-8"];
+            let formats = ["text/html", "text/plain;charset=utf-8", "image/png"];
             let result = tokio::time::timeout(Duration::from_secs(20), async {
                 clipboard
                     .set_selection(
@@ -1871,7 +1880,7 @@ mod tests {
                         SetSelectionOptions::default().set_mime_types(&formats),
                     )
                     .await
-                    .expect("offer HTML and plain text on one selection");
+                    .expect("offer HTML, plain text, and PNG on one selection");
 
                 let mut served = std::collections::HashSet::new();
                 let gtk_owner = loop {
@@ -1894,8 +1903,9 @@ mod tests {
                     };
                     eprintln!("GTK clipboard request {serial}: {mime}");
                     let payload = match mime.as_str() {
-                        "text/html" => "<b>Portal clipboard</b>",
-                        "text/plain;charset=utf-8" => "Portal clipboard",
+                        "text/html" => b"<b>Portal clipboard</b>".as_slice(),
+                        "text/plain;charset=utf-8" => b"Portal clipboard".as_slice(),
+                        "image/png" => &png,
                         _ => panic!("unexpected MIME request: {mime}"),
                     };
                     let fd = clipboard
@@ -1903,7 +1913,7 @@ mod tests {
                         .await
                         .expect("transfer pipe");
                     std::fs::File::from(OwnedFd::from(fd))
-                        .write_all(payload.as_bytes())
+                        .write_all(payload)
                         .expect("write transfer");
                     clipboard
                         .selection_write_done(&session, serial, true)
@@ -1916,14 +1926,15 @@ mod tests {
                     "GTK did not request each advertised MIME type: {served:?}"
                 );
                 for (mime, expected) in [
-                    ("text/html", "<i>GTK clipboard</i>"),
-                    ("text/plain;charset=utf-8", "GTK clipboard"),
+                    ("text/html", Some("<i>GTK clipboard</i>")),
+                    ("text/plain;charset=utf-8", Some("GTK clipboard")),
+                    ("image/png", None),
                 ] {
                     let fd = clipboard
                         .selection_read(&gtk_owner, mime)
                         .await
                         .expect("open reverse clipboard transfer");
-                    let len = expected.len() as u64;
+                    let len = expected.map_or(1024, |text| text.len()) as u64;
                     let bytes = tokio::task::spawn_blocking(move || {
                         let mut bytes = Vec::new();
                         std::fs::File::from(OwnedFd::from(fd))
@@ -1934,7 +1945,13 @@ mod tests {
                     .await
                     .expect("join GTK clipboard read")
                     .expect("read GTK clipboard payload");
-                    assert_eq!(bytes, expected.as_bytes(), "GTK clipboard {mime}");
+                    if let Some(expected) = expected {
+                        assert_eq!(bytes, expected.as_bytes(), "GTK clipboard {mime}");
+                    } else {
+                        let image = decode_clipboard_png(&bytes).expect("decode GTK clipboard PNG");
+                        assert_eq!((image.width, image.height), (2, 1));
+                        assert_eq!(image.rgba, [33, 44, 55, 0, 100, 110, 120, 128]);
+                    }
                     eprintln!("Portal read GTK Wayland {mime}");
                 }
                 std::fs::write(runtime_dir.join("foss-rdp-clipboard-reverse-verified"), [])
