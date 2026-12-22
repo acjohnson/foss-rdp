@@ -55,21 +55,30 @@ function reply(stream, status, cancel, data = new Uint8Array()) {
 // GJS cannot implement a Mutter vfunc that takes an async callback. Load
 // the optional, ABI-matched native selection source if installed.
 let richSource = null;
-const nativePath = Gio.File.new_for_uri(import.meta.url).get_parent().get_child('native').get_path();
-if (GLib.file_test(`${nativePath}/FossClipboard-1.0.typelib`, GLib.FileTest.IS_REGULAR)) {
+const nativeRoot = Gio.File.new_for_uri(import.meta.url).get_parent().get_child('native').get_path();
+if (GLib.file_test(nativeRoot, GLib.FileTest.IS_DIR)) {
     try {
         // Newer GJS uses GLib's GIRepository 3.0 default instance. Older
         // GNOME Shell releases use the static GIRepository 2.0 path API.
         let repository;
+        let pathApi;
         try {
             const {default: GIRepository} = await import('gi://GIRepository?version=3.0');
             repository = GIRepository.Repository.dup_default();
+            pathApi = repository;
         } catch (_) {
             const {default: GIRepository} = await import('gi://GIRepository?version=2.0');
-            repository = GIRepository.Repository;
+            repository = GIRepository.Repository.get_default();
+            pathApi = GIRepository.Repository;
         }
-        repository.prepend_search_path(nativePath);
-        repository.prepend_library_path(nativePath);
+        const abi = repository.get_version('Meta');
+        if (!/^\d+$/.test(abi))
+            throw new Error('unknown Mutter ABI');
+        const nativePath = `${nativeRoot}/${abi}`;
+        if (!GLib.file_test(`${nativePath}/FossClipboard-1.0.typelib`, GLib.FileTest.IS_REGULAR))
+            throw new Error(`no bundled module for Mutter ABI ${abi}`);
+        pathApi.prepend_search_path(nativePath);
+        pathApi.prepend_library_path(nativePath);
         const {default: FossClipboard} = await import('gi://FossClipboard?version=1.0');
         if (typeof FossClipboard.rich_source_new !== 'function')
             throw new Error('native selection constructor unavailable');

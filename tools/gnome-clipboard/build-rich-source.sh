@@ -5,8 +5,8 @@ root=$(cd -- "$(dirname -- "$0")" && pwd)
 output=${1:?usage: build-rich-source.sh EXTENSION_DIRECTORY [MUTTER_API]}
 api=${2:-$(pkg-config --list-all | awk '$1 ~ /^libmutter-[0-9]+$/ {sub(/^libmutter-/, "", $1); print $1}' | sort -n | tail -1)}
 [[ "$api" =~ ^[0-9]+$ ]] || { echo 'No libmutter development ABI found' >&2; exit 1; }
-mkdir -p "$output/native"
-output=$(cd -- "$output/native" && pwd)
+mkdir -p "$output/native/$api"
+output=$(cd -- "$output/native/$api" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"

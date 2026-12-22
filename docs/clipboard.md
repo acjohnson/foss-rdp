@@ -66,18 +66,10 @@ Once enabled, supported connections sync by default. Disable the extension to
 remove the bridge. Without it, the clipboard stays unavailable and video and
 input continue to work as before.
 
-For HTML on GNOME, build the extension's optional native selection source
-against the Mutter development package that matches your installed GNOME Shell.
-The build also needs a C compiler, `pkg-config`, `g-ir-scanner` and
-`g-ir-compiler`. From the extracted Linux archive, after copying the extension:
-
-```sh
-bash gnome-clipboard/build-rich-source.sh \
-  "$extensions/foss-rdp-clipboard@foss-rdp"
-```
-
-Restart your GNOME session after installing the module. If multiple Mutter
-SDK versions are installed, pass the matching numeric `libmutter` API as the
-second argument. Rebuild after a Mutter API upgrade. Without the module, the
-bridge still supports plain text and PNG; formatted text is pasted as plain
-text. CI builds and tests the module inside a real GNOME Shell session.
+Linux release archives bundle the native HTML source for GNOME Shell 46, 48,
+and 51 (Mutter ABI 14, 16, and 19) on their respective x86-64 and ARM64
+architectures. Copy the entire extension directory as shown above; **no local
+build or development packages are needed** for a bundled ABI. The extension
+selects the native module matching the running Shell. Other Mutter ABIs, or a
+module that cannot load, retain plain text and PNG support and paste formatted
+text as plain text.
