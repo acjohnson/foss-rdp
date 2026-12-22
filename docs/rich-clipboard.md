@@ -1,7 +1,8 @@
 # Rich clipboard and image transfers
 
-This is the implementation plan for the follow-up to plain-text clipboard
-sharing. Existing builds still exchange plain text only.
+This document tracks the rich clipboard follow-up to plain-text sharing. See
+[Clipboard sharing](clipboard.md) for behavior and current limits. The
+implementation and validation are not yet complete across all platforms.
 
 ## Interoperability contract
 
