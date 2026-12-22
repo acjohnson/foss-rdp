@@ -234,6 +234,45 @@ pub enum InputEvent {
 mod resumption_tests {
     use super::*;
     #[test]
+    fn legacy_clipboard_messages_decode_plain_fallback_and_ignore_png_offer() {
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Legacy {
+            ClipboardConsent { enabled: bool },
+            ClipboardUpdate { text: crate::clipboard::ClipboardText },
+        }
+
+        let plain = crate::clipboard::ClipboardText::try_from("fallback".to_owned()).unwrap();
+        let html = crate::clipboard::ClipboardText::try_from("<b>fallback</b>".to_owned()).unwrap();
+        let wire = serde_json::to_vec(&ServerMessage::ClipboardUpdate {
+            text: plain.clone(),
+            html: Some(html),
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Legacy>(&wire).unwrap(),
+            Legacy::ClipboardUpdate { text } if text == plain
+        ));
+        let wire = serde_json::to_vec(&ClientMessage::ClipboardConsent {
+            enabled: true,
+            png: true,
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Legacy>(&wire).unwrap(),
+            Legacy::ClipboardConsent { enabled: true }
+        ));
+        assert!(matches!(
+            serde_json::from_str::<ServerMessage>(r#"{"type":"clipboard_consent","enabled":true}"#)
+                .unwrap(),
+            ServerMessage::ClipboardConsent {
+                enabled: true,
+                png: false
+            }
+        ));
+    }
+
+    #[test]
     fn clipboard_updates_round_trip_without_leaking_in_debug() {
         let secret = "private clipboard 📝";
         let text = crate::clipboard::ClipboardText::try_from(secret.to_owned()).unwrap();
