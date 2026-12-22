@@ -22,7 +22,7 @@ else
         FOSS_RDP_TEST_WAYLAND_CLIPBOARD=1 \
             "$fixtures/foss_rdp_core" native_wayland_clipboard_round_trip --ignored --nocapture
     fi
-    FOSS_RDP_SERVER_CLIPBOARD=1 FOSS_RDP_TEST_WAYLAND_CLIPBOARD=1 \
+    env -u FOSS_RDP_SERVER_CLIPBOARD FOSS_RDP_TEST_WAYLAND_CLIPBOARD=1 \
         xvfb-run -a -s '-screen 0 640x480x24 -noreset' \
         "$fixtures/foss-rdp-server" production_server_syncs_native_wayland_clipboard --ignored --nocapture
 fi

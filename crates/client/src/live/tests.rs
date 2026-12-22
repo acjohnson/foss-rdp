@@ -435,23 +435,39 @@ fn clipboard_reconnect_drops_pending_updates_and_stale_write_acknowledgments() {
                             Ok(Some(ClientMessage::ClipboardConsent { enabled: true })) => {
                                 assert!(!negotiated);
                                 negotiated = true;
-                                conn.send(&ServerMessage::ClipboardConsent { enabled: true }).await.unwrap();
-                                let value = if generation == 1 { "old in-flight" } else { "new clipboard" };
-                                conn.send(&ServerMessage::ClipboardUpdate { text: text(value) }).await.unwrap();
+                                conn.send(&ServerMessage::ClipboardConsent { enabled: true })
+                                    .await
+                                    .unwrap();
+                                let value = if generation == 1 {
+                                    "old in-flight"
+                                } else {
+                                    "new clipboard"
+                                };
+                                conn.send(&ServerMessage::ClipboardUpdate { text: text(value) })
+                                    .await
+                                    .unwrap();
                             }
                             Ok(Some(ClientMessage::Input { .. })) if generation == 1 => {
                                 assert!(negotiated);
-                                conn.send(&ServerMessage::ClipboardUpdate { text: text("old pending") }).await.unwrap();
+                                conn.send(&ServerMessage::ClipboardUpdate {
+                                    text: text("old pending"),
+                                })
+                                .await
+                                .unwrap();
                                 closed.take().unwrap().await.unwrap();
                                 break;
                             }
-                            Ok(Some(ClientMessage::ClipboardUpdate { .. })) => panic!("unexpected clipboard export"),
+                            Ok(Some(ClientMessage::ClipboardUpdate { .. })) => {
+                                panic!("unexpected clipboard export")
+                            }
                             Ok(None) | Err(_) => break,
                             _ => {}
                         }
                     }
                 }
-            }).await.expect("clipboard reconnect server timed out");
+            })
+            .await
+            .expect("clipboard reconnect server timed out");
         });
     });
     let live = live(port.recv_timeout(Duration::from_secs(8)).unwrap());

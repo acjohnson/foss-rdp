@@ -139,9 +139,9 @@ async fn handle_client_with_leases(
         env::var("FOSS_RDP_SERVER_CLIPBOARD").as_deref(),
         Ok("1") | Err(env::VarError::NotPresent)
     )
-        .then(platform::clipboard::SystemClipboard::detect)
-        .flatten()
-        .map(|backend| Box::new(backend) as ClipboardBackend);
+    .then(platform::clipboard::SystemClipboard::detect)
+    .flatten()
+    .map(|backend| Box::new(backend) as ClipboardBackend);
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     let backend = None;
     handle_client_with_clipboard(stream, config, leases, backend).await
@@ -2177,7 +2177,7 @@ mod clipboard_test {
         if env::var_os("FOSS_RDP_TEST_WAYLAND_CLIPBOARD").is_none() {
             return;
         }
-        assert_eq!(env::var("FOSS_RDP_SERVER_CLIPBOARD").as_deref(), Ok("1"));
+        assert!(env::var_os("FOSS_RDP_SERVER_CLIPBOARD").is_none());
         assert!(env::var_os("WAYLAND_DISPLAY").is_some());
         // An independent local desktop app owns this selection. The server
         // must detect and open a separate production data-control connection.
