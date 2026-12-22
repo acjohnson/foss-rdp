@@ -38,8 +38,13 @@ def activate(application):
             try:
                 stream, actual_mime = source.read_finish(result)
                 assert actual_mime == mime, actual_mime
-                assert stream.read_bytes(1024, None).get_data() == payload, mime
-                assert stream.read_bytes(1, None).get_size() == 0, mime
+                data = bytearray()
+                while len(data) <= len(payload):
+                    chunk = stream.read_bytes(len(payload) + 1 - len(data), None).get_data()
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                assert data == payload, f"{mime}: got {bytes(data)!r}, expected {payload!r}"
                 print(f"GTK Wayland read {mime}", flush=True)
                 read_next()
             except (GLib.Error, AssertionError) as error:

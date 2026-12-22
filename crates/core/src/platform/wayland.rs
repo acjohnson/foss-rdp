@@ -1868,8 +1868,12 @@ mod tests {
                     .expect("offer HTML and plain text on one selection");
 
                 let mut served = std::collections::HashSet::new();
-                while served.len() < formats.len() {
-                    let (session, mime, serial) = transfers.next().await.expect("transfer signal");
+                while reader.try_wait().expect("reader status").is_none() {
+                    let (session, mime, serial) = tokio::select! {
+                        request = transfers.next() => request.expect("transfer signal"),
+                        _ = tokio::time::sleep(Duration::from_millis(20)) => continue,
+                    };
+                    eprintln!("GTK clipboard request {serial}: {mime}");
                     let payload = match mime.as_str() {
                         "text/html" => "<b>Portal clipboard</b>",
                         "text/plain;charset=utf-8" => "Portal clipboard",
@@ -1888,9 +1892,10 @@ mod tests {
                         .expect("finish transfer");
                     served.insert(mime);
                 }
-                while reader.try_wait().expect("reader status").is_none() {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
+                assert!(
+                    formats.iter().all(|mime| served.contains(*mime)),
+                    "GTK did not request each advertised MIME type: {served:?}"
+                );
             })
             .await;
             if result.is_err() {
