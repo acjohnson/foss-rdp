@@ -77,6 +77,9 @@ impl SystemClipboard {
 impl SystemClipboard {
     pub fn read_png(&mut self) -> std::io::Result<Option<Vec<u8>>> {
         match &self.0 {
+            Backend::Wayland(clipboard) => clipboard
+                .read_png()
+                .map_err(|()| std::io::Error::other("could not read Wayland clipboard PNG")),
             Backend::X11(clipboard) => clipboard
                 .read_png()
                 .map_err(|()| std::io::Error::other("could not read X11 clipboard PNG")),
@@ -86,6 +89,9 @@ impl SystemClipboard {
 
     pub fn write_png(&mut self, data: &[u8]) -> std::io::Result<()> {
         match &self.0 {
+            Backend::Wayland(clipboard) => clipboard
+                .write_png(data)
+                .map_err(|()| std::io::Error::other("could not write Wayland clipboard PNG")),
             Backend::X11(clipboard) => clipboard
                 .write_png(data)
                 .map_err(|()| std::io::Error::other("could not write X11 clipboard PNG")),
@@ -134,7 +140,7 @@ impl ClipboardBackend for SystemClipboard {
 
     fn supports_png(&self) -> bool {
         #[cfg(target_os = "linux")]
-        return matches!(self.0, Backend::X11(_));
+        return matches!(self.0, Backend::X11(_) | Backend::Wayland(_));
         #[cfg(target_os = "windows")]
         return true;
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -159,6 +165,10 @@ impl ClipboardBackend for SystemClipboard {
     }
 
     fn read_item(&mut self) -> Result<Option<TextItem>, ()> {
+        #[cfg(target_os = "linux")]
+        if let Backend::Wayland(clipboard) = &self.0 {
+            return clipboard.read_item();
+        }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if let Ok(Some((text, html))) = self.read_html() {
             return Ok(Some(TextItem {
@@ -170,6 +180,10 @@ impl ClipboardBackend for SystemClipboard {
     }
 
     fn write_item(&mut self, item: &TextItem) -> Result<(), ()> {
+        #[cfg(target_os = "linux")]
+        if let Backend::Wayland(clipboard) = &self.0 {
+            return clipboard.write_item(item);
+        }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if let Some(html) = &item.html {
             if self

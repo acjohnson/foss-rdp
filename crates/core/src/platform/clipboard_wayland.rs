@@ -1,6 +1,8 @@
 //! Clipboard access through compositor-advertised data-control only. No
 //! focus stealing, input injection, or fallback to the XWayland selection.
-use foss_rdp_protocol::clipboard::{ClipboardText, MAX_TEXT_BYTES};
+use foss_rdp_protocol::clipboard::{ClipboardText, TextItem, MAX_TEXT_BYTES};
+use foss_rdp_protocol::clipboard_html::sanitize_fragment;
+use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, MAX_PNG_BYTES};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
@@ -14,10 +16,17 @@ const TICK: Duration = Duration::from_millis(5);
 const TIMEOUT: Duration = Duration::from_millis(500);
 const MIME_TYPES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 
+const HTML: &str = "text/html";
+const PNG: &str = "image/png";
+
+type Representations = Vec<(&'static str, Arc<[u8]>)>;
+type SourceData = Arc<Representations>;
+
 type Reply<T> = mpsc::SyncSender<Result<T, ()>>;
 enum Command {
-    Read(Reply<Option<ClipboardText>>),
-    Write(ClipboardText, Reply<()>),
+    Read(Reply<Option<TextItem>>),
+    ReadPng(Reply<Option<Vec<u8>>>),
+    Write(SourceData, Reply<()>),
 }
 
 #[derive(Clone)]
@@ -37,17 +46,54 @@ impl WaylandClipboard {
     }
 
     pub(super) fn read(&self) -> Result<Option<ClipboardText>, ()> {
+        self.read_item().map(|item| item.map(|item| item.text))
+    }
+
+    pub(super) fn read_item(&self) -> Result<Option<TextItem>, ()> {
         let (reply, response) = mpsc::sync_channel(1);
         self.0.try_send(Command::Read(reply)).map_err(|_| ())?;
-        response.recv_timeout(TIMEOUT + TIMEOUT).map_err(|_| ())?
+        response.recv_timeout(TIMEOUT * 3).map_err(|_| ())?
     }
 
     pub(super) fn write(&self, text: &ClipboardText) -> Result<(), ()> {
+        self.write_item(&text.clone().into())
+    }
+
+    pub(super) fn write_item(&self, item: &TextItem) -> Result<(), ()> {
+        let text: Arc<[u8]> = String::from(item.text.clone()).into_bytes().into();
+        let mut data: Vec<_> = MIME_TYPES
+            .into_iter()
+            .map(|mime| (mime, text.clone()))
+            .collect();
+        if let Some(html) = &item.html {
+            if let Ok(html) = sanitize_fragment(&String::from(html.clone())) {
+                data.push((HTML, html.into_bytes().into()));
+            }
+        }
+        self.write_source(data)
+    }
+
+    pub(super) fn read_png(&self) -> Result<Option<Vec<u8>>, ()> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.0.try_send(Command::ReadPng(reply)).map_err(|_| ())?;
+        let result = response.recv_timeout(TIMEOUT * 2).map_err(|_| ())??;
+        if let Some(bytes) = &result {
+            decode_clipboard_png(bytes).map_err(|_| ())?;
+        }
+        Ok(result)
+    }
+
+    pub(super) fn write_png(&self, bytes: &[u8]) -> Result<(), ()> {
+        decode_clipboard_png(bytes).map_err(|_| ())?;
+        self.write_source(vec![(PNG, Arc::from(bytes))])
+    }
+
+    fn write_source(&self, data: Representations) -> Result<(), ()> {
         let (reply, response) = mpsc::sync_channel(1);
         self.0
-            .try_send(Command::Write(text.clone(), reply))
+            .try_send(Command::Write(Arc::new(data), reply))
             .map_err(|_| ())?;
-        response.recv_timeout(TIMEOUT + TIMEOUT).map_err(|_| ())?
+        response.recv_timeout(TIMEOUT * 2).map_err(|_| ())?
     }
 }
 
@@ -136,7 +182,7 @@ macro_rules! backend {
             struct State {
                 current: Option<$Offer>,
                 offers: std::collections::HashMap<wayland_client::backend::ObjectId, Vec<String>>,
-                own: Option<($Source, ClipboardText)>,
+                own: Option<($Source, SourceData)>,
                 transfers: Vec<Transfer>,
                 finished: bool,
                 globals: Vec<(u32, String)>,
@@ -189,21 +235,23 @@ macro_rules! backend {
                 fn event(state: &mut Self, offer: &$Offer, event: $offer::Event,
                     _: &(), _: &Connection, _: &QueueHandle<Self>) {
                     let $offer::Event::Offer { mime_type } = event;
-                    if MIME_TYPES.contains(&mime_type.as_str()) {
+                    if MIME_TYPES.contains(&mime_type.as_str()) || mime_type == PNG || mime_type == HTML {
                         let types = state.offers.entry(offer.id()).or_default();
                         if !types.contains(&mime_type) { types.push(mime_type); }
                     }
                 }
             }
 
-            impl Dispatch<$Source, Arc<[u8]>> for State {
+            impl Dispatch<$Source, SourceData> for State {
                 fn event(state: &mut Self, source: &$Source, event: $source::Event,
-                    data: &Arc<[u8]>, _: &Connection, _: &QueueHandle<Self>) {
+                    data: &SourceData, _: &Connection, _: &QueueHandle<Self>) {
                     match event {
                         $source::Event::Send { mime_type, fd } => {
-                            if state.transfers.len() < 8 && MIME_TYPES.contains(&mime_type.as_str()) {
-                                if let Some(transfer) = Transfer::new(fd, Arc::clone(data)) {
-                                    state.transfers.push(transfer);
+                            if state.transfers.len() < 8 {
+                                if let Some((_, bytes)) = data.iter().find(|(mime, _)| *mime == mime_type) {
+                                    if let Some(transfer) = Transfer::new(fd, Arc::clone(bytes)) {
+                                        state.transfers.push(transfer);
+                                    }
                                 }
                             }
                         }
@@ -242,12 +290,14 @@ macro_rules! backend {
                     state.transfers.retain_mut(Transfer::advance);
                     match commands.recv_timeout(TICK) {
                         Ok(Command::Read(reply)) => { let _ = reply.send(read(&mut queue, &mut state)); }
-                        Ok(Command::Write(text, reply)) => {
-                            let bytes: Arc<[u8]> = String::from(text.clone()).into_bytes().into();
-                            let source = manager.create_data_source(&qh, bytes);
-                            for mime in MIME_TYPES { source.offer(mime.into()); }
+                        Ok(Command::ReadPng(reply)) => {
+                            let _ = reply.send(read_bytes(&mut queue, &mut state, &[PNG], MAX_PNG_BYTES));
+                        }
+                        Ok(Command::Write(data, reply)) => {
+                            let source = manager.create_data_source(&qh, data.clone());
+                            for (mime, _) in data.iter() { source.offer((*mime).into()); }
                             device.set_selection(Some(&source));
-                            state.own = Some((source, text));
+                            state.own = Some((source, data));
                             let result = queue.roundtrip(&mut state).map_err(|_| ()).and_then(|_| {
                                 if state.finished || state.own.is_none() { Err(()) } else { Ok(()) }
                             });
@@ -260,18 +310,40 @@ macro_rules! backend {
                 Ok(())
             }
 
-            fn read(queue: &mut EventQueue<State>, state: &mut State) -> Result<Option<ClipboardText>, ()> {
-                if let Some((_, text)) = &state.own { return Ok(Some(text.clone())); }
+            fn read(queue: &mut EventQueue<State>, state: &mut State) -> Result<Option<TextItem>, ()> {
+                let owner = state.current.clone();
+                let own = state.own.as_ref().map(|(source, _)| source.clone());
+                let Some(text) = read_bytes(queue, state, &MIME_TYPES, MAX_TEXT_BYTES)?
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .and_then(|text| ClipboardText::try_from(text).ok())
+                else { return Ok(None); };
+                let html = read_bytes(queue, state, &[HTML], MAX_TEXT_BYTES)
+                    .ok().flatten()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .and_then(|html| sanitize_fragment(&html).ok())
+                    .and_then(|html| ClipboardText::try_from(html).ok());
+                if state.current != owner || state.own.as_ref().map(|(source, _)| source) != own.as_ref() {
+                    return Ok(None);
+                }
+                Ok(Some(TextItem { text, html }))
+            }
+
+            fn read_bytes(queue: &mut EventQueue<State>, state: &mut State, accept: &[&str],
+                limit: usize) -> Result<Option<Vec<u8>>, ()> {
+                if let Some((_, data)) = &state.own {
+                    return Ok(data.iter().find(|(mime, bytes)| accept.contains(mime) && bytes.len() <= limit)
+                        .map(|(_, bytes)| bytes.to_vec()));
+                }
                 let Some(offer) = &state.current else { return Ok(None); };
                 let Some(mime) = state.offers.get(&offer.id()).and_then(|types|
-                    MIME_TYPES.iter().find(|mime| types.iter().any(|value| value == **mime)))
+                    accept.iter().find(|mime| types.iter().any(|value| value == **mime)))
                 else { return Ok(None); };
                 let (mut pipe, peer) = UnixStream::pair().map_err(|_| ())?;
                 pipe.set_nonblocking(true).map_err(|_| ())?;
                 offer.receive((*mime).into(), peer.as_fd());
                 drop(peer);
                 let mut bytes = Vec::new();
-                let mut scratch = [0; 4096];
+                let mut scratch = [0; 64 * 1024];
                 let deadline = Instant::now() + TIMEOUT;
                 loop {
                     if Instant::now() >= deadline || state.finished { return Err(()); }
@@ -279,13 +351,13 @@ macro_rules! backend {
                     state.transfers.retain_mut(Transfer::advance);
                     match pipe.read(&mut scratch) {
                         Ok(0) => break,
-                        Ok(n) if bytes.len() + n <= MAX_TEXT_BYTES => bytes.extend_from_slice(&scratch[..n]),
+                        Ok(n) if bytes.len() + n <= limit => bytes.extend_from_slice(&scratch[..n]),
                         Ok(_) => return Ok(None),
                         Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => std::thread::sleep(TICK),
                         Err(_) => return Err(()),
                     }
                 }
-                Ok(String::from_utf8(bytes).ok().and_then(|text| ClipboardText::try_from(text).ok()))
+                Ok(Some(bytes))
             }
         }
     };
@@ -330,5 +402,35 @@ mod tests {
         let large = ClipboardText::try_from("é".repeat(MAX_TEXT_BYTES / 2)).unwrap();
         second.write(&large).expect("replace Wayland clipboard");
         wait_for(&first, large);
+
+        let rich = TextItem {
+            text: ClipboardText::try_from("formatted".to_owned()).unwrap(),
+            html: Some(ClipboardText::try_from("<b>formatted</b>".to_owned()).unwrap()),
+        };
+        first.write_item(&rich).expect("publish Wayland HTML");
+        wait_for(&second, rich.text.clone());
+        assert_eq!(second.read_item(), Ok(Some(rich)));
+
+        use foss_rdp_protocol::clipboard_png::{encode_clipboard_png, RgbaImage};
+        let pixels = vec![10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 0];
+        let png = encode_clipboard_png(&RgbaImage {
+            width: 3,
+            height: 1,
+            rgba: pixels.clone(),
+        })
+        .unwrap();
+        second.write_png(&png).expect("publish Wayland PNG");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Ok(Some(bytes)) = first.read_png() {
+                let decoded = decode_clipboard_png(&bytes).unwrap();
+                assert_eq!((decoded.width, decoded.height), (3, 1));
+                assert_eq!(decoded.rgba, pixels);
+                assert_eq!(first.read(), Ok(None));
+                break;
+            }
+            assert!(Instant::now() < deadline, "Wayland PNG never arrived");
+            std::thread::sleep(TICK);
+        }
     }
 }
