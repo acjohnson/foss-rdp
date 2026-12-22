@@ -380,7 +380,10 @@ impl LiveSession {
 
     pub fn take_clipboard_item(&self) -> Option<(u64, u64, TextItem)> {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.sync.can_transfer() || state.in_flight.is_some() || state.image_in_flight.is_some() {
+        if !state.sync.can_transfer()
+            || state.in_flight.is_some()
+            || state.image_in_flight.is_some()
+        {
             return None;
         }
         let text = state.pending.take()?;
@@ -413,7 +416,10 @@ impl LiveSession {
     /// not update the echo-suppression baseline.
     pub fn apply_clipboard(&self, write: impl FnOnce(&ClipboardText) -> bool) -> bool {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.sync.can_transfer() || state.in_flight.is_some() || state.image_in_flight.is_some() {
+        if !state.sync.can_transfer()
+            || state.in_flight.is_some()
+            || state.image_in_flight.is_some()
+        {
             return false;
         }
         let Some(text) = state.pending.take() else {
