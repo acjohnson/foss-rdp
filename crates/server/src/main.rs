@@ -378,9 +378,16 @@ async fn handle_client_with_clipboard(
                     // Establish the baseline before acknowledging consent.
                     let _ = endpoint.poll();
                     image_enabled = enabled && png && endpoint.supports_png();
-                    image_baseline = if image_enabled { endpoint.read_png().ok().flatten() } else { None };
+                    image_baseline = if image_enabled {
+                        endpoint.read_png().ok().flatten()
+                    } else {
+                        None
+                    };
                     if out_tx
-                        .send(ServerMessage::ClipboardConsent { enabled, png: image_enabled })
+                        .send(ServerMessage::ClipboardConsent {
+                            enabled,
+                            png: image_enabled,
+                        })
                         .await
                         .is_err()
                     {
@@ -2318,7 +2325,10 @@ mod clipboard_test {
                 })
             ));
             client
-                .send(&ClientMessage::ClipboardConsent { enabled: true, png: false })
+                .send(&ClientMessage::ClipboardConsent {
+                    enabled: true,
+                    png: false,
+                })
                 .await
                 .unwrap();
             client
@@ -2453,7 +2463,8 @@ mod clipboard_test {
                         viewer.observe_clipboard_png(None);
                         viewer.observe_clipboard_png(Some(png.clone()));
                         wait(|| remote.read_png() == Ok(Some(png.clone()))).await;
-                        let received = decode_clipboard_png(&remote.read_png().unwrap().unwrap()).unwrap();
+                        let received =
+                            decode_clipboard_png(&remote.read_png().unwrap().unwrap()).unwrap();
                         assert_eq!((received.width, received.height), (3, 1));
                         assert_eq!(received.rgba, pixels);
                         let mut reply = pixels.clone();

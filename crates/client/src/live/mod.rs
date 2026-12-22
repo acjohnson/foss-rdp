@@ -12,8 +12,8 @@ use crate::{Client, ClientError, StreamInfo};
 use foss_rdp_core::capture::Frame;
 use foss_rdp_core::codec::openh264::Yuv420Frame;
 use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
-use foss_rdp_protocol::clipboard_transfer::{self, Format};
 use foss_rdp_protocol::clipboard::{ClipboardSync, ClipboardText, TextItem, CAPABILITY};
+use foss_rdp_protocol::clipboard_transfer::{self, Format};
 use foss_rdp_protocol::{audio::AUDIO_FORMAT, ClientMessage, InputEvent, ServerMessage};
 use foss_rdp_transport::FramedWriter;
 use std::{
@@ -287,7 +287,11 @@ impl LiveSession {
         }
         if state.image_baseline.is_some() {
             if let Some(bytes) = &png {
-                if self.commands.try_send(Command::ClipboardPng(state.generation, bytes.clone())).is_err() {
+                if self
+                    .commands
+                    .try_send(Command::ClipboardPng(state.generation, bytes.clone()))
+                    .is_err()
+                {
                     return;
                 }
             }

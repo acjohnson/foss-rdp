@@ -75,7 +75,9 @@ impl ViewerClipboard {
         if connected && self.wanted && !self.enabled && self.backend.is_some() {
             self.enabled = session.set_clipboard_formats(
                 true,
-                self.backend.as_ref().is_some_and(ClipboardBackend::supports_png),
+                self.backend
+                    .as_ref()
+                    .is_some_and(ClipboardBackend::supports_png),
             );
         }
         if !self.enabled || !session.clipboard_active() || self.worker.is_some() {
@@ -84,7 +86,9 @@ impl ViewerClipboard {
         let Some(mut backend) = self.backend.clone() else {
             return;
         };
-        if session.apply_clipboard_png(|bytes| ClipboardBackend::write_png(&mut backend, bytes).unwrap_or(false)) {
+        if session.apply_clipboard_png(|bytes| {
+            ClipboardBackend::write_png(&mut backend, bytes).unwrap_or(false)
+        }) {
             return;
         }
         if let Some((epoch, id, text)) = session.take_clipboard_item() {

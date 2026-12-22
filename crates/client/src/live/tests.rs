@@ -435,9 +435,12 @@ fn clipboard_reconnect_drops_pending_updates_and_stale_write_acknowledgments() {
                             Ok(Some(ClientMessage::ClipboardConsent { enabled: true, .. })) => {
                                 assert!(!negotiated);
                                 negotiated = true;
-                                conn.send(&ServerMessage::ClipboardConsent { enabled: true, png: false })
-                                    .await
-                                    .unwrap();
+                                conn.send(&ServerMessage::ClipboardConsent {
+                                    enabled: true,
+                                    png: false,
+                                })
+                                .await
+                                .unwrap();
                                 let value = if generation == 1 {
                                     "old in-flight"
                                 } else {
