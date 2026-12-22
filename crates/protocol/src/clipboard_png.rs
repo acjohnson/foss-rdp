@@ -121,6 +121,60 @@ pub fn decode_clipboard_png(data: &[u8]) -> Result<RgbaImage, PngClipboardError>
     })
 }
 
+/// Encode straight-alpha native RGBA pixels without allowing the compressed
+/// payload to grow beyond the clipboard wire limit.
+pub fn encode_clipboard_png(image: &RgbaImage) -> Result<Vec<u8>, PngClipboardError> {
+    use PngClipboardError::{Decode, InvalidStructure, TooLarge};
+    if image.width == 0 || image.height == 0 {
+        return Err(InvalidStructure);
+    }
+    if image.width > MAX_PNG_DIMENSION || image.height > MAX_PNG_DIMENSION {
+        return Err(TooLarge);
+    }
+    let pixels = image.width * image.height;
+    if pixels > MAX_PNG_PIXELS {
+        return Err(TooLarge);
+    }
+    if image.rgba.len() != pixels as usize * 4 {
+        return Err(InvalidStructure);
+    }
+
+    #[derive(Default)]
+    struct BoundedOutput {
+        bytes: Vec<u8>,
+        exceeded: bool,
+    }
+
+    impl std::io::Write for BoundedOutput {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > MAX_PNG_BYTES - self.bytes.len() {
+                self.exceeded = true;
+                return Err(std::io::Error::other("PNG exceeds clipboard limit"));
+            }
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut out = BoundedOutput::default();
+    let mut encoder = png::Encoder::new(&mut out, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let result = encoder.write_header().and_then(|mut writer| {
+        writer.write_image_data(&image.rgba)?;
+        writer.finish()
+    });
+    if out.exceeded {
+        return Err(TooLarge);
+    }
+    result.map_err(|_| Decode)?;
+    Ok(out.bytes)
+}
+
 pub struct RgbaImage {
     pub width: u32,
     pub height: u32,
