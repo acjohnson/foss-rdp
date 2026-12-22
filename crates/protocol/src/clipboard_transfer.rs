@@ -40,7 +40,8 @@ pub struct Representation {
 
 /// Ordered messages within one negotiated clipboard transfer.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "phase", rename_all = "snake_case")]
+// External tagging lets Serde decode the bounded chunk directly.
+#[serde(rename_all = "snake_case")]
 pub enum Transfer {
     Begin {
         id: u64,
@@ -100,6 +101,72 @@ pub enum TransferError {
     InvalidOffer,
     UnexpectedChunk,
     Incomplete,
+}
+
+fn validate_offer(representations: &[Representation]) -> Result<(), TransferError> {
+    if representations.is_empty() || representations.len() > 2 {
+        return Err(TransferError::InvalidOffer);
+    }
+    let mut kinds = [false; 3];
+    for info in representations {
+        let kind = match info.format {
+            Format::Text => 0,
+            Format::Html => 1,
+            Format::Png => 2,
+        };
+        if kinds[kind]
+            || info.bytes as usize > info.format.limit()
+            || (info.format != Format::Text && info.bytes == 0)
+        {
+            return Err(TransferError::InvalidOffer);
+        }
+        kinds[kind] = true;
+    }
+    // HTML always carries a text fallback. Image-only selections don't
+    // manufacture text; PNG and HTML cannot be combined in this version.
+    if kinds[1] && (!kinds[0] || kinds[2]) || kinds[2] && kinds[0] {
+        return Err(TransferError::InvalidOffer);
+    }
+    Ok(())
+}
+
+/// Prepare a transfer without allocating every chunk up front. Callers may
+/// interleave iterator steps with other traffic or drop it on opt-out.
+/// This validates the shape and sizes, not the payload formats themselves.
+pub fn outgoing<'a>(
+    id: u64,
+    parts: &'a [(Format, &'a [u8])],
+) -> Result<impl Iterator<Item = Transfer> + 'a, TransferError> {
+    if parts.len() > 2 {
+        return Err(TransferError::InvalidOffer);
+    }
+    let representations = parts
+        .iter()
+        .map(|&(format, bytes)| {
+            Ok(Representation {
+                format,
+                bytes: u32::try_from(bytes.len()).map_err(|_| TransferError::InvalidOffer)?,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_offer(&representations)?;
+    let chunks = parts.iter().flat_map(move |&(format, bytes)| {
+        bytes
+            .chunks(MAX_CHUNK_BYTES)
+            .enumerate()
+            .map(move |(index, bytes)| Transfer::Chunk {
+                id,
+                format,
+                offset: (index * MAX_CHUNK_BYTES) as u32,
+                bytes: bytes.to_vec(),
+            })
+    });
+    Ok(std::iter::once(Transfer::Begin {
+        id,
+        representations,
+    })
+    .chain(chunks)
+    .chain(std::iter::once(Transfer::Finish { id })))
 }
 
 pub struct UnvalidatedItem {
@@ -163,29 +230,7 @@ impl Receiver {
         representations: &[Representation],
     ) -> Result<(), TransferError> {
         self.reset();
-        if representations.is_empty() || representations.len() > 2 {
-            return Err(TransferError::InvalidOffer);
-        }
-        let mut kinds = [false; 3];
-        for info in representations {
-            let kind = match info.format {
-                Format::Text => 0,
-                Format::Html => 1,
-                Format::Png => 2,
-            };
-            if kinds[kind]
-                || info.bytes as usize > info.format.limit()
-                || (info.format != Format::Text && info.bytes == 0)
-            {
-                return Err(TransferError::InvalidOffer);
-            }
-            kinds[kind] = true;
-        }
-        // HTML always carries a text fallback. Image-only selections don't
-        // manufacture text; PNG and HTML cannot be combined in this version.
-        if kinds[1] && (!kinds[0] || kinds[2]) || kinds[2] && kinds[0] {
-            return Err(TransferError::InvalidOffer);
-        }
+        validate_offer(representations)?;
         self.pending = Some((
             id,
             UnvalidatedItem {
@@ -243,6 +288,25 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outgoing_chunks_cross_boundaries_and_round_trip() {
+        let image = vec![43; MAX_CHUNK_BYTES + 1];
+        let parts = [(Format::Png, image.as_slice())];
+        let mut messages = outgoing(12, &parts).unwrap();
+        let mut receiver = Receiver::default();
+        assert!(receiver.receive(messages.next().unwrap()).unwrap().is_none());
+        for (expected_offset, expected_len) in [(0, MAX_CHUNK_BYTES), (MAX_CHUNK_BYTES, 1)] {
+            let message = messages.next().unwrap();
+            assert!(matches!(&message, Transfer::Chunk { offset, bytes, .. }
+                if *offset as usize == expected_offset && bytes.len() == expected_len));
+            assert!(receiver.receive(message).unwrap().is_none());
+        }
+        let item = receiver.receive(messages.next().unwrap()).unwrap().unwrap();
+        assert!(messages.next().is_none());
+        drop(messages);
+        assert_eq!(item.into_parts().collect::<Vec<_>>(), vec![(Format::Png, image)]);
+    }
 
     #[test]
     fn deserialization_rejects_oversized_chunks() {
