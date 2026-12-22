@@ -48,7 +48,11 @@ jobs:
             -w /work debian:forky-slim bash -euc '
               apt-get update -qq
               extras=()
-              if [[ "$DESKTOP" == gnome ]]; then extras=(gnome-shell libglib2.0-bin dconf-gsettings-backend xwayland); fi
+              if [[ "$DESKTOP" == gnome ]]; then
+                api=$(apt-cache search --names-only "^libmutter-[0-9]+-dev$" | cut -d" " -f1 | sort -V | tail -1)
+                test -n "$api"
+                extras=(gnome-shell libglib2.0-bin dconf-gsettings-backend xwayland "$api" gcc pkg-config gobject-introspection)
+              fi
               apt-get install -y -qq --no-install-recommends "$COMPOSITOR_PACKAGE" dbus-daemon \
                 "${extras[@]}" wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 libcap2-bin xvfb xauth \
                 >/tmp/clipboard-apt.log 2>&1 || { tail -n 14 /tmp/clipboard-apt.log; exit 1; }

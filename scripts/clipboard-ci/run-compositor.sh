@@ -22,6 +22,7 @@ case "${1:?compositor required}" in
         extensions="$XDG_DATA_HOME/gnome-shell/extensions"
         mkdir -p "$extensions"
         cp -R tools/gnome-clipboard/foss-rdp-clipboard@foss-rdp "$extensions/"
+        bash tools/gnome-clipboard/build-rich-source.sh "$extensions/foss-rdp-clipboard@foss-rdp"
         dbus-update-activation-environment XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR
         gsettings set org.gnome.shell disable-user-extensions false
         gsettings set org.gnome.shell enabled-extensions "['foss-rdp-clipboard@foss-rdp']"
