@@ -51,6 +51,8 @@ char *frdp_session_metrics_json(const FrdpSession *session);
 int32_t frdp_session_set_audio(FrdpSession *session, uint8_t enabled);
 /* Clipboard flags: bit 0 supported, bit 1 mutually enabled. */
 uint8_t frdp_session_clipboard_flags(const FrdpSession *session);
+/* Returns 1 when the desktop backend handles clipboard updates, otherwise 0. */
+uint8_t frdp_session_desktop_clipboard_tick(FrdpSession *session, uint8_t wanted);
 int32_t frdp_session_set_clipboard(const FrdpSession *session, uint8_t enabled);
 /* Returns 1 queued, 0 unchanged/inactive, or -1 invalid arguments. */
 int32_t frdp_session_observe_clipboard(const FrdpSession *session,

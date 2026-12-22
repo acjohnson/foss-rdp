@@ -27,6 +27,8 @@ macro_rules! report_error {
 /// `frdp_session_poll_frame` and `frdp_session_disconnect`.
 pub struct FrdpSession {
     live: LiveSession,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    desktop_clipboard: Option<foss_rdp_client::viewer_clipboard::ViewerClipboard>,
 }
 
 /// Stream metadata returned after the server accepts a stream request.
@@ -144,7 +146,11 @@ pub unsafe extern "C" fn frdp_session_connect(
     };
     // SAFETY: caller provides writable output storage.
     unsafe { *info_out = info };
-    Box::into_raw(Box::new(FrdpSession { live }))
+    Box::into_raw(Box::new(FrdpSession {
+        live,
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        desktop_clipboard: None,
+    }))
 }
 
 /// Copy stream metadata into caller-owned storage.
@@ -294,6 +300,48 @@ pub unsafe extern "C" fn frdp_session_clipboard_flags(session: *const FrdpSessio
         return 0;
     };
     u8::from(session.live.clipboard_supported()) | (u8::from(session.live.clipboard_active()) << 1)
+}
+
+/// Pump the native desktop clipboard worker. Returns 1 if the desktop
+/// backend handles this session, 0 if the caller should use a text fallback.
+///
+/// # Safety
+/// `session` must be null or a live session. Calls must be serialized with
+/// other operations on the session, including disconnect.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_desktop_clipboard_tick(
+    session: *mut FrdpSession,
+    wanted: u8,
+) -> u8 {
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        use foss_rdp_client::viewer_clipboard::ViewerClipboard;
+        // SAFETY: the caller serializes access to the live session.
+        let Some(session) = (unsafe { session.as_mut() }) else {
+            return 0;
+        };
+        if wanted == 0 && session.desktop_clipboard.is_none() {
+            return 0;
+        }
+        let clipboard = session
+            .desktop_clipboard
+            .get_or_insert_with(|| ViewerClipboard::new(true));
+        if !clipboard.available() {
+            return 0;
+        }
+        let (generation, connected) = {
+            let status = session.live.status.lock().unwrap_or_else(|e| e.into_inner());
+            (status.generation, status.phase == "connected")
+        };
+        clipboard.set_wanted(&session.live, wanted != 0);
+        clipboard.tick(&session.live, generation, connected);
+        1
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (session, wanted);
+        0
+    }
 }
 
 /// Set clipboard consent for the current stream. Returns -1 if unavailable.

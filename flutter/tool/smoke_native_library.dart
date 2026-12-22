@@ -18,6 +18,7 @@ void main(List<String> args) {
     'frdp_session_metrics_json',
     'frdp_session_set_audio',
     'frdp_session_clipboard_flags',
+    'frdp_session_desktop_clipboard_tick',
     'frdp_session_set_clipboard',
     'frdp_session_observe_clipboard',
     'frdp_session_take_clipboard',

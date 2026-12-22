@@ -25,7 +25,8 @@ required-features = ["native-gl"]
 default = ["viewer"]
 native-gl = ["foss-rdp-core/native-gl"]
 # FFI consumers need sessions, not minifb's platform-native windowing sources.
-viewer = ["dep:minifb", "dep:raw-window-handle", "foss-rdp-core/macos-clipboard"]
+viewer = ["dep:minifb", "dep:raw-window-handle", "desktop-clipboard"]
+desktop-clipboard = ["foss-rdp-core/macos-clipboard"]
 
 [dependencies]
 foss-rdp-core = { workspace = true }

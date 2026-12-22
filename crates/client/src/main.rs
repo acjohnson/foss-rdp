@@ -15,7 +15,7 @@ mod input_map;
 mod keyboard;
 mod replay;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-mod viewer_clipboard;
+use foss_rdp_client::viewer_clipboard;
 mod viewer_pacing;
 
 use std::collections::HashSet;

@@ -509,6 +509,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   }
 
   void _cancelClipboard() {
+    _session.desktopClipboardTick(false);
     if (!_clipboardRequested) return;
     _clipboardEpoch++;
     _clipboardRequested = false;
@@ -526,6 +527,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     if (!_clipboardWanted || _clipboardBusy ||
         ((Platform.isAndroid || Platform.isIOS) &&
             WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)) {
+      return;
+    }
+    if ((Platform.isLinux || Platform.isMacOS || Platform.isWindows) &&
+        _session.desktopClipboardTick(true)) {
       return;
     }
     final flags = _session.clipboardFlags;

@@ -156,6 +156,10 @@ final class _NativeApi {
     ffi.Uint8 Function(ffi.Pointer<_NativeSession>),
     int Function(ffi.Pointer<_NativeSession>)
   >('frdp_session_clipboard_flags');
+  late final _desktopClipboardTick = _library.lookupFunction<
+    ffi.Uint8 Function(ffi.Pointer<_NativeSession>, ffi.Uint8),
+    int Function(ffi.Pointer<_NativeSession>, int)
+  >('frdp_session_desktop_clipboard_tick');
   late final _setClipboard = _library.lookupFunction<
     _SetAudioNative,
     _SetAudioDart
@@ -375,6 +379,16 @@ final class NativeSession {
     } on ArgumentError {
       // Allow an older bundled native library to remain video-only.
       return 0;
+    }
+  }
+
+  bool desktopClipboardTick(bool wanted) {
+    if (_closed) return false;
+    try {
+      return _api._desktopClipboardTick(_handle, wanted ? 1 : 0) != 0;
+    } on ArgumentError {
+      // Older native libraries retain the Flutter plain-text path.
+      return false;
     }
   }
 

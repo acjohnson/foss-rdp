@@ -209,3 +209,9 @@ impl Client {
 
 /// Shared interactive session engine for native and Flutter viewers.
 pub mod live;
+
+#[cfg(all(
+    feature = "desktop-clipboard",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub mod viewer_clipboard;

@@ -1,4 +1,4 @@
-use foss_rdp_client::live::LiveSession;
+use crate::live::LiveSession;
 use foss_rdp_core::platform::clipboard::SystemClipboard;
 use foss_rdp_protocol::clipboard::{ClipboardBackend, TextItem};
 use std::thread::JoinHandle;
@@ -30,16 +30,26 @@ impl ViewerClipboard {
         }
     }
 
+    pub fn available(&self) -> bool {
+        self.backend.is_some()
+    }
+
+    pub fn set_wanted(&mut self, session: &LiveSession, wanted: bool) {
+        self.wanted = wanted;
+        if !wanted && self.enabled {
+            let _ = session.set_clipboard(false);
+            self.enabled = false;
+        }
+    }
+
     pub fn toggle(&mut self, session: &LiveSession) {
-        if self.backend.is_none() || !session.clipboard_supported() {
+        if !self.available() || !session.clipboard_supported() {
             return;
         }
-        self.wanted = !self.wanted;
+        self.set_wanted(session, !self.wanted);
         if self.wanted {
             println!("Clipboard sharing enabled");
         } else {
-            let _ = session.set_clipboard(false);
-            self.enabled = false;
             println!("Clipboard sharing disabled");
         }
     }
