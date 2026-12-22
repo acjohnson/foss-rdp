@@ -553,8 +553,8 @@ fn clipboard_png_reconnect_discards_partial_transfer_and_stale_write_ack() {
                                     enabled: true,
                                     png: true,
                                 })
-                                    .await
-                                    .unwrap();
+                                .await
+                                .unwrap();
                                 if generation == 2 {
                                     conn.send(&ServerMessage::ClipboardImage {
                                         transfer: Transfer::Finish { id: 2 },

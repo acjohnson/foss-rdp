@@ -1,0 +1,102 @@
+// Run only on a disposable Android emulator or iOS simulator. This test
+// replaces the system clipboard and talks to the production native channel.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+
+const _clipboard = MethodChannel('foss_rdp/clipboard');
+const _fixture = 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAAFUlEQVR4nGPg'
+    'EpH7/5/hf0O0iCcDAB4wBHIwTSooAAAAAElFTkSuQmCC';
+
+void _require(bool condition, String stage) {
+  if (!condition) throw StateError(stage);
+}
+
+bool _equal(List<int> a, List<int> b) =>
+    a.length == b.length && List.generate(a.length, (i) => a[i] == b[i]).every((v) => v);
+
+Future<void> _run() async {
+  _require(Platform.isAndroid || Platform.isIOS, 'expected mobile runtime');
+  _require(await _clipboard.invokeMethod<bool>('available') == true, 'native channel');
+  const text = 'Formatted 📝';
+  const html = '<b>Formatted 📝</b>';
+  final plainBytes = utf8.encode(text);
+  final formatted = Uint8List.fromList([
+    1, 0, 0, 0, plainBytes.length, ...plainBytes, ...utf8.encode(html),
+  ]);
+  // Android may not have window focus by the first Flutter frame.
+  var written = false;
+  for (var i = 0; i < 40 && !written; i++) {
+    written = await _clipboard.invokeMethod<bool>('write', formatted) == true;
+    if (!written) await Future<void>.delayed(const Duration(milliseconds: 250));
+  }
+  _require(written, 'write native HTML and fallback');
+  final read = await _clipboard.invokeMethod<Uint8List>('read');
+  _require(read != null && _equal(read, formatted), 'read native HTML and fallback');
+
+  final png = base64.decode(_fixture);
+  final imageItem = Uint8List.fromList([2, ...png]);
+  _require(await _clipboard.invokeMethod<bool>('write', imageItem) == true, 'write native PNG');
+  final pasted = await _clipboard.invokeMethod<Uint8List>('read');
+  // Exact bytes preserve the source RGB even at alpha zero. Image APIs that
+  // premultiply color can legitimately lose those otherwise invisible values.
+  _require(pasted != null && _equal(pasted, imageItem), 'native PNG bytes changed');
+  final codec = await ui.instantiateImageCodec(pasted!.sublist(1));
+  try {
+    final frame = await codec.getNextFrame();
+    try {
+      final image = frame.image;
+      _require(image.width == 3 && image.height == 1, 'native PNG dimensions');
+      final pixels = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+      final rgba = pixels!.buffer.asUint8List(pixels.offsetInBytes, pixels.lengthInBytes);
+      _require(_equal(rgba.sublist(0, 8), [10, 20, 30, 255, 255, 0, 255, 128]),
+          'native PNG RGB and partial alpha');
+      _require(rgba[11] == 0, 'native PNG zero alpha');
+    } finally {
+      frame.image.dispose();
+    }
+  } finally {
+    codec.dispose();
+  }
+}
+
+class _Probe extends StatefulWidget {
+  const _Probe();
+
+  @override
+  State<_Probe> createState() => _ProbeState();
+}
+
+class _ProbeState extends State<_Probe> {
+  String _status = 'Testing native clipboard…';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final String status;
+      try {
+        await _run().timeout(const Duration(seconds: 30));
+        status = 'FOSS_MOBILE_CLIPBOARD_PASS';
+      } catch (error) {
+        final failure = 'FOSS_MOBILE_CLIPBOARD_FAIL: $error';
+        debugPrint(failure);
+        if (mounted) setState(() => _status = failure);
+        return;
+      }
+      debugPrint(status);
+      if (mounted) setState(() => _status = status);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Directionality(
+    textDirection: TextDirection.ltr,
+    child: Center(child: Text(_status)),
+  );
+}
+
+void main() => runApp(const _Probe());

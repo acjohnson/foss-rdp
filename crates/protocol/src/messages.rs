@@ -238,8 +238,12 @@ mod resumption_tests {
         #[derive(Deserialize)]
         #[serde(tag = "type", rename_all = "snake_case")]
         enum Legacy {
-            ClipboardConsent { enabled: bool },
-            ClipboardUpdate { text: crate::clipboard::ClipboardText },
+            ClipboardConsent {
+                enabled: bool,
+            },
+            ClipboardUpdate {
+                text: crate::clipboard::ClipboardText,
+            },
         }
 
         let plain = crate::clipboard::ClipboardText::try_from("fallback".to_owned()).unwrap();

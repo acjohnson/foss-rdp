@@ -50,3 +50,22 @@ Then extend the same contract to AppKit, Wayland data-control, the GNOME Shell
 bridge, and Flutter. Flutter's plain-text clipboard API alone cannot preserve
 multiple formats; use native clipboard integration where supported. Verify
 mobile paste permissions and platform-specific format fallbacks independently.
+
+## Mobile native clipboard runtime probes
+
+The Android emulator workflow runs a disposable app that embeds the viewer's
+production Kotlin clipboard channel. It writes and reads native HTML with its
+plain-text fallback and a PNG content URI, compares the PNG bytes, and decodes
+the result to check dimensions, RGB, and alpha. This is a native clipboard
+round trip, not a remote-session or cross-application paste test.
+
+The same Dart probe is available for a disposable iOS simulator on an Xcode
+host. It uses the production UIKit clipboard method handler:
+
+```sh
+bash scripts/mobile/ios-clipboard-runtime.sh SIMULATOR_UDID
+```
+
+The project permits only Linux and Windows GitHub Actions hosts. Linux iOS
+build checks cannot run this UIKit simulator probe or verify cross-app paste
+prompts. Do not treat the static IPA audit as iOS runtime evidence.

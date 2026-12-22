@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Minimal Flutter app embedding the same native host code as the viewer.
+set -euo pipefail
+platform=${1:?usage: prepare-clipboard-probe.sh android|ios DIR}
+output=${2:?output directory is required}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+case "$platform" in
+    android) language=(--android-language kotlin) ;;
+    ios) language=(--ios-language objc) ;;
+    *) exit 2 ;;
+esac
+flutter create --platforms="$platform" "${language[@]}" --org org.fossrdp \
+    --project-name clipboard_probe "$output"
+cp "$root/flutter/tool/mobile_clipboard_probe.dart" "$output/lib/main.dart"
+if [[ "$platform" == android ]]; then
+    mkdir -p "$output/tool/android"
+    cp "$root/flutter/tool/install_android_clipboard.py" "$output/tool/"
+    cp "$root/flutter/tool/android/MainActivity.kt.in" "$output/tool/android/"
+    python3 "$output/tool/install_android_clipboard.py"
+else
+    # Use the production UIApplication delegate. The generated shell already
+    # supplies main(), so omit that function, and retain its AppDelegate name.
+    awk '/^int main\(/ {exit} {print}' "$root/scripts/apple/ios-runner.m" |
+        sed 's/FOSSAppDelegate/AppDelegate/g' > "$output/ios/Runner/AppDelegate.m"
+    # This application delegate owns the window directly, as in production.
+    /usr/libexec/PlistBuddy -c 'Delete :UIApplicationSceneManifest' \
+        "$output/ios/Runner/Info.plist" 2>/dev/null || true
+fi

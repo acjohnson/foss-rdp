@@ -1,0 +1,42 @@
+name: Android native clipboard runtime
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android-clipboard-runtime.yml'
+      - 'flutter/tool/android/**'
+      - 'flutter/tool/install_android_clipboard.py'
+      - 'flutter/tool/mobile_clipboard_probe.dart'
+      - 'flutter/lib/**'
+      - 'crates/ffi/**'
+      - 'scripts/mobile/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-clipboard-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android-clipboard:
+    name: Android emulator native HTML and PNG paste
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Allow emulator hardware acceleration
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Run the native clipboard round-trip probe
+        run: bash scripts/mobile/android-clipboard-runtime.sh
+      - name: Upload emulator clipboard diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-clipboard-runtime
+          path: clipboard-android.log
+          if-no-files-found: ignore
