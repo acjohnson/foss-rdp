@@ -12,6 +12,7 @@ use crate::{Client, ClientError, StreamInfo};
 use foss_rdp_core::capture::Frame;
 use foss_rdp_core::codec::openh264::Yuv420Frame;
 use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
+use foss_rdp_protocol::clipboard::{ClipboardSync, ClipboardText, CAPABILITY};
 use foss_rdp_protocol::{audio::AUDIO_FORMAT, ClientMessage, InputEvent, ServerMessage};
 use foss_rdp_transport::FramedWriter;
 use std::{
@@ -50,6 +51,25 @@ impl Status {
 enum Command {
     Input(u64, InputEvent),
     Audio,
+    ClipboardConsent(u64, bool),
+    ClipboardText(u64, ClipboardText),
+}
+
+#[derive(Default)]
+struct ViewerClipboard {
+    generation: u64,
+    supported: bool,
+    sync: ClipboardSync,
+    pending: Option<ClipboardText>,
+    delivery_id: u64,
+    in_flight: Option<(u64, ClipboardText)>,
+}
+
+struct ClipboardReset<'a>(&'a Mutex<ViewerClipboard>);
+impl Drop for ClipboardReset<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = ViewerClipboard::default();
+    }
 }
 pub struct LiveSession {
     pub frames: Arc<mailbox::FrameMailbox>,
@@ -59,6 +79,7 @@ pub struct LiveSession {
     pub status: Arc<Mutex<Status>>,
     input_gate: Mutex<input_gate::InputGate>,
     commands: mpsc::Sender<Command>,
+    clipboard: Arc<Mutex<ViewerClipboard>>,
     desired_audio: Arc<AtomicBool>,
     congested: Arc<AtomicBool>,
     cancel: watch::Sender<bool>,
@@ -107,6 +128,7 @@ impl LiveSession {
             info: info.clone(),
         }));
         let desired_audio = Arc::new(AtomicBool::new(options.recording.is_none()));
+        let clipboard = Arc::new(Mutex::new(ViewerClipboard::default()));
         let congested = Arc::new(AtomicBool::new(false));
         let (commands, rx) = mpsc::channel(256);
         let (cancel, mut cancelled) = watch::channel(false);
@@ -117,6 +139,7 @@ impl LiveSession {
             metrics: metrics.clone(),
             audio: audio.clone(),
             status: status.clone(),
+            clipboard: clipboard.clone(),
             desired_audio: desired_audio.clone(),
             congested: congested.clone(),
             resume_tokens: Mutex::new(client.resume_token.iter().cloned().collect()),
@@ -170,6 +193,7 @@ impl LiveSession {
             status,
             input_gate: Mutex::default(),
             commands,
+            clipboard,
             desired_audio,
             congested,
             cancel,
@@ -199,6 +223,113 @@ impl LiveSession {
             true
         }
     }
+    pub fn clipboard_supported(&self) -> bool {
+        self.clipboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .supported
+    }
+
+    pub fn clipboard_active(&self) -> bool {
+        self.clipboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sync
+            .can_transfer()
+    }
+
+    /// Apply the viewer clipboard setting to the current stream generation.
+    pub fn set_clipboard(&self, enabled: bool) -> bool {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.supported {
+            return false;
+        }
+        if self
+            .commands
+            .try_send(Command::ClipboardConsent(state.generation, enabled))
+            .is_err()
+        {
+            if !enabled {
+                state.sync.set_local(false);
+                state.pending = None;
+                state.in_flight = None;
+                self.congested.store(true, Ordering::Release);
+            }
+            return false;
+        }
+        state.sync.set_local(enabled);
+        if !enabled {
+            state.pending = None;
+            state.in_flight = None;
+        }
+        true
+    }
+
+    /// Observe text read from the operating system on the viewer thread.
+    pub fn observe_clipboard(&self, text: ClipboardText) -> bool {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(slot) = self.commands.try_reserve() else {
+            return false;
+        };
+        if state.in_flight.is_some() {
+            return false;
+        }
+        if let Some(update) = state.sync.observe_local(text) {
+            slot.send(Command::ClipboardText(state.generation, update));
+            return true;
+        }
+        false
+    }
+
+    /// Reserve a remote write for an asynchronous OS clipboard API.
+    pub fn take_clipboard(&self) -> Option<(u64, u64, ClipboardText)> {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.sync.can_transfer() || state.in_flight.is_some() {
+            return None;
+        }
+        let text = state.pending.take()?;
+        state.delivery_id = state.delivery_id.wrapping_add(1);
+        let id = state.delivery_id;
+        state.in_flight = Some((id, text.clone()));
+        Some((state.generation, id, text))
+    }
+
+    /// Acknowledge the exact asynchronous write. Stale completions must not
+    /// alter the baseline after opt-out, disconnect, or a generation change.
+    pub fn finish_clipboard(&self, generation: u64, id: u64, written: bool) {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation != generation
+            || state
+                .in_flight
+                .as_ref()
+                .is_none_or(|(active, _)| *active != id)
+        {
+            return;
+        }
+        if let Some((_, text)) = state.in_flight.take() {
+            if written {
+                state.sync.record_remote_write(text);
+            }
+        }
+    }
+
+    /// Apply the latest remote value synchronously. A failed OS write does
+    /// not update the echo-suppression baseline.
+    pub fn apply_clipboard(&self, write: impl FnOnce(&ClipboardText) -> bool) -> bool {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.sync.can_transfer() || state.in_flight.is_some() {
+            return false;
+        }
+        let Some(text) = state.pending.take() else {
+            return false;
+        };
+        if !write(&text) {
+            return false;
+        }
+        state.sync.record_remote_write(text);
+        true
+    }
+
     pub fn set_audio(&self, enabled: bool) -> bool {
         let mut audio = self.audio.lock().unwrap_or_else(|e| e.into_inner());
         if !audio.available {
@@ -237,6 +368,7 @@ struct Shared {
     metrics: Arc<Mutex<metrics::ClientMetrics>>,
     audio: Arc<Mutex<audio::AudioStatus>>,
     status: Arc<Mutex<Status>>,
+    clipboard: Arc<Mutex<ViewerClipboard>>,
     desired_audio: Arc<AtomicBool>,
     congested: Arc<AtomicBool>,
     resume_tokens: Mutex<Vec<String>>,
@@ -442,6 +574,15 @@ async fn run_connected(
     shared: &Shared,
     generation: u64,
 ) -> Result<(), End> {
+    let _reset = ClipboardReset(&shared.clipboard);
+    {
+        let mut state = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        state.generation = generation;
+        state.supported = client.clipboard_supported();
+        state
+            .sync
+            .negotiate(client.clipboard_supported().then_some(CAPABILITY));
+    }
     let available = audio_available(&client);
     {
         let mut audio = shared.audio.lock().unwrap_or_else(|e| e.into_inner());
@@ -492,6 +633,15 @@ async fn run_connected(
             command = commands.recv() => {
                 match command {
                     Some(Command::Input(epoch,event)) if epoch == generation => send(&mut writer,ClientMessage::Input {event}).await?,
+                    Some(Command::ClipboardConsent(epoch, enabled)) if epoch == generation => {
+                        send(&mut writer, ClientMessage::ClipboardConsent { enabled }).await?;
+                    }
+                    Some(Command::ClipboardText(epoch, text)) if epoch == generation => {
+                        let enabled = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner()).sync.can_transfer();
+                        if enabled {
+                            send(&mut writer, ClientMessage::ClipboardUpdate { text }).await?;
+                        }
+                    }
                     Some(Command::Audio) => {
                         let wanted = available && shared.desired_audio.load(Ordering::Acquire);
                         applied_audio = wanted;
@@ -503,6 +653,15 @@ async fn run_connected(
             }
             incoming = reader.recv_message::<ServerMessage>() => {
                 match incoming {
+                    Ok(Some(ServerMessage::ClipboardConsent { enabled })) => {
+                        let mut state = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                        state.sync.set_peer(enabled);
+                        if !enabled { state.pending = None; state.in_flight = None; }
+                    }
+                    Ok(Some(ServerMessage::ClipboardUpdate { text })) => {
+                        let mut state = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                        if state.sync.can_transfer() { state.pending = Some(text); }
+                    }
                     Ok(Some(ServerMessage::Pong {seq})) => { if pending_ping.is_some_and(|(expected,_)| expected == seq) {pending_ping = None;} }
                     Ok(Some(ServerMessage::AudioStarted {format})) => { scheduler.reset_clock(); shared.restart_audio_timing(); if let Err(error) = playback.start(&format) {playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false;} }
                     Ok(Some(ServerMessage::AudioPacket {packet})) => {

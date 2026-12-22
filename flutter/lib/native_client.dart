@@ -152,6 +152,27 @@ final class _NativeApi {
   late final _KeyDart _key;
   late final _WheelDart _wheel;
 
+  late final _clipboardFlags = _library.lookupFunction<
+    ffi.Uint8 Function(ffi.Pointer<_NativeSession>),
+    int Function(ffi.Pointer<_NativeSession>)
+  >('frdp_session_clipboard_flags');
+  late final _setClipboard = _library.lookupFunction<
+    _SetAudioNative,
+    _SetAudioDart
+  >('frdp_session_set_clipboard');
+  late final _observeClipboard = _library.lookupFunction<
+    ffi.Int32 Function(ffi.Pointer<_NativeSession>, ffi.Pointer<ffi.Uint8>, ffi.Size),
+    int Function(ffi.Pointer<_NativeSession>, ffi.Pointer<ffi.Uint8>, int)
+  >('frdp_session_observe_clipboard');
+  late final _takeClipboard = _library.lookupFunction<
+    ffi.Pointer<ffi.Int8> Function(ffi.Pointer<_NativeSession>, ffi.Pointer<ffi.Uint64>, ffi.Pointer<ffi.Uint64>),
+    ffi.Pointer<ffi.Int8> Function(ffi.Pointer<_NativeSession>, ffi.Pointer<ffi.Uint64>, ffi.Pointer<ffi.Uint64>)
+  >('frdp_session_take_clipboard');
+  late final _finishClipboard = _library.lookupFunction<
+    ffi.Void Function(ffi.Pointer<_NativeSession>, ffi.Uint64, ffi.Uint64, ffi.Uint8),
+    void Function(ffi.Pointer<_NativeSession>, int, int, int)
+  >('frdp_session_finish_clipboard');
+
   static Map<String, int> connectInWorker(String host, int port, int display) {
     final api = _NativeApi();
     final nativeHost = host.toNativeUtf8();
@@ -345,6 +366,52 @@ final class NativeSession {
     if (_closed || _api._setAudio(_handle, enabled ? 1 : 0) != 0) {
       throw StateError('Audio unavailable or control queue full');
     }
+  }
+
+  int get clipboardFlags {
+    if (_closed) return 0;
+    try {
+      return _api._clipboardFlags(_handle);
+    } on ArgumentError {
+      // Allow an older bundled native library to remain video-only.
+      return 0;
+    }
+  }
+
+  bool setClipboard(bool enabled) =>
+      !_closed && _api._setClipboard(_handle, enabled ? 1 : 0) == 0;
+
+  void observeClipboard(String text) {
+    if (_closed || text.length > 65536) return;
+    final bytes = utf8.encode(text);
+    if (bytes.length > 65536) return;
+    final buffer = calloc<ffi.Uint8>(bytes.isEmpty ? 1 : bytes.length);
+    try {
+      buffer.asTypedList(bytes.length).setAll(0, bytes);
+      _api._observeClipboard(_handle, buffer, bytes.length);
+    } finally {
+      calloc.free(buffer);
+    }
+  }
+
+  ({String text, int generation, int id})? takeClipboard() {
+    if (_closed) return null;
+    final values = calloc<ffi.Uint64>(2);
+    try {
+      final text = _api._takeClipboard(_handle, values, values + 1);
+      if (text == ffi.nullptr) return null;
+      try {
+        return (text: text.cast<Utf8>().toDartString(), generation: values[0], id: values[1]);
+      } finally {
+        _api._stringFree(text);
+      }
+    } finally {
+      calloc.free(values);
+    }
+  }
+
+  void finishClipboard(int generation, int id, bool written) {
+    if (!_closed) _api._finishClipboard(_handle, generation, id, written ? 1 : 0);
   }
 
   int pointerMove(double x, double y) => _api._pointerMove(_handle, x, y);

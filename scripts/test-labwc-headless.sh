@@ -107,5 +107,6 @@ if [[ "$status" -ne 0 ]]; then
     done < <(grep -E -A 5 'panicked|FAILED|Missing labwc' "$XDG_RUNTIME_DIR/test.log" | head -60)
     exit "$status"
 fi
+scripts/test-wayland-clipboard-ci.sh >>"$XDG_RUNTIME_DIR/test.log" 2>&1
 echo 'labwc headless input events passed'
 SESSION

@@ -106,6 +106,11 @@ def main():
     # Fail rather than silently calling a compositor-only run "Budgie".
     wait(lambda: S.run(['pgrep', '-x', 'budgie-panel'], capture_output=True).returncode == 0, 'full Budgie panel')
     wait(lambda: S.run(['pgrep', '-f', '/budgie-session-binary|^budgie-session'], capture_output=True).returncode == 0, 'Budgie session manager')
+    clipboard_fixtures = os.environ.get('BUDGIE_CLIPBOARD_FIXTURES')
+    if clipboard_fixtures:
+        S.run(['bash', 'scripts/clipboard-ci/run-fixtures.sh', 'native', clipboard_fixtures],
+              check=True, timeout=75)
+        return
     # Budgie/WirePlumber can activate a portal before the compositor address
     # reaches D-Bus. Replace those early instances with the complete desktop
     # environment, then require the real ScreenCast interface before clients.

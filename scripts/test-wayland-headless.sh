@@ -182,6 +182,11 @@ PYTHON
     done
     exit 0
 fi
+TEST_PHASE=native-wayland-clipboard
+if ! scripts/test-wayland-clipboard-ci.sh >"$TEST_LOG" 2>&1; then
+    cat "$TEST_LOG"
+    exit 1
+fi
 TEST_PHASE=normal-server-lifecycle
 set +e
 timeout --signal=TERM --kill-after=5s 180s env \

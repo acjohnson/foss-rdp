@@ -42,6 +42,7 @@ pub struct Client {
     /// Name announced by the server in the handshake.
     pub server_name: String,
     pub audio_format: Option<String>,
+    clipboard_supported: bool,
     /// Private to this viewer; never include in diagnostics or persist to disk.
     pub(crate) resume_token: Option<String>,
 }
@@ -62,6 +63,7 @@ impl Client {
                 server_name,
                 audio,
                 resumption,
+                clipboard,
                 ..
             }) => {
                 if version != PROTOCOL_VERSION {
@@ -72,6 +74,8 @@ impl Client {
                     next_seq: 0,
                     server_name,
                     audio_format: audio,
+                    clipboard_supported: clipboard.as_deref()
+                        == Some(foss_rdp_protocol::clipboard::CAPABILITY),
                     resume_token: resumption,
                 })
             }
@@ -79,6 +83,12 @@ impl Client {
             Some(other) => Err(ClientError::Unexpected(other)),
             None => Err(ClientError::Closed),
         }
+    }
+
+    /// Whether this peer advertised the exact text clipboard capability.
+    /// This does not imply either endpoint has opted in.
+    pub fn clipboard_supported(&self) -> bool {
+        self.clipboard_supported
     }
 
     /// Round-trip ping; returns the RTT in milliseconds.

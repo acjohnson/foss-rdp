@@ -187,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         socket.set_nodelay(true)?;
         let mut conn = FramedConnection::from_stream(socket);
         assert!(matches!(conn.recv_message::<ClientMessage>().await?,Some(ClientMessage::Hello {version:PROTOCOL_VERSION,..})));
-        conn.send(&ServerMessage::Hello {version:PROTOCOL_VERSION,server_name:"finite-loopback-decode-feed".into(),auth_required:false,audio:None,resumption:None}).await?;
+        conn.send(&ServerMessage::Hello {version:PROTOCOL_VERSION,server_name:"finite-loopback-decode-feed".into(),auth_required:false,audio:None,resumption:None,clipboard:None}).await?;
         assert!(matches!(conn.recv_message::<ClientMessage>().await?,Some(ClientMessage::StartStream {..})));
         conn.send(&ServerMessage::StreamStarted {session_id:"diagnostic".into(),width:W as u32,height:H as u32,fps:120,codec:"h264".into()}).await?;
         // Window startup is excluded from sender timing, separately excluded by

@@ -285,6 +285,118 @@ pub unsafe extern "C" fn frdp_session_set_audio(session: *mut FrdpSession, enabl
     }
 }
 
+/// Clipboard capability flags: bit 0 supported, bit 1 mutually enabled.
+/// # Safety
+/// `session` must be null or a synchronized live session handle.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_clipboard_flags(session: *const FrdpSession) -> u8 {
+    let Some(session) = (unsafe { session.as_ref() }) else {
+        return 0;
+    };
+    u8::from(session.live.clipboard_supported()) | (u8::from(session.live.clipboard_active()) << 1)
+}
+
+/// Set clipboard consent for the current stream. Returns -1 if unavailable.
+/// # Safety
+/// `session` must be null or a synchronized live session handle.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_set_clipboard(
+    session: *const FrdpSession,
+    enabled: u8,
+) -> i32 {
+    let Some(session) = (unsafe { session.as_ref() }) else {
+        return -1;
+    };
+    if session.live.set_clipboard(enabled != 0) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Observe local UTF-8 text. Returns 1 if queued, 0 for no change or inactive
+/// sync, and -1 for invalid arguments. No ownership is transferred.
+/// # Safety
+/// `session` must be null or a synchronized live session handle. `data` must
+/// point to `len` readable bytes for the duration of the call; null is only
+/// permitted for empty text.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_observe_clipboard(
+    session: *const FrdpSession,
+    data: *const u8,
+    len: usize,
+) -> i32 {
+    use foss_rdp_protocol::clipboard::{ClipboardText, MAX_TEXT_BYTES};
+
+    let Some(session) = (unsafe { session.as_ref() }) else {
+        return -1;
+    };
+    if len > MAX_TEXT_BYTES || (len != 0 && data.is_null()) {
+        return -1;
+    }
+    let bytes = if len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(data, len) }
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return -1;
+    };
+    let Ok(text) = ClipboardText::try_from(text.to_owned()) else {
+        return -1;
+    };
+    i32::from(session.live.observe_clipboard(text))
+}
+
+/// Reserve the latest remote clipboard write. Returns an owned UTF-8 string
+/// (free with `frdp_string_free`) or null. Complete a non-null result with
+/// `frdp_session_finish_clipboard`, even when the platform write fails.
+/// # Safety
+/// `session` must be null or a synchronized live session handle. Both output
+/// pointers must be valid, separate writable `u64` locations, or null.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_take_clipboard(
+    session: *const FrdpSession,
+    generation: *mut u64,
+    delivery_id: *mut u64,
+) -> *mut c_char {
+    if generation.is_null() || delivery_id.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Some(session) = (unsafe { session.as_ref() }) else {
+        return std::ptr::null_mut();
+    };
+    let Some((epoch, id, text)) = session.live.take_clipboard() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(text) = std::ffi::CString::new(String::from(text)) else {
+        session.live.finish_clipboard(epoch, id, false);
+        return std::ptr::null_mut();
+    };
+    unsafe {
+        generation.write(epoch);
+        delivery_id.write(id);
+    }
+    text.into_raw()
+}
+
+/// Complete a reserved remote clipboard write.
+/// # Safety
+/// `session` must be null or a synchronized live session handle.
+#[no_mangle]
+pub unsafe extern "C" fn frdp_session_finish_clipboard(
+    session: *const FrdpSession,
+    generation: u64,
+    delivery_id: u64,
+    written: u8,
+) {
+    if let Some(session) = unsafe { session.as_ref() } {
+        session
+            .live
+            .finish_clipboard(generation, delivery_id, written != 0);
+    }
+}
+
 /// Release a decoded frame returned by `frdp_session_poll_frame`.
 ///
 /// # Safety
@@ -458,6 +570,7 @@ mod tests {
                         auth_required: false,
                         audio: None,
                         resumption: None,
+                        clipboard: None,
                     })
                     .await
                     .unwrap();
@@ -520,6 +633,16 @@ mod tests {
         // An old/video-only Hello must never receive even StopAudio controls.
         assert_eq!(unsafe { frdp_session_set_audio(session, 1) }, -1);
         assert_eq!(unsafe { frdp_session_set_audio(session, 0) }, -1);
+        assert_eq!(unsafe { frdp_session_clipboard_flags(session) }, 0);
+        assert_eq!(unsafe { frdp_session_set_clipboard(session, 1) }, -1);
+        assert_eq!(
+            unsafe { frdp_session_observe_clipboard(session, b"text".as_ptr(), 4) },
+            0
+        );
+        assert_eq!(
+            unsafe { frdp_session_observe_clipboard(session, [0xff].as_ptr(), 1) },
+            -1
+        );
         assert!(error.is_null());
         assert_eq!((info.width, info.height, info.fps), (640, 480, 30));
         let deadline = Instant::now() + Duration::from_secs(10);

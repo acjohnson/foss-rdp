@@ -1,0 +1,171 @@
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+const LIMIT = 64 * 1024;
+const TIMEOUT_MS = 1000;
+const MAX_CONNECTIONS = 8;
+const MIME = 'text/plain;charset=utf-8';
+const TYPES = [MIME, 'UTF8_STRING', 'text/plain'];
+const CLIPBOARD = Meta.SelectionType.CLIPBOARD;
+const OK = 0;
+const NO_TEXT = 1;
+const ERROR = 2;
+
+function asyncCall(object, start, finish, args) {
+    return new Promise((resolve, reject) => {
+        object[start](...args, (source, result) => {
+            try {
+                resolve(source[finish](result));
+            } catch (error) {
+                reject(error);
+            }
+        });
+    });
+}
+
+async function readExact(stream, length, cancel) {
+    const data = new Uint8Array(length);
+    let offset = 0;
+    while (offset < length) {
+        const bytes = await asyncCall(stream, 'read_bytes_async', 'read_bytes_finish',
+            [length - offset, GLib.PRIORITY_DEFAULT, cancel]);
+        const chunk = bytes.get_data();
+        if (chunk.length === 0)
+            throw new Error('Incomplete clipboard request');
+        data.set(chunk, offset);
+        offset += chunk.length;
+    }
+    return data;
+}
+
+function reply(stream, status, cancel, data = new Uint8Array()) {
+    const frame = new Uint8Array(5 + data.length);
+    frame[0] = status;
+    new DataView(frame.buffer).setUint32(1, data.length);
+    frame.set(data, 5);
+    return asyncCall(stream, 'write_all_async', 'write_all_finish',
+        [frame, GLib.PRIORITY_DEFAULT, cancel]);
+}
+
+export default class ClipboardExtension extends Extension {
+    enable() {
+        // GNOME Shell owns this clipboard. No input simulation or focus changes.
+        const display = GLib.path_get_basename(GLib.getenv('WAYLAND_DISPLAY') ?? '');
+        if (!/^wayland-[A-Za-z0-9_-]+$/.test(display))
+            throw new Error('Foss RDP Clipboard requires a GNOME Wayland session');
+        this._path = GLib.build_filenamev([
+            GLib.get_user_runtime_dir(), `foss-rdp-clipboard-${display}.sock`,
+        ]);
+        this._selection = global.display.get_selection();
+        this._clients = new Set();
+        this._owner = null;
+        this._socket = new Gio.SocketService();
+        this._socket.add_address(Gio.UnixSocketAddress.new(this._path),
+            Gio.SocketType.STREAM, Gio.SocketProtocol.DEFAULT, null);
+        this._socket.connect('incoming', (_service, connection) => {
+            if (this._clients.size >= MAX_CONNECTIONS) {
+                connection.close(null);
+                return true;
+            }
+            void this._serve(connection);
+            return true;
+        });
+        this._socket.start();
+    }
+
+    disable() {
+        this._socket?.stop();
+        this._socket?.close();
+        this._socket = null;
+        for (const cancel of this._clients ?? [])
+            cancel.cancel();
+        if (this._owner !== null)
+            this._selection?.unset_owner(CLIPBOARD, this._owner);
+        this._owner = null;
+        this._selection = null;
+        if (this._path) {
+            try {
+                Gio.File.new_for_path(this._path).delete(null);
+            } catch (_) {
+                // The listener may already have been removed at session exit.
+            }
+        }
+        this._path = null;
+    }
+
+    async _serve(connection) {
+        const cancel = new Gio.Cancellable();
+        const clients = this._clients;
+        clients.add(cancel);
+        const timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, TIMEOUT_MS, () => {
+            cancel.cancel();
+            return GLib.SOURCE_REMOVE;
+        });
+        const input = connection.get_input_stream();
+        const output = connection.get_output_stream();
+        try {
+            const header = await readExact(input, 5, cancel);
+            const length = new DataView(header.buffer).getUint32(1);
+            if (length > LIMIT || (header[0] !== 2 && length !== 0)) {
+                await reply(output, ERROR, cancel);
+                return;
+            }
+            switch (header[0]) {
+            case 0:
+                await reply(output, OK, cancel); // Capability probe never reads clipboard data.
+                break;
+            case 1: {
+                const types = this._selection.get_mimetypes(CLIPBOARD) ?? [];
+                const mime = TYPES.find(type => types.includes(type));
+                if (mime === undefined) {
+                    await reply(output, NO_TEXT, cancel);
+                    break;
+                }
+                const stream = Gio.MemoryOutputStream.new_resizable();
+                await asyncCall(this._selection, 'transfer_async', 'transfer_finish',
+                    [CLIPBOARD, mime, LIMIT + 1, stream, cancel]);
+                stream.close(null);
+                const bytes = stream.steal_as_bytes().get_data();
+                if (bytes.length > LIMIT) {
+                    await reply(output, NO_TEXT, cancel);
+                } else {
+                    await reply(output, OK, cancel, bytes);
+                }
+                break;
+            }
+            case 2: {
+                const bytes = await readExact(input, length, cancel);
+                new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+                if (bytes.includes(0) || cancel.is_cancelled()) {
+                    await reply(output, ERROR, cancel);
+                    break;
+                }
+                const owner = Meta.SelectionSourceMemory.new(MIME, new GLib.Bytes(bytes));
+                this._selection.set_owner(CLIPBOARD, owner);
+                this._owner = owner;
+                await reply(output, OK, cancel);
+                break;
+            }
+            default:
+                await reply(output, ERROR, cancel);
+                break;
+            }
+        } catch (_) {
+            // Clipboard values are never logged, including on invalid input.
+            if (!cancel.is_cancelled()) {
+                try {
+                    await reply(output, ERROR, cancel);
+                } catch (_) {
+                    // Peer already disconnected.
+                }
+            }
+        } finally {
+            if (GLib.MainContext.default().find_source_by_id(timeout) !== null)
+                GLib.Source.remove(timeout);
+            clients.delete(cancel);
+            connection.close(null);
+        }
+    }
+}

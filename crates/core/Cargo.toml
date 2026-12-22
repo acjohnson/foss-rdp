@@ -9,7 +9,8 @@ description = "Platform abstractions for foss-rdp: capture, input, codec, render
 
 [features]
 # Client-only FFI builds must not require server-side display frameworks.
-macos-server = []
+macos-server = ["macos-clipboard"]
+macos-clipboard = []
 # Linux-only offscreen reference renderer, not part of Flutter/FFI builds.
 native-gl = []
 

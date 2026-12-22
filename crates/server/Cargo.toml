@@ -16,3 +16,6 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 serde_json = { workspace = true }
 getrandom = "0.4"
+
+[dev-dependencies]
+foss-rdp-client = { workspace = true }

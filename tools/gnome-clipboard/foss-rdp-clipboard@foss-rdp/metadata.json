@@ -1,0 +1,6 @@
+{
+  "uuid": "foss-rdp-clipboard@foss-rdp",
+  "name": "Foss RDP Clipboard",
+  "description": "Allow opted-in Foss RDP sessions to sync plain text with this GNOME desktop.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"]
+}

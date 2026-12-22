@@ -7,6 +7,20 @@
 //! Xlibre is not a separate module: it is API-compatible with X11 and shares
 //! the X11 backend (verification, not divergence).
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "windows",
+    all(target_os = "macos", feature = "macos-clipboard")
+))]
+pub mod clipboard;
+#[cfg(target_os = "linux")]
+mod clipboard_gnome;
+#[cfg(target_os = "linux")]
+mod clipboard_wayland;
+#[cfg(target_os = "windows")]
+mod clipboard_windows;
+#[cfg(target_os = "linux")]
+mod clipboard_x11;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]

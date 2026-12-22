@@ -48,6 +48,17 @@ fn main() {
         println!("cargo:rustc-link-lib=X11");
         println!("cargo:rustc-link-lib=wayland-egl");
     }
+    println!("cargo:rerun-if-changed=src/platform/macos/clipboard.m");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var_os("CARGO_FEATURE_MACOS_CLIPBOARD").is_some()
+    {
+        cc::Build::new()
+            .file("src/platform/macos/clipboard.m")
+            .flag("-fobjc-arc")
+            .warnings_into_errors(true)
+            .compile("foss_macos_clipboard");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+    }
     println!("cargo:rerun-if-changed=src/platform/macos/screen_capture.m");
     println!("cargo:rerun-if-changed=src/platform/macos/screen_audio.c");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")

@@ -22,6 +22,15 @@ fn wait(mut condition: impl FnMut() -> bool) {
     }
 }
 async fn start(connection: &mut FramedConnection, width: u32, color: [u8; 4], audio: bool) {
+    start_with_clipboard(connection, width, color, audio, false).await;
+}
+async fn start_with_clipboard(
+    connection: &mut FramedConnection,
+    width: u32,
+    color: [u8; 4],
+    audio: bool,
+    clipboard: bool,
+) {
     assert!(matches!(
         connection.recv_message::<ClientMessage>().await.unwrap(),
         Some(ClientMessage::Hello { .. })
@@ -33,6 +42,7 @@ async fn start(connection: &mut FramedConnection, width: u32, color: [u8; 4], au
             auth_required: false,
             audio: audio.then(|| AUDIO_FORMAT.into()),
             resumption: None,
+            clipboard: clipboard.then(|| CAPABILITY.into()),
         })
         .await
         .unwrap();
@@ -360,7 +370,7 @@ fn shared_engine_negotiates_rotates_and_falls_back_only_after_rejection() {
                 assert!(matches!(connection.recv_message::<ClientMessage>().await.unwrap(), Some(ClientMessage::Hello { .. })));
                 connection.send(&ServerMessage::Hello {
                     version: PROTOCOL_VERSION, server_name: "resumable".into(),
-                    auth_required: false, audio: None, resumption: Some(format!("capability-{cycle}")),
+                    auth_required: false, audio: None, resumption: Some(format!("capability-{cycle}")), clipboard: None,
                 }).await.unwrap();
                 let request = connection.recv_message::<ClientMessage>().await.unwrap();
                 if cycle == 0 {
@@ -387,7 +397,7 @@ fn shared_engine_negotiates_rotates_and_falls_back_only_after_rejection() {
             let (socket, _) = listener.accept().await.unwrap();
             let mut connection = FramedConnection::from_stream(socket);
             assert!(matches!(connection.recv_message::<ClientMessage>().await.unwrap(), Some(ClientMessage::Hello { .. })));
-            connection.send(&ServerMessage::Hello { version: PROTOCOL_VERSION, server_name: "cleanup".into(), auth_required: false, audio: None, resumption: Some("unused".into()) }).await.unwrap();
+            connection.send(&ServerMessage::Hello { version: PROTOCOL_VERSION, server_name: "cleanup".into(), auth_required: false, audio: None, resumption: Some("unused".into()), clipboard: None }).await.unwrap();
             assert!(matches!(connection.recv_message::<ClientMessage>().await.unwrap(), Some(ClientMessage::RevokeResume { token }) if token == "capability-2"));
         });
     });
@@ -395,6 +405,103 @@ fn shared_engine_negotiates_rotates_and_falls_back_only_after_rejection() {
     wait(|| live.status.lock().unwrap().generation == 3);
     wait(|| live.status.lock().unwrap().phase == "stopped");
     observed.send(()).unwrap();
+    drop(live);
+    server.join().unwrap();
+}
+
+#[test]
+fn clipboard_reconnect_drops_pending_updates_and_stale_write_acknowledgments() {
+    fn text(value: &str) -> ClipboardText {
+        ClipboardText::try_from(value.to_owned()).unwrap()
+    }
+    let (ready, port) = sync::channel();
+    let (close_first, closed) = tokio::sync::oneshot::channel();
+    let server = std::thread::spawn(move || {
+        runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                ready.send(listener.local_addr().unwrap().port()).unwrap();
+                let mut closed = Some(closed);
+                for generation in 1..=2 {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut conn = FramedConnection::from_stream(socket);
+                    start_with_clipboard(&mut conn, 32, [0, 0, 0, 255], false, true).await;
+                    let mut negotiated = false;
+                    loop {
+                        match conn.recv_message::<ClientMessage>().await {
+                            Ok(Some(ClientMessage::Ping { seq })) => {
+                                conn.send(&ServerMessage::Pong { seq }).await.unwrap();
+                            }
+                            Ok(Some(ClientMessage::ClipboardConsent { enabled: true })) => {
+                                assert!(!negotiated);
+                                negotiated = true;
+                                conn.send(&ServerMessage::ClipboardConsent { enabled: true })
+                                    .await
+                                    .unwrap();
+                                let value = if generation == 1 {
+                                    "old in-flight"
+                                } else {
+                                    "new clipboard"
+                                };
+                                conn.send(&ServerMessage::ClipboardUpdate { text: text(value) })
+                                    .await
+                                    .unwrap();
+                            }
+                            Ok(Some(ClientMessage::Input { .. })) if generation == 1 => {
+                                assert!(negotiated);
+                                conn.send(&ServerMessage::ClipboardUpdate {
+                                    text: text("old pending"),
+                                })
+                                .await
+                                .unwrap();
+                                closed.take().unwrap().await.unwrap();
+                                break;
+                            }
+                            Ok(Some(ClientMessage::ClipboardUpdate { .. })) => {
+                                panic!("unexpected clipboard export")
+                            }
+                            Ok(None) | Err(_) => break,
+                            _ => {}
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("clipboard reconnect server timed out");
+        });
+    });
+    let live = live(port.recv_timeout(Duration::from_secs(8)).unwrap());
+    wait(|| live.clipboard_supported());
+    assert!(live.set_clipboard(true));
+    let mut delivery = None;
+    wait(|| {
+        delivery = live.take_clipboard();
+        delivery.is_some()
+    });
+    let (old_generation, old_id, old) = delivery.take().unwrap();
+    assert_eq!(old, text("old in-flight"));
+    assert!(live.input(InputEvent::PointerMove { x: 0.5, y: 0.5 }));
+    wait(|| live.clipboard.lock().unwrap().pending.as_ref() == Some(&text("old pending")));
+    close_first.send(()).unwrap();
+    wait(|| {
+        let state = live.clipboard.lock().unwrap();
+        state.generation > old_generation && state.supported
+    });
+    assert!(!live.clipboard_active());
+    assert!(live.take_clipboard().is_none());
+    assert!(live.set_clipboard(true));
+    wait(|| {
+        delivery = live.take_clipboard();
+        delivery.is_some()
+    });
+    let (generation, id, value) = delivery.unwrap();
+    assert_eq!(value, text("new clipboard"));
+    live.finish_clipboard(old_generation, old_id, true);
+    // Only the current generation may complete this new write.
+    assert!(live.clipboard.lock().unwrap().in_flight.is_some());
+    live.finish_clipboard(generation, id, true);
+    assert!(live.clipboard.lock().unwrap().in_flight.is_none());
+    assert!(!live.observe_clipboard(value));
     drop(live);
     server.join().unwrap();
 }
