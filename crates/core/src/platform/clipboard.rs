@@ -187,8 +187,13 @@ mod tests {
         assert_eq!(second.read(), Ok(Some(text)));
         let rich = ClipboardText::try_from("formatted 📝".to_owned()).unwrap();
         let html = "<b>formatted 📝</b>";
-        first.write_html(&rich, html).expect("claim rich X11 selection");
-        assert_eq!(second.read_html(), Ok(Some((rich.clone(), html.to_owned()))));
+        first
+            .write_html(&rich, html)
+            .expect("claim rich X11 selection");
+        assert_eq!(
+            second.read_html(),
+            Ok(Some((rich.clone(), html.to_owned())))
+        );
         assert_eq!(second.read(), Ok(Some(rich)));
         let large = ClipboardText::try_from("é".repeat(MAX_TEXT_BYTES / 2)).unwrap();
         second.write(&large).expect("replace X11 clipboard owner");
