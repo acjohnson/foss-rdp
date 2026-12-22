@@ -47,29 +47,7 @@ or require additional authorization.
 
 ## GNOME Wayland
 
-GNOME Shell does not normally expose either clipboard data-control protocol.
-Install the bundled, opt-in Foss RDP Clipboard Shell extension on any GNOME
-machine that needs native clipboard access. From the extracted Linux archive:
-
-```sh
-extensions="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions"
-mkdir -p "$extensions"
-cp -R gnome-clipboard/foss-rdp-clipboard@foss-rdp "$extensions/"
-```
-
-Log out and back in if Shell has not discovered the extension, then enable it
-in Extensions or run `gnome-extensions enable foss-rdp-clipboard@foss-rdp`.
-From a source checkout, copy from `tools/gnome-clipboard/` instead. The bridge
-exposes bounded plain text and PNG through a same-user socket in the private
-session runtime directory. It is never installed or enabled automatically.
-Once enabled, supported connections sync by default. Disable the extension to
-remove the bridge. Without it, the clipboard stays unavailable and video and
-input continue to work as before.
-
-Linux release archives bundle the native HTML source for GNOME Shell 46, 48,
-and 51 (Mutter ABI 14, 16, and 19) on their respective x86-64 and ARM64
-architectures. Copy the entire extension directory as shown above; **no local
-build or development packages are needed** for a bundled ABI. The extension
-selects the native module matching the running Shell. Other Mutter ABIs, or a
-module that cannot load, retain plain text and PNG support and paste formatted
-text as plain text.
+GNOME Wayland clipboard support without a Shell extension is not yet verified.
+The Shell bridge is a development test fixture, not part of the Linux release
+archives or a supported installation step. Without a supported clipboard backend,
+video and input still work, but clipboard synchronization is unavailable.
