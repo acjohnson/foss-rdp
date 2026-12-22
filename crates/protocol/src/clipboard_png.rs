@@ -1,5 +1,4 @@
-//! Resource checks before passing an untrusted clipboard image to a PNG
-//! decoder. This does not validate pixel data, CRCs, or color conversion.
+//! Bounded clipboard PNG decoding and platform-independent RGBA pixels.
 
 pub const MAX_PNG_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_PNG_DIMENSION: u32 = 4096;
@@ -11,6 +10,7 @@ pub enum PngClipboardError {
     TooLarge,
     InvalidStructure,
     Animated,
+    Decode,
 }
 
 /// Walk the complete bounded chunk envelope. Reject APNG (including animation
@@ -68,6 +68,65 @@ pub fn inspect_clipboard_png(data: &[u8]) -> Result<(u32, u32), PngClipboardErro
     Err(InvalidStructure)
 }
 
+/// Fully decode one still PNG to straight-alpha RGBA8. The encoded input,
+/// output and decoder's internal allocations are bounded independently.
+pub fn decode_clipboard_png(data: &[u8]) -> Result<RgbaImage, PngClipboardError> {
+    use PngClipboardError::{Decode, TooLarge};
+    let (width, height) = inspect_clipboard_png(data)?;
+    let mut decoder = png::Decoder::new_with_limits(
+        std::io::Cursor::new(data),
+        png::Limits {
+            bytes: 48 * 1024 * 1024,
+        },
+    );
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|_| Decode)?;
+    let mut channels = vec![0; reader.output_buffer_size().ok_or(TooLarge)?];
+    let frame = reader.next_frame(&mut channels).map_err(|_| Decode)?;
+    reader.finish().map_err(|_| Decode)?;
+    if frame.width != width || frame.height != height || frame.bit_depth != png::BitDepth::Eight {
+        return Err(Decode);
+    }
+    channels.truncate(frame.buffer_size());
+    let pixels = (width * height) as usize;
+    let stride = frame.color_type.samples();
+    if channels.len() != pixels * stride {
+        return Err(Decode);
+    }
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => channels,
+        color => {
+            let mut rgba = Vec::with_capacity(pixels * 4);
+            for pixel in channels.chunks_exact(stride) {
+                match color {
+                    png::ColorType::Rgb => {
+                        rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+                    }
+                    png::ColorType::Grayscale => {
+                        rgba.extend_from_slice(&[pixel[0], pixel[0], pixel[0], 255]);
+                    }
+                    png::ColorType::GrayscaleAlpha => {
+                        rgba.extend_from_slice(&[pixel[0], pixel[0], pixel[0], pixel[1]]);
+                    }
+                    _ => return Err(Decode),
+                }
+            }
+            rgba
+        }
+    };
+    Ok(RgbaImage {
+        width,
+        height,
+        rgba,
+    })
+}
+
+pub struct RgbaImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +154,28 @@ mod tests {
         }
         append_chunk(&mut wire, b"IEND", &[]);
         wire
+    }
+
+    #[test]
+    fn decoded_pixels_preserve_straight_alpha_and_transparent_rgb() {
+        let expected = [255, 0, 30, 255, 0, 120, 220, 128, 14, 33, 91, 0];
+        let mut wire = Vec::new();
+        let mut encoder = png::Encoder::new(&mut wire, 3, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&expected)
+            .unwrap();
+        let decoded = decode_clipboard_png(&wire).unwrap();
+        assert_eq!((decoded.width, decoded.height), (3, 1));
+        assert_eq!(decoded.rgba, expected);
+        wire[29] ^= 1; // Corrupt IHDR CRC without changing the preflight dimensions.
+        assert!(matches!(
+            decode_clipboard_png(&wire),
+            Err(PngClipboardError::Decode)
+        ));
     }
 
     #[test]

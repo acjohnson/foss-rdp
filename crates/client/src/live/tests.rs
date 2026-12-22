@@ -443,9 +443,12 @@ fn clipboard_reconnect_drops_pending_updates_and_stale_write_acknowledgments() {
                                 } else {
                                     "new clipboard"
                                 };
-                                conn.send(&ServerMessage::ClipboardUpdate { text: text(value), html: None })
-                                    .await
-                                    .unwrap();
+                                conn.send(&ServerMessage::ClipboardUpdate {
+                                    text: text(value),
+                                    html: None,
+                                })
+                                .await
+                                .unwrap();
                             }
                             Ok(Some(ClientMessage::Input { .. })) if generation == 1 => {
                                 assert!(negotiated);
@@ -482,7 +485,7 @@ fn clipboard_reconnect_drops_pending_updates_and_stale_write_acknowledgments() {
     let (old_generation, old_id, old) = delivery.take().unwrap();
     assert_eq!(old, text("old in-flight"));
     assert!(live.input(InputEvent::PointerMove { x: 0.5, y: 0.5 }));
-    wait(|| live.clipboard.lock().unwrap().pending.as_ref() == Some(&text("old pending")));
+    wait(|| live.clipboard.lock().unwrap().pending.as_ref() == Some(&text("old pending").into()));
     close_first.send(()).unwrap();
     wait(|| {
         let state = live.clipboard.lock().unwrap();

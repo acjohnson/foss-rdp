@@ -118,7 +118,10 @@ impl ClipboardBackend for SystemClipboard {
     fn write_item(&mut self, item: &TextItem) -> Result<(), ()> {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if let Some(html) = &item.html {
-            if self.write_html(&item.text, &String::from(html.clone())).is_ok() {
+            if self
+                .write_html(&item.text, &String::from(html.clone()))
+                .is_ok()
+            {
                 return Ok(());
             }
         }

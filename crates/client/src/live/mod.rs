@@ -287,7 +287,8 @@ impl LiveSession {
 
     /// Reserve a remote write for an asynchronous OS clipboard API.
     pub fn take_clipboard(&self) -> Option<(u64, u64, ClipboardText)> {
-        self.take_clipboard_item().map(|(epoch, id, item)| (epoch, id, item.text))
+        self.take_clipboard_item()
+            .map(|(epoch, id, item)| (epoch, id, item.text))
     }
 
     pub fn take_clipboard_item(&self) -> Option<(u64, u64, TextItem)> {
