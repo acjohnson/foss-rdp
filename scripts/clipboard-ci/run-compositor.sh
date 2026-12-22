@@ -22,6 +22,17 @@ case "${1:?compositor required}" in
         export GTK_A11Y=atspi
         export LC_ALL=C.UTF-8
         dbus-update-activation-environment XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_A11Y LC_ALL
+        # The ordinary Shell session opens Overview at startup. Without a
+        # physical seat it can keep keyboard focus away from the GTK reader.
+        # Use a test-only session mode; leave the portal and consent UI intact.
+        export XDG_DATA_DIRS="$XDG_RUNTIME_DIR/session-mode:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+        export GNOME_SHELL_SESSION_MODE=foss-rdp-clipboard-ci
+        modes="$XDG_RUNTIME_DIR/session-mode/gnome-shell/modes"
+        mkdir -p "$modes"
+        cat > "$modes/$GNOME_SHELL_SESSION_MODE.json" <<'JSON'
+{"parentMode":"user","hasOverview":false,"showWelcomeDialog":false,"panel":{"left":[],"center":[],"right":["screenSharing","quickSettings"]}}
+JSON
+        gnome-shell --list-modes | grep -Fxq "$GNOME_SHELL_SESSION_MODE"
         command=(gnome-shell --headless --wayland --virtual-monitor 1280x800)
         mode=gnome-portal
         ;;

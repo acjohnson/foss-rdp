@@ -1858,9 +1858,13 @@ mod tests {
             futures_util::pin_mut!(transfers);
             let formats = ["text/html", "text/plain;charset=utf-8"];
             let result = tokio::time::timeout(Duration::from_secs(20), async {
-                while !ready.exists() {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
+                tokio::time::timeout(Duration::from_secs(8), async {
+                    while !ready.exists() {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                })
+                .await
+                .expect("mapped GTK reader did not gain focus after GNOME consent");
                 clipboard
                     .set_selection(
                         &input.session,
