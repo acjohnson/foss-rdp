@@ -91,7 +91,23 @@ jobs:
 
       - name: Test (Linux — X11/XTEST/SHM tests under Xvfb)
         if: runner.os == 'Linux'
-        run: xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json -- --include-ignored
+        # Xvfb does not provide a GNOME Wayland RemoteDesktop portal.
+        run: >-
+          xvfb-run -a -s '-screen 0 1280x1024x24 -noreset'
+          python3 scripts/cargo-diagnostics.py cargo test --workspace --message-format=json
+          -- --include-ignored --skip platform::wayland::tests::remote_desktop_portal_grants_clipboard
+
+      - name: Test rich clipboard paste across two native X11 desktops
+        if: runner.os == 'Linux'
+        run: |
+          # Nested xvfb-run replaces XAUTHORITY. The isolated viewer display
+          # accepts only local connections and does not require its own cookie.
+          xvfb-run -a -s '-screen 0 640x480x24 -noreset -ac -nolisten tcp' bash -c '
+            export FOSS_RDP_TEST_VIEWER_X11_DISPLAY="$DISPLAY"
+            xvfb-run -a -s "-screen 0 640x480x24 -noreset" \
+              python3 scripts/cargo-diagnostics.py cargo test -p foss-rdp-server \
+              --message-format=json production_server_and_viewer_paste_rich_selections_on_two_x11_displays -- --ignored
+          '
 
       - name: Rust software decode and native YUV GL reference
         if: runner.os == 'Linux'
@@ -314,7 +330,6 @@ jobs:
           else
             cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
             cp scripts/diagnose-wayland.py scripts/wayland-input-test.html scripts/install-linux-launcher.py docs/clipboard.md pkg/
-            cp -R tools/gnome-clipboard pkg/gnome-clipboard
             cp -R assets/icons pkg/icons
             echo "ASSET_NAME=foss-rdp-${version}-linux-x86_64" >> "$GITHUB_ENV"
             tar czf "foss-rdp-${version}-linux-x86_64.tar.gz" -C pkg .
@@ -434,7 +449,9 @@ jobs:
 
       - name: Generate Android shell
         working-directory: flutter
-        run: flutter create --platforms=android .
+        run: |
+          flutter create --platforms=android .
+          python3 tool/install_android_clipboard.py
 
       # Cache Gradle dependency artifacts/wrapper using the action's managed
       # cleanup (not whole ~/.gradle, daemon state or local credentials).
@@ -675,6 +692,37 @@ jobs:
             if (-not ($archive.Entries | Where-Object { $_.FullName -eq 'foss-rdp-client/foss_rdp_ffi.dll' -or $_.FullName -eq 'foss-rdp-client\foss_rdp_ffi.dll' })) { throw "Native library missing from archive" }
           } finally { $archive.Dispose() }
 
+      - name: Verify Windows native clipboard over TCP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p foss-rdp-server -p foss-rdp-client
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install pywinauto==0.6.9
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive foss-rdp-flutter-windows-x86_64.zip -DestinationPath clipboard-windows-bundle
+          $flutter = Get-ChildItem clipboard-windows-bundle/foss-rdp-client/*.exe | Select-Object -First 1
+          if (-not $flutter) { throw "Packaged Flutter executable missing" }
+          $failure = 0
+          python scripts/clipboard-ci/test-windows.py server target/release/foss-rdp-server.exe windows-clipboard-server.log
+          if ($LASTEXITCODE -ne 0) { $failure = 1 }
+          python scripts/clipboard-ci/test-windows.py cli target/release/foss-rdp-client.exe windows-clipboard-cli.log
+          if ($LASTEXITCODE -ne 0) { $failure = 1 }
+          python scripts/clipboard-ci/test-windows.py flutter $flutter.FullName windows-clipboard-flutter.log
+          if ($LASTEXITCODE -ne 0) { $failure = 1 }
+          python scripts/clipboard-ci/test-windows-pair.py target/release/foss-rdp-server.exe cli target/release/foss-rdp-client.exe
+          if ($LASTEXITCODE -ne 0) { $failure = 1 }
+          python scripts/clipboard-ci/test-windows-pair.py target/release/foss-rdp-server.exe flutter $flutter.FullName
+          if ($LASTEXITCODE -ne 0) { $failure = 1 }
+          exit $failure
+
+      - name: Upload Windows clipboard diagnostics
+        if: runner.os == 'Windows' && failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-clipboard-diagnostics
+          path: windows-clipboard-*.log
+
       - name: Upload Windows bundle
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
@@ -729,7 +777,6 @@ jobs:
           cp target/release/foss-rdp-server target/release/foss-rdp-client README.md LICENSE pkg/
           cp target/release/libfoss_rdp_ffi.so pkg/lib/libfoss_rdp_ffi.so
           cp scripts/diagnose-wayland.py scripts/wayland-input-test.html scripts/install-linux-launcher.py docs/clipboard.md pkg/
-          cp -R tools/gnome-clipboard pkg/gnome-clipboard
           cp -R assets/icons pkg/icons
           tar czf "foss-rdp-${version}-linux-aarch64.tar.gz" -C pkg .
           extracted="$(mktemp -d)"

@@ -53,10 +53,17 @@ pub enum ClientMessage {
     /// Only send after the server advertises clipboard-text-v1.
     ClipboardConsent {
         enabled: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        png: bool,
+    },
+    ClipboardImage {
+        transfer: crate::clipboard_transfer::Transfer,
     },
     /// Only send after both endpoints opt in on the current stream.
     ClipboardUpdate {
         text: crate::clipboard::ClipboardText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<crate::clipboard::ClipboardText>,
     },
     /// Input event (pointer, keyboard, wheel).
     Input {
@@ -128,9 +135,16 @@ pub enum ServerMessage {
     /// Sent only to a client that has sent ClipboardConsent.
     ClipboardConsent {
         enabled: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        png: bool,
+    },
+    ClipboardImage {
+        transfer: crate::clipboard_transfer::Transfer,
     },
     ClipboardUpdate {
         text: crate::clipboard::ClipboardText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<crate::clipboard::ClipboardText>,
     },
     /// Audio-only failure: video/input can continue.
     AudioError {
@@ -155,7 +169,7 @@ pub enum ServerMessage {
 fn redacted_debug(value: &impl Serialize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     let mut value = serde_json::to_value(value).map_err(|_| std::fmt::Error)?;
     if let Some(object) = value.as_object_mut() {
-        for key in ["token", "resumption", "text"] {
+        for key in ["token", "resumption", "text", "html", "transfer"] {
             if object.contains_key(key) {
                 object.insert(key.into(), "[redacted]".into());
             }
@@ -220,17 +234,63 @@ pub enum InputEvent {
 mod resumption_tests {
     use super::*;
     #[test]
+    fn legacy_clipboard_messages_decode_plain_fallback_and_ignore_png_offer() {
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Legacy {
+            ClipboardConsent {
+                enabled: bool,
+            },
+            ClipboardUpdate {
+                text: crate::clipboard::ClipboardText,
+            },
+        }
+
+        let plain = crate::clipboard::ClipboardText::try_from("fallback".to_owned()).unwrap();
+        let html = crate::clipboard::ClipboardText::try_from("<b>fallback</b>".to_owned()).unwrap();
+        let wire = serde_json::to_vec(&ServerMessage::ClipboardUpdate {
+            text: plain.clone(),
+            html: Some(html),
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Legacy>(&wire).unwrap(),
+            Legacy::ClipboardUpdate { text } if text == plain
+        ));
+        let wire = serde_json::to_vec(&ClientMessage::ClipboardConsent {
+            enabled: true,
+            png: true,
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Legacy>(&wire).unwrap(),
+            Legacy::ClipboardConsent { enabled: true }
+        ));
+        assert!(matches!(
+            serde_json::from_str::<ServerMessage>(r#"{"type":"clipboard_consent","enabled":true}"#)
+                .unwrap(),
+            ServerMessage::ClipboardConsent {
+                enabled: true,
+                png: false
+            }
+        ));
+    }
+
+    #[test]
     fn clipboard_updates_round_trip_without_leaking_in_debug() {
         let secret = "private clipboard 📝";
         let text = crate::clipboard::ClipboardText::try_from(secret.to_owned()).unwrap();
-        let update = ClientMessage::ClipboardUpdate { text: text.clone() };
+        let update = ClientMessage::ClipboardUpdate {
+            text: text.clone(),
+            html: None,
+        };
         let wire = serde_json::to_string(&update).unwrap();
         assert!(matches!(
             serde_json::from_str::<ClientMessage>(&wire).unwrap(),
-            ClientMessage::ClipboardUpdate { text: received } if received == text
+            ClientMessage::ClipboardUpdate { text: received, .. } if received == text
         ));
         assert!(!format!("{update:?}").contains(secret));
-        let reply = ServerMessage::ClipboardUpdate { text };
+        let reply = ServerMessage::ClipboardUpdate { text, html: None };
         assert!(!format!("{reply:?}").contains(secret));
     }
 

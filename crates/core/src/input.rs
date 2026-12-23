@@ -24,6 +24,7 @@ pub struct InputConnection {
     /// the portal reports a smaller logical stream size than this, so pointer
     /// positions beyond the reported box need relative motion to reach.
     pub pixel_size: Option<(u32, u32)>,
+    pub portal_clipboard: bool,
 }
 
 /// Modifier bitfield used by [`InputEvent::Key`].
@@ -33,6 +34,9 @@ pub mod modifiers {
     pub const ALT: u8 = 1 << 2;
     pub const META: u8 = 1 << 3;
 }
+
+pub type InputClipboard =
+    Box<dyn foss_rdp_protocol::clipboard::ClipboardBackend<Error = ()> + Send>;
 
 /// Injects input events into the server's session.
 ///
@@ -44,6 +48,10 @@ pub mod modifiers {
 pub trait InputInjector: Send {
     /// Stable identifier, e.g. `"wayland-portal"`, `"x11-xtest"`, `"sendinput"`.
     fn backend_name(&self) -> &'static str;
+
+    fn take_clipboard(&mut self) -> Option<InputClipboard> {
+        None
+    }
 
     fn inject(&mut self, event: &InputEvent) -> Result<(), InputError>;
 

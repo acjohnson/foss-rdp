@@ -12,7 +12,8 @@ use crate::{Client, ClientError, StreamInfo};
 use foss_rdp_core::capture::Frame;
 use foss_rdp_core::codec::openh264::Yuv420Frame;
 use foss_rdp_core::codec::{CodecId, EncodedFrame, OpenH264Decoder, VideoDecoder};
-use foss_rdp_protocol::clipboard::{ClipboardSync, ClipboardText, CAPABILITY};
+use foss_rdp_protocol::clipboard::{ClipboardSync, ClipboardText, TextItem, CAPABILITY};
+use foss_rdp_protocol::clipboard_transfer::{self, Format};
 use foss_rdp_protocol::{audio::AUDIO_FORMAT, ClientMessage, InputEvent, ServerMessage};
 use foss_rdp_transport::FramedWriter;
 use std::{
@@ -51,8 +52,9 @@ impl Status {
 enum Command {
     Input(u64, InputEvent),
     Audio,
-    ClipboardConsent(u64, bool),
-    ClipboardText(u64, ClipboardText),
+    ClipboardConsent(u64, bool, bool),
+    ClipboardPng(u64, Vec<u8>),
+    ClipboardText(u64, TextItem),
 }
 
 #[derive(Default)]
@@ -60,9 +62,13 @@ struct ViewerClipboard {
     generation: u64,
     supported: bool,
     sync: ClipboardSync,
-    pending: Option<ClipboardText>,
+    pending: Option<TextItem>,
+    image_enabled: bool,
+    image_baseline: Option<Option<Vec<u8>>>,
+    pending_png: Option<Vec<u8>>,
+    image_in_flight: Option<(u64, Vec<u8>)>,
     delivery_id: u64,
-    in_flight: Option<(u64, ClipboardText)>,
+    in_flight: Option<(u64, TextItem)>,
 }
 
 struct ClipboardReset<'a>(&'a Mutex<ViewerClipboard>);
@@ -240,19 +246,27 @@ impl LiveSession {
 
     /// Apply the viewer clipboard setting to the current stream generation.
     pub fn set_clipboard(&self, enabled: bool) -> bool {
+        self.set_clipboard_formats(enabled, false)
+    }
+
+    pub fn set_clipboard_formats(&self, enabled: bool, png: bool) -> bool {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
         if !state.supported {
             return false;
         }
         if self
             .commands
-            .try_send(Command::ClipboardConsent(state.generation, enabled))
+            .try_send(Command::ClipboardConsent(state.generation, enabled, png))
             .is_err()
         {
             if !enabled {
                 state.sync.set_local(false);
                 state.pending = None;
                 state.in_flight = None;
+                state.image_enabled = false;
+                state.pending_png = None;
+                state.image_in_flight = None;
+                state.image_baseline = None;
                 self.congested.store(true, Ordering::Release);
             }
             return false;
@@ -261,20 +275,131 @@ impl LiveSession {
         if !enabled {
             state.pending = None;
             state.in_flight = None;
+            state.image_enabled = false;
+            state.image_baseline = None;
+            state.pending_png = None;
+            state.image_in_flight = None;
         }
         true
     }
 
+    /// Explicit user-initiated paste from the local clipboard.
+    pub fn send_clipboard_png(&self, png: Vec<u8>) -> bool {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.sync.can_transfer() || !state.image_enabled {
+            return false;
+        }
+        if self
+            .commands
+            .try_send(Command::ClipboardPng(state.generation, png.clone()))
+            .is_err()
+        {
+            return false;
+        }
+        state.image_baseline = Some(Some(png));
+        true
+    }
+
+    /// Explicit user-initiated paste from the local clipboard.
+    pub fn send_clipboard_item(&self, item: TextItem) -> bool {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.sync.can_transfer() {
+            return false;
+        }
+        if self
+            .commands
+            .try_send(Command::ClipboardText(state.generation, item.clone()))
+            .is_err()
+        {
+            return false;
+        }
+        state.sync.record_remote_item(item);
+        true
+    }
+
+    pub fn observe_clipboard_png(&self, png: Option<Vec<u8>>) {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.sync.can_transfer()
+            || !state.image_enabled
+            || state.pending_png.is_some()
+            || state.image_in_flight.is_some()
+        {
+            return;
+        }
+        if state.image_baseline.as_ref() == Some(&png) {
+            return;
+        }
+        if state.image_baseline.is_some() {
+            if let Some(bytes) = &png {
+                if self
+                    .commands
+                    .try_send(Command::ClipboardPng(state.generation, bytes.clone()))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+        state.image_baseline = Some(png);
+    }
+
+    /// Reserve an image for an asynchronous platform clipboard write.
+    pub fn take_clipboard_png(&self) -> Option<(u64, u64, Vec<u8>)> {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.sync.can_transfer()
+            || !state.image_enabled
+            || state.image_in_flight.is_some()
+            || state.in_flight.is_some()
+        {
+            return None;
+        }
+        let bytes = state.pending_png.take()?;
+        state.delivery_id = state.delivery_id.wrapping_add(1);
+        let id = state.delivery_id;
+        state.image_in_flight = Some((id, bytes.clone()));
+        Some((state.generation, id, bytes))
+    }
+
+    pub fn finish_clipboard_png(&self, generation: u64, id: u64, written: bool) {
+        let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation != generation
+            || state
+                .image_in_flight
+                .as_ref()
+                .is_none_or(|(active, _)| *active != id)
+        {
+            return;
+        }
+        if let Some((_, bytes)) = state.image_in_flight.take() {
+            if written && state.image_enabled && state.sync.can_transfer() {
+                state.image_baseline = Some(Some(bytes));
+            }
+        }
+    }
+
+    pub fn apply_clipboard_png(&self, write: impl FnOnce(&[u8]) -> bool) -> bool {
+        let Some((generation, id, bytes)) = self.take_clipboard_png() else {
+            return false;
+        };
+        let written = write(&bytes);
+        self.finish_clipboard_png(generation, id, written);
+        written
+    }
+
     /// Observe text read from the operating system on the viewer thread.
     pub fn observe_clipboard(&self, text: ClipboardText) -> bool {
+        self.observe_clipboard_item(text.into())
+    }
+
+    pub fn observe_clipboard_item(&self, item: TextItem) -> bool {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(slot) = self.commands.try_reserve() else {
             return false;
         };
-        if state.in_flight.is_some() {
+        if state.in_flight.is_some() || state.image_in_flight.is_some() {
             return false;
         }
-        if let Some(update) = state.sync.observe_local(text) {
+        if let Some(update) = state.sync.observe_item(item) {
             slot.send(Command::ClipboardText(state.generation, update));
             return true;
         }
@@ -283,8 +408,16 @@ impl LiveSession {
 
     /// Reserve a remote write for an asynchronous OS clipboard API.
     pub fn take_clipboard(&self) -> Option<(u64, u64, ClipboardText)> {
+        self.take_clipboard_item()
+            .map(|(epoch, id, item)| (epoch, id, item.text))
+    }
+
+    pub fn take_clipboard_item(&self) -> Option<(u64, u64, TextItem)> {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.sync.can_transfer() || state.in_flight.is_some() {
+        if !state.sync.can_transfer()
+            || state.in_flight.is_some()
+            || state.image_in_flight.is_some()
+        {
             return None;
         }
         let text = state.pending.take()?;
@@ -308,7 +441,7 @@ impl LiveSession {
         }
         if let Some((_, text)) = state.in_flight.take() {
             if written {
-                state.sync.record_remote_write(text);
+                state.sync.record_remote_item(text);
             }
         }
     }
@@ -317,16 +450,19 @@ impl LiveSession {
     /// not update the echo-suppression baseline.
     pub fn apply_clipboard(&self, write: impl FnOnce(&ClipboardText) -> bool) -> bool {
         let mut state = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.sync.can_transfer() || state.in_flight.is_some() {
+        if !state.sync.can_transfer()
+            || state.in_flight.is_some()
+            || state.image_in_flight.is_some()
+        {
             return false;
         }
         let Some(text) = state.pending.take() else {
             return false;
         };
-        if !write(&text) {
+        if !write(&text.text) {
             return false;
         }
-        state.sync.record_remote_write(text);
+        state.sync.record_remote_write(text.text);
         true
     }
 
@@ -574,6 +710,8 @@ async fn run_connected(
     shared: &Shared,
     generation: u64,
 ) -> Result<(), End> {
+    let mut image_receiver = clipboard_transfer::Receiver::default();
+    let mut image_id = 0u64;
     let _reset = ClipboardReset(&shared.clipboard);
     {
         let mut state = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner());
@@ -633,13 +771,28 @@ async fn run_connected(
             command = commands.recv() => {
                 match command {
                     Some(Command::Input(epoch,event)) if epoch == generation => send(&mut writer,ClientMessage::Input {event}).await?,
-                    Some(Command::ClipboardConsent(epoch, enabled)) if epoch == generation => {
-                        send(&mut writer, ClientMessage::ClipboardConsent { enabled }).await?;
+                    Some(Command::ClipboardConsent(epoch, enabled, png)) if epoch == generation => {
+                        image_receiver.reset();
+                        send(&mut writer, ClientMessage::ClipboardConsent { enabled, png }).await?;
                     }
-                    Some(Command::ClipboardText(epoch, text)) if epoch == generation => {
+                    Some(Command::ClipboardPng(epoch, bytes)) if epoch == generation => {
+                        let enabled = {
+                            let state = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                            state.image_enabled && state.sync.can_transfer()
+                        };
+                        if enabled {
+                            image_id = image_id.wrapping_add(1);
+                            if let Ok(messages) = clipboard_transfer::outgoing(image_id, &[(Format::Png, &bytes)]) {
+                                for transfer in messages {
+                                    send(&mut writer, ClientMessage::ClipboardImage { transfer }).await?;
+                                }
+                            }
+                        }
+                    }
+                    Some(Command::ClipboardText(epoch, TextItem { text, html })) if epoch == generation => {
                         let enabled = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner()).sync.can_transfer();
                         if enabled {
-                            send(&mut writer, ClientMessage::ClipboardUpdate { text }).await?;
+                            send(&mut writer, ClientMessage::ClipboardUpdate { text, html }).await?;
                         }
                     }
                     Some(Command::Audio) => {
@@ -653,14 +806,28 @@ async fn run_connected(
             }
             incoming = reader.recv_message::<ServerMessage>() => {
                 match incoming {
-                    Ok(Some(ServerMessage::ClipboardConsent { enabled })) => {
+                    Ok(Some(ServerMessage::ClipboardConsent { enabled, png })) => {
                         let mut state = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner());
                         state.sync.set_peer(enabled);
+                        state.image_enabled = png && state.sync.can_transfer();
+                        state.image_baseline = None;
+                        state.pending_png = None;
+                        state.image_in_flight = None;
+                        image_receiver.reset();
                         if !enabled { state.pending = None; state.in_flight = None; }
                     }
-                    Ok(Some(ServerMessage::ClipboardUpdate { text })) => {
+                    Ok(Some(ServerMessage::ClipboardImage { transfer })) => {
                         let mut state = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-                        if state.sync.can_transfer() { state.pending = Some(text); }
+                        if state.image_enabled && state.sync.can_transfer() {
+                            if let Ok(Some(item)) = image_receiver.receive(transfer) {
+                                state.pending = None;
+                                state.pending_png = item.into_png();
+                            }
+                        }
+                    }
+                    Ok(Some(ServerMessage::ClipboardUpdate { text, html })) => {
+                        let mut state = shared.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                        if state.sync.can_transfer() { state.pending_png = None; state.pending = Some(TextItem { text, html }); }
                     }
                     Ok(Some(ServerMessage::Pong {seq})) => { if pending_ping.is_some_and(|(expected,_)| expected == seq) {pending_ping = None;} }
                     Ok(Some(ServerMessage::AudioStarted {format})) => { scheduler.reset_clock(); shared.restart_audio_timing(); if let Err(error) = playback.start(&format) {playback.fail(error); send(&mut writer,ClientMessage::StopAudio).await?; applied_audio = false;} }

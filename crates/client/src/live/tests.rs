@@ -432,24 +432,31 @@ fn clipboard_reconnect_drops_pending_updates_and_stale_write_acknowledgments() {
                             Ok(Some(ClientMessage::Ping { seq })) => {
                                 conn.send(&ServerMessage::Pong { seq }).await.unwrap();
                             }
-                            Ok(Some(ClientMessage::ClipboardConsent { enabled: true })) => {
+                            Ok(Some(ClientMessage::ClipboardConsent { enabled: true, .. })) => {
                                 assert!(!negotiated);
                                 negotiated = true;
-                                conn.send(&ServerMessage::ClipboardConsent { enabled: true })
-                                    .await
-                                    .unwrap();
+                                conn.send(&ServerMessage::ClipboardConsent {
+                                    enabled: true,
+                                    png: false,
+                                })
+                                .await
+                                .unwrap();
                                 let value = if generation == 1 {
                                     "old in-flight"
                                 } else {
                                     "new clipboard"
                                 };
-                                conn.send(&ServerMessage::ClipboardUpdate { text: text(value) })
-                                    .await
-                                    .unwrap();
+                                conn.send(&ServerMessage::ClipboardUpdate {
+                                    text: text(value),
+                                    html: None,
+                                })
+                                .await
+                                .unwrap();
                             }
                             Ok(Some(ClientMessage::Input { .. })) if generation == 1 => {
                                 assert!(negotiated);
                                 conn.send(&ServerMessage::ClipboardUpdate {
+                                    html: None,
                                     text: text("old pending"),
                                 })
                                 .await
@@ -481,7 +488,7 @@ fn clipboard_reconnect_drops_pending_updates_and_stale_write_acknowledgments() {
     let (old_generation, old_id, old) = delivery.take().unwrap();
     assert_eq!(old, text("old in-flight"));
     assert!(live.input(InputEvent::PointerMove { x: 0.5, y: 0.5 }));
-    wait(|| live.clipboard.lock().unwrap().pending.as_ref() == Some(&text("old pending")));
+    wait(|| live.clipboard.lock().unwrap().pending.as_ref() == Some(&text("old pending").into()));
     close_first.send(()).unwrap();
     wait(|| {
         let state = live.clipboard.lock().unwrap();
@@ -502,6 +509,132 @@ fn clipboard_reconnect_drops_pending_updates_and_stale_write_acknowledgments() {
     live.finish_clipboard(generation, id, true);
     assert!(live.clipboard.lock().unwrap().in_flight.is_none());
     assert!(!live.observe_clipboard(value));
+    drop(live);
+    server.join().unwrap();
+}
+
+#[test]
+fn clipboard_png_reconnect_discards_partial_transfer_and_stale_write_ack() {
+    use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, encode_clipboard_png, RgbaImage};
+    use foss_rdp_protocol::clipboard_transfer::{outgoing, Format, Transfer};
+
+    let image = |red| {
+        encode_clipboard_png(&RgbaImage {
+            width: 1,
+            height: 1,
+            rgba: vec![red, 20, 30, 128],
+        })
+        .unwrap()
+    };
+    let old = image(10);
+    let new = image(42);
+    let (ready, port) = sync::channel();
+    let (close_first, closed) = tokio::sync::oneshot::channel();
+    let (disabled_tx, disabled_rx) = sync::channel();
+    let server = std::thread::spawn(move || {
+        runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                ready.send(listener.local_addr().unwrap().port()).unwrap();
+                let mut closed = Some(closed);
+                for generation in 1..=2 {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut conn = FramedConnection::from_stream(socket);
+                    start_with_clipboard(&mut conn, 32, [0, 0, 0, 255], false, true).await;
+                    loop {
+                        match conn.recv_message::<ClientMessage>().await {
+                            Ok(Some(ClientMessage::Ping { seq })) => {
+                                conn.send(&ServerMessage::Pong { seq }).await.unwrap();
+                            }
+                            Ok(Some(ClientMessage::ClipboardConsent {
+                                enabled: true,
+                                png: true,
+                            })) => {
+                                conn.send(&ServerMessage::ClipboardConsent {
+                                    enabled: true,
+                                    png: true,
+                                })
+                                .await
+                                .unwrap();
+                                if generation == 2 {
+                                    conn.send(&ServerMessage::ClipboardImage {
+                                        transfer: Transfer::Finish { id: 2 },
+                                    })
+                                    .await
+                                    .unwrap();
+                                }
+                                let png = if generation == 1 { &old } else { &new };
+                                for transfer in outgoing(1, &[(Format::Png, png)]).unwrap() {
+                                    conn.send(&ServerMessage::ClipboardImage { transfer })
+                                        .await
+                                        .unwrap();
+                                }
+                                if generation == 1 {
+                                    for transfer in outgoing(2, &[(Format::Png, png)]).unwrap() {
+                                        if matches!(transfer, Transfer::Finish { .. }) {
+                                            break;
+                                        }
+                                        conn.send(&ServerMessage::ClipboardImage { transfer })
+                                            .await
+                                            .unwrap();
+                                    }
+                                    closed.take().unwrap().await.unwrap();
+                                    break;
+                                }
+                            }
+                            Ok(Some(ClientMessage::ClipboardConsent {
+                                enabled: false, ..
+                            })) if generation == 2 => {
+                                // Finish on a wire-level opt-out, not on an
+                                // emulator-dependent socket close notification.
+                                disabled_tx.send(()).unwrap();
+                                break;
+                            }
+                            Ok(Some(ClientMessage::ClipboardImage { .. })) => {
+                                panic!("clipboard image echoed back to the peer");
+                            }
+                            Ok(None) | Err(_) => break,
+                            _ => {}
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("PNG reconnect server timed out");
+        });
+    });
+    let live = live(port.recv_timeout(Duration::from_secs(8)).unwrap());
+    wait(|| live.clipboard_supported());
+    assert!(live.set_clipboard_formats(true, true));
+    let mut delivery = None;
+    wait(|| {
+        delivery = live.take_clipboard_png();
+        delivery.is_some()
+    });
+    let (old_generation, old_id, old) = delivery.take().unwrap();
+    assert_eq!(decode_clipboard_png(&old).unwrap().rgba, [10, 20, 30, 128]);
+    close_first.send(()).unwrap();
+    wait(|| {
+        let state = live.clipboard.lock().unwrap();
+        state.generation > old_generation && state.supported
+    });
+    assert!(live.take_clipboard_png().is_none());
+    assert!(live.set_clipboard_formats(true, true));
+    wait(|| {
+        delivery = live.take_clipboard_png();
+        delivery.is_some()
+    });
+    let (generation, id, new) = delivery.unwrap();
+    assert_eq!(decode_clipboard_png(&new).unwrap().rgba, [42, 20, 30, 128]);
+    live.finish_clipboard_png(old_generation, old_id, true);
+    assert!(live.clipboard.lock().unwrap().image_in_flight.is_some());
+    live.finish_clipboard_png(generation, id, true);
+    live.observe_clipboard_png(Some(new));
+    assert!(live.set_clipboard(false));
+    assert!(live.take_clipboard_png().is_none());
+    disabled_rx
+        .recv_timeout(Duration::from_secs(8))
+        .expect("server did not receive clipboard opt-out after reconnect");
     drop(live);
     server.join().unwrap();
 }

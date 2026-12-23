@@ -156,6 +156,10 @@ final class _NativeApi {
     ffi.Uint8 Function(ffi.Pointer<_NativeSession>),
     int Function(ffi.Pointer<_NativeSession>)
   >('frdp_session_clipboard_flags');
+  late final _desktopClipboardTick = _library.lookupFunction<
+    ffi.Uint8 Function(ffi.Pointer<_NativeSession>, ffi.Uint8),
+    int Function(ffi.Pointer<_NativeSession>, int)
+  >('frdp_session_desktop_clipboard_tick');
   late final _setClipboard = _library.lookupFunction<
     _SetAudioNative,
     _SetAudioDart
@@ -172,6 +176,27 @@ final class _NativeApi {
     ffi.Void Function(ffi.Pointer<_NativeSession>, ffi.Uint64, ffi.Uint64, ffi.Uint8),
     void Function(ffi.Pointer<_NativeSession>, int, int, int)
   >('frdp_session_finish_clipboard');
+
+  late final _setRichClipboard = _library.lookupFunction<
+    _SetAudioNative,
+    _SetAudioDart
+  >('frdp_session_set_rich_clipboard');
+  late final _observeRichClipboard = _library.lookupFunction<
+    ffi.Int32 Function(ffi.Pointer<_NativeSession>, ffi.Pointer<ffi.Uint8>, ffi.Size, ffi.Uint8),
+    int Function(ffi.Pointer<_NativeSession>, ffi.Pointer<ffi.Uint8>, int, int)
+  >('frdp_session_observe_rich_clipboard');
+  late final _takeRichClipboard = _library.lookupFunction<
+    ffi.Pointer<ffi.Uint8> Function(ffi.Pointer<_NativeSession>, ffi.Pointer<ffi.Size>, ffi.Pointer<ffi.Uint64>, ffi.Pointer<ffi.Uint64>),
+    ffi.Pointer<ffi.Uint8> Function(ffi.Pointer<_NativeSession>, ffi.Pointer<ffi.Size>, ffi.Pointer<ffi.Uint64>, ffi.Pointer<ffi.Uint64>)
+  >('frdp_session_take_rich_clipboard');
+  late final _finishRichClipboard = _library.lookupFunction<
+    ffi.Void Function(ffi.Pointer<_NativeSession>, ffi.Uint64, ffi.Uint64, ffi.Uint8, ffi.Uint8),
+    void Function(ffi.Pointer<_NativeSession>, int, int, int, int)
+  >('frdp_session_finish_rich_clipboard');
+  late final _freeClipboardBytes = _library.lookupFunction<
+    ffi.Void Function(ffi.Pointer<ffi.Uint8>, ffi.Size),
+    void Function(ffi.Pointer<ffi.Uint8>, int)
+  >('frdp_clipboard_bytes_free');
 
   static Map<String, int> connectInWorker(String host, int port, int display) {
     final api = _NativeApi();
@@ -378,8 +403,66 @@ final class NativeSession {
     }
   }
 
+  bool desktopClipboardTick(bool wanted) {
+    if (_closed) return false;
+    try {
+      return _api._desktopClipboardTick(_handle, wanted ? 1 : 0) != 0;
+    } on ArgumentError {
+      // Older native libraries retain the Flutter plain-text path.
+      return false;
+    }
+  }
+
   bool setClipboard(bool enabled) =>
       !_closed && _api._setClipboard(_handle, enabled ? 1 : 0) == 0;
+
+  bool setRichClipboard(bool enabled) {
+    if (_closed) return false;
+    try {
+      return _api._setRichClipboard(_handle, enabled ? 1 : 0) == 0;
+    } on ArgumentError {
+      return false;
+    }
+  }
+
+  void observeRichClipboard(Uint8List bytes, {bool explicit = false}) {
+    if (_closed || bytes.length > 4 * 1024 * 1024 + 1) return;
+    final buffer = calloc<ffi.Uint8>(bytes.isEmpty ? 1 : bytes.length);
+    try {
+      if (bytes.isNotEmpty) buffer.asTypedList(bytes.length).setAll(0, bytes);
+      _api._observeRichClipboard(_handle, buffer, bytes.length, explicit ? 1 : 0);
+    } finally {
+      calloc.free(buffer);
+    }
+  }
+
+  ({Uint8List data, int generation, int id})? takeRichClipboard() {
+    if (_closed) return null;
+    final length = calloc<ffi.Size>();
+    final ids = calloc<ffi.Uint64>(2);
+    try {
+      final bytes = _api._takeRichClipboard(_handle, length, ids, ids + 1);
+      if (bytes.address == 0) return null;
+      try {
+        return (
+          data: Uint8List.fromList(bytes.asTypedList(length.value)),
+          generation: ids.value,
+          id: (ids + 1).value,
+        );
+      } finally {
+        _api._freeClipboardBytes(bytes, length.value);
+      }
+    } finally {
+      calloc.free(ids);
+      calloc.free(length);
+    }
+  }
+
+  void finishRichClipboard(int generation, int id, int kind, bool written) {
+    if (!_closed) {
+      _api._finishRichClipboard(_handle, generation, id, kind, written ? 1 : 0);
+    }
+  }
 
   void observeClipboard(String text) {
     if (_closed || text.length > 65536) return;

@@ -1,5 +1,7 @@
 //! X11 CLIPBOARD selection owner and reader; no desktop helper processes.
 use foss_rdp_protocol::clipboard::{ClipboardText, MAX_TEXT_BYTES};
+use foss_rdp_protocol::clipboard_html::{sanitize_fragment, MAX_HTML_BYTES};
+use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, MAX_PNG_BYTES};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
@@ -15,22 +17,30 @@ use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
 const DEADLINE: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(5);
 
+type HtmlItem = (ClipboardText, String);
 type Reply<T> = SyncSender<Result<T, ()>>;
 enum Command {
     Read(Reply<Option<ClipboardText>>),
-    Write(ClipboardText, Reply<()>),
+    Write(ClipboardText, Option<String>, Reply<()>),
+    ReadHtml(Reply<Option<HtmlItem>>),
+    ReadPng(Reply<Option<Vec<u8>>>),
+    WritePng(Vec<u8>, Reply<()>),
 }
 
 #[derive(Clone)]
 pub(super) struct X11Clipboard(SyncSender<Command>);
 impl X11Clipboard {
     pub(super) fn new() -> Option<Self> {
+        Self::for_display(None)
+    }
+
+    pub(super) fn for_display(display: Option<String>) -> Option<Self> {
         let (sender, commands) = mpsc::sync_channel(1);
         let (ready, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("foss-rdp-x11-clipboard".into())
             .spawn(move || {
-                let Ok(mut clipboard) = Selection::connect() else {
+                let Ok(mut clipboard) = Selection::connect(display.as_deref()) else {
                     return;
                 };
                 if ready.send(()).is_ok() {
@@ -51,9 +61,39 @@ impl X11Clipboard {
     pub(super) fn write(&self, text: &ClipboardText) -> Result<(), ()> {
         let (reply, result) = mpsc::sync_channel(1);
         self.0
-            .try_send(Command::Write(text.clone(), reply))
+            .try_send(Command::Write(text.clone(), None, reply))
             .map_err(|_| ())?;
         result.recv_timeout(DEADLINE + DEADLINE).map_err(|_| ())?
+    }
+
+    pub(super) fn read_html(&self) -> Result<Option<HtmlItem>, ()> {
+        let (reply, result) = mpsc::sync_channel(1);
+        self.0.try_send(Command::ReadHtml(reply)).map_err(|_| ())?;
+        result.recv_timeout(DEADLINE * 4).map_err(|_| ())?
+    }
+
+    pub(super) fn write_html(&self, text: &ClipboardText, html: &str) -> Result<(), ()> {
+        let html = sanitize_fragment(html).map_err(|_| ())?;
+        let (reply, result) = mpsc::sync_channel(1);
+        self.0
+            .try_send(Command::Write(text.clone(), Some(html), reply))
+            .map_err(|_| ())?;
+        result.recv_timeout(DEADLINE * 2).map_err(|_| ())?
+    }
+
+    pub(super) fn read_png(&self) -> Result<Option<Vec<u8>>, ()> {
+        let (reply, result) = mpsc::sync_channel(1);
+        self.0.try_send(Command::ReadPng(reply)).map_err(|_| ())?;
+        result.recv_timeout(DEADLINE * 3).map_err(|_| ())?
+    }
+
+    pub(super) fn write_png(&self, data: &[u8]) -> Result<(), ()> {
+        decode_clipboard_png(data).map_err(|_| ())?;
+        let (reply, result) = mpsc::sync_channel(1);
+        self.0
+            .try_send(Command::WritePng(data.to_vec(), reply))
+            .map_err(|_| ())?;
+        result.recv_timeout(DEADLINE * 2).map_err(|_| ())?
     }
 }
 
@@ -65,14 +105,18 @@ struct Selection {
     targets: Atom,
     utf8: Atom,
     mime: Atom,
+    html_target: Atom,
+    png_target: Atom,
     incr: Atom,
     property: Atom,
     text: Option<ClipboardText>,
+    html: Option<String>,
+    png: Option<Vec<u8>>,
 }
 
 impl Selection {
-    fn connect() -> Result<Self, ()> {
-        let (conn, screen) = x11rb::connect(None).map_err(|_| ())?;
+    fn connect(display: Option<&str>) -> Result<Self, ()> {
+        let (conn, screen) = x11rb::connect(display).map_err(|_| ())?;
         let root = conn.setup().roots[screen].root;
         let window = window(&conn, root)?;
         let atom = |name: &[u8]| -> Result<Atom, ()> {
@@ -90,10 +134,14 @@ impl Selection {
             targets: atom(b"TARGETS")?,
             utf8: atom(b"UTF8_STRING")?,
             mime: atom(b"text/plain;charset=utf-8")?,
+            html_target: atom(b"text/html")?,
+            png_target: atom(b"image/png")?,
             incr: atom(b"INCR")?,
             property: atom(b"FOSS_RDP_CLIPBOARD")?,
             conn,
             text: None,
+            html: None,
+            png: None,
         })
     }
 
@@ -103,8 +151,17 @@ impl Selection {
                 Ok(Command::Read(reply)) => {
                     let _ = reply.send(self.read());
                 }
-                Ok(Command::Write(text, reply)) => {
-                    let _ = reply.send(self.write(text));
+                Ok(Command::Write(text, html, reply)) => {
+                    let _ = reply.send(self.write(text, html));
+                }
+                Ok(Command::ReadHtml(reply)) => {
+                    let _ = reply.send(self.read_html());
+                }
+                Ok(Command::ReadPng(reply)) => {
+                    let _ = reply.send(self.read_png());
+                }
+                Ok(Command::WritePng(png, reply)) => {
+                    let _ = reply.send(self.write_png(png));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -124,7 +181,11 @@ impl Selection {
             Event::SelectionRequest(request) if request.selection == self.clipboard => {
                 self.serve(request);
             }
-            Event::SelectionClear(clear) if clear.selection == self.clipboard => self.text = None,
+            Event::SelectionClear(clear) if clear.selection == self.clipboard => {
+                self.text = None;
+                self.html = None;
+                self.png = None;
+            }
             _ => {}
         }
     }
@@ -135,35 +196,44 @@ impl Selection {
         } else {
             request.property
         };
-        let mut accepted = false;
-        if let Some(text) = &self.text {
-            if request.target == self.targets {
-                accepted = self
+        let accepted = if request.target == self.targets {
+            let mut targets = vec![self.targets];
+            if self.text.is_some() {
+                targets.extend([self.utf8, self.mime]);
+            }
+            if self.html.is_some() {
+                targets.push(self.html_target);
+            }
+            if self.png.is_some() {
+                targets.push(self.png_target);
+            }
+            targets.len() > 1
+                && self
                     .conn
                     .change_property32(
                         PropMode::REPLACE,
                         request.requestor,
                         property,
                         AtomEnum::ATOM,
-                        &[self.targets, self.utf8, self.mime],
+                        &targets,
                     )
                     .ok()
-                    .is_some_and(|cookie| cookie.check().is_ok());
-            } else if request.target == self.utf8 || request.target == self.mime {
-                let value = String::from(text.clone());
-                accepted = self
-                    .conn
-                    .change_property8(
-                        PropMode::REPLACE,
-                        request.requestor,
-                        property,
-                        request.target,
-                        value.as_bytes(),
-                    )
-                    .ok()
-                    .is_some_and(|cookie| cookie.check().is_ok());
-            }
-        }
+                    .is_some_and(|cookie| cookie.check().is_ok())
+        } else if request.target == self.png_target {
+            self.png
+                .as_deref()
+                .is_some_and(|bytes| self.serve_bytes(request, property, bytes))
+        } else if request.target == self.html_target {
+            self.html
+                .as_deref()
+                .is_some_and(|html| self.serve_bytes(request, property, html.as_bytes()))
+        } else if request.target == self.utf8 || request.target == self.mime {
+            self.text.as_ref().is_some_and(|text| {
+                self.serve_bytes(request, property, String::from(text.clone()).as_bytes())
+            })
+        } else {
+            false
+        };
         let notify = SelectionNotifyEvent {
             response_type: SELECTION_NOTIFY_EVENT,
             sequence: 0,
@@ -179,6 +249,30 @@ impl Selection {
         let _ = self.conn.flush();
     }
 
+    fn serve_bytes(&self, request: SelectionRequestEvent, property: Atom, data: &[u8]) -> bool {
+        // Split ChangeProperty requests below the core X11 request size limit.
+        // Publish SelectionNotify only after the complete property exists.
+        let mut remaining = data;
+        let mut mode = PropMode::REPLACE;
+        loop {
+            let (chunk, rest) = remaining.split_at(remaining.len().min(32 * 1024));
+            if !self
+                .conn
+                .change_property8(mode, request.requestor, property, request.target, chunk)
+                .ok()
+                .is_some_and(|cookie| cookie.check().is_ok())
+            {
+                let _ = self.conn.delete_property(request.requestor, property);
+                return false;
+            }
+            if rest.is_empty() {
+                return true;
+            }
+            mode = PropMode::APPEND;
+            remaining = rest;
+        }
+    }
+
     fn owner(&self) -> Result<Window, ()> {
         Ok(self
             .conn
@@ -189,7 +283,23 @@ impl Selection {
             .owner)
     }
 
-    fn write(&mut self, text: ClipboardText) -> Result<(), ()> {
+    fn write(&mut self, text: ClipboardText, html: Option<String>) -> Result<(), ()> {
+        self.claim()?;
+        self.text = Some(text);
+        self.html = html;
+        self.png = None;
+        Ok(())
+    }
+
+    fn write_png(&mut self, png: Vec<u8>) -> Result<(), ()> {
+        self.claim()?;
+        self.text = None;
+        self.html = None;
+        self.png = Some(png);
+        Ok(())
+    }
+
+    fn claim(&mut self) -> Result<(), ()> {
         // Drain old ownership events before re-acquiring the selection.
         while let Some(event) = self.conn.poll_for_event().map_err(|_| ())? {
             self.event(event);
@@ -202,7 +312,6 @@ impl Selection {
         if self.owner()? != self.window {
             return Err(());
         }
-        self.text = Some(text);
         Ok(())
     }
 
@@ -229,7 +338,65 @@ impl Selection {
         result
     }
 
+    fn read_png(&mut self) -> Result<Option<Vec<u8>>, ()> {
+        let owner = self.owner()?;
+        if owner == NONE {
+            return Ok(None);
+        }
+        if owner == self.window {
+            return Ok(self.png.clone());
+        }
+        let requestor = window(&self.conn, self.root)?;
+        let png = self.convert_bytes(requestor, self.png_target, MAX_PNG_BYTES);
+        let _ = self.conn.destroy_window(requestor);
+        let _ = self.conn.flush();
+        if self.owner()? != owner {
+            return Ok(None);
+        }
+        let Some(png) = png? else {
+            return Ok(None);
+        };
+        decode_clipboard_png(&png).map_err(|_| ())?;
+        Ok(Some(png))
+    }
+
+    fn read_html(&mut self) -> Result<Option<HtmlItem>, ()> {
+        let owner = self.owner()?;
+        if owner == NONE {
+            return Ok(None);
+        }
+        if owner == self.window {
+            return Ok(self.text.clone().zip(self.html.clone()));
+        }
+        let Some(text) = self.read()? else {
+            return Ok(None);
+        };
+        let requestor = window(&self.conn, self.root)?;
+        let bytes = self.convert_bytes(requestor, self.html_target, MAX_HTML_BYTES);
+        let _ = self.conn.destroy_window(requestor);
+        let _ = self.conn.flush();
+        if self.owner()? != owner {
+            return Ok(None);
+        }
+        Ok(bytes?
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|html| sanitize_fragment(&html).ok())
+            .map(|html| (text, html)))
+    }
+
     fn convert(&mut self, requestor: Window, target: Atom) -> Result<Option<ClipboardText>, ()> {
+        Ok(self
+            .convert_bytes(requestor, target, MAX_TEXT_BYTES)?
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| ClipboardText::try_from(text).ok()))
+    }
+
+    fn convert_bytes(
+        &mut self,
+        requestor: Window,
+        target: Atom,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>, ()> {
         self.conn
             .convert_selection(
                 requestor,
@@ -254,7 +421,7 @@ impl Selection {
                 event => self.event(event),
             }
         }
-        let chunk = self.property(requestor)?;
+        let chunk = self.property(requestor, limit)?;
         let bytes = if chunk.type_ == self.incr {
             let mut bytes = Vec::new();
             loop {
@@ -264,11 +431,11 @@ impl Selection {
                             && event.atom == self.property
                             && event.state == Property::NEW_VALUE =>
                     {
-                        let chunk = self.property(requestor)?;
+                        let chunk = self.property(requestor, limit)?;
                         if chunk.type_ != target
                             || chunk.format != 8
                             || chunk.bytes_after != 0
-                            || bytes.len() + chunk.value.len() > MAX_TEXT_BYTES
+                            || bytes.len() + chunk.value.len() > limit
                         {
                             return Err(());
                         }
@@ -282,14 +449,16 @@ impl Selection {
             }
             bytes
         } else {
-            if chunk.type_ != target || chunk.format != 8 || chunk.bytes_after != 0 {
+            if chunk.type_ != target
+                || chunk.format != 8
+                || chunk.bytes_after != 0
+                || chunk.value.len() > limit
+            {
                 return Err(());
             }
             chunk.value
         };
-        Ok(String::from_utf8(bytes)
-            .ok()
-            .and_then(|text| ClipboardText::try_from(text).ok()))
+        Ok(Some(bytes))
     }
 
     fn next_event(&self, deadline: Instant) -> Result<Event, ()> {
@@ -302,7 +471,11 @@ impl Selection {
         Err(())
     }
 
-    fn property(&self, requestor: Window) -> Result<x11rb::protocol::xproto::GetPropertyReply, ()> {
+    fn property(
+        &self,
+        requestor: Window,
+        limit: usize,
+    ) -> Result<x11rb::protocol::xproto::GetPropertyReply, ()> {
         self.conn
             .get_property(
                 true,
@@ -310,7 +483,7 @@ impl Selection {
                 self.property,
                 AtomEnum::ANY,
                 0,
-                (MAX_TEXT_BYTES / 4 + 1) as u32,
+                (limit / 4 + 1) as u32,
             )
             .map_err(|_| ())?
             .reply()

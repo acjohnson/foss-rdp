@@ -63,5 +63,5 @@ void main() {
     // ignore: avoid_print
     print('FRDP_DART_EVENT_LOOP_ALIVE');
   }));
-  application.main();
+  application.main(const []);
 }

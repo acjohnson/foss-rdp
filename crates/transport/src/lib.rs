@@ -132,6 +132,78 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[tokio::test]
+    async fn png_clipboard_chunks_round_trip_over_tcp_with_exact_pixels() {
+        use foss_rdp_protocol::clipboard_png::{
+            decode_clipboard_png, encode_clipboard_png, RgbaImage,
+        };
+        use foss_rdp_protocol::clipboard_transfer::{outgoing, Format, Receiver, Transfer};
+
+        async fn receive(conn: &mut FramedConnection) -> Vec<u8> {
+            let mut receiver = Receiver::default();
+            let mut chunks = 0;
+            loop {
+                let message: Transfer = conn.recv_message().await.unwrap().unwrap();
+                if matches!(&message, Transfer::Chunk { .. }) {
+                    chunks += 1;
+                }
+                if let Some(item) = receiver.receive(message).unwrap() {
+                    assert!(chunks > 1);
+                    let mut parts = item.into_parts();
+                    let (format, bytes) = parts.next().unwrap();
+                    assert_eq!(format, Format::Png);
+                    assert!(parts.next().is_none());
+                    return bytes;
+                }
+            }
+        }
+
+        async fn send(conn: &mut FramedConnection, bytes: &[u8]) {
+            for message in outgoing(1, &[(Format::Png, bytes)]).unwrap() {
+                conn.send(&message).await.unwrap();
+            }
+        }
+
+        let mut number = 0x1234_5678u32;
+        let mut rgba = Vec::with_capacity(128 * 128 * 4);
+        for _ in 0..128 * 128 {
+            // Deterministic high entropy forces more than one wire chunk.
+            number ^= number << 13;
+            number ^= number >> 17;
+            number ^= number << 5;
+            rgba.extend(number.to_le_bytes());
+        }
+        rgba[..12].copy_from_slice(&[255, 0, 0, 255, 10, 20, 30, 128, 91, 20, 73, 0]);
+        let original = RgbaImage {
+            width: 128,
+            height: 128,
+            rgba,
+        };
+        let encoded = encode_clipboard_png(&original).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut conn = FramedConnection::from_stream(stream);
+            let decoded = decode_clipboard_png(&receive(&mut conn).await).unwrap();
+            assert_eq!((decoded.width, decoded.height), (128, 128));
+            assert_eq!(decoded.rgba, original.rgba);
+            send(&mut conn, &encode_clipboard_png(&decoded).unwrap()).await;
+        };
+        let client = async {
+            let mut conn = FramedConnection::connect(&addr.to_string()).await.unwrap();
+            send(&mut conn, &encoded).await;
+            let decoded = decode_clipboard_png(&receive(&mut conn).await).unwrap();
+            assert_eq!((decoded.width, decoded.height), (128, 128));
+            assert_eq!(decoded.rgba, original.rgba);
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(server, client);
+        })
+        .await
+        .expect("clipboard PNG transfer stalled");
+    }
+
+    #[tokio::test]
     async fn handshake_over_loopback() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

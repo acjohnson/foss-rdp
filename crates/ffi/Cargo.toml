@@ -11,6 +11,10 @@ description = "C ABI surface for foss-rdp (consumed by the Flutter clients via d
 name = "foss_rdp_ffi"
 crate-type = ["cdylib", "staticlib"]
 
+[features]
+default = ["desktop-clipboard"]
+desktop-clipboard = ["foss-rdp-client/desktop-clipboard"]
+
 [dependencies]
 foss-rdp-client = { workspace = true }
 foss-rdp-core = { workspace = true }

@@ -18,4 +18,4 @@ serde_json = { workspace = true }
 getrandom = "0.4"
 
 [dev-dependencies]
-foss-rdp-client = { workspace = true }
+foss-rdp-client = { workspace = true, features = ["desktop-clipboard"] }

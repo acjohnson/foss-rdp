@@ -90,6 +90,30 @@ fn portal_runtime() -> Result<&'static Runtime, String> {
         .map_err(Clone::clone)
 }
 
+pub(super) async fn clipboard_portal_available() -> bool {
+    let Ok(runtime) = portal_runtime() else {
+        return false;
+    };
+    runtime
+        .spawn(async {
+            let result = tokio::time::timeout(Duration::from_secs(3), async {
+                let bus = ashpd::zbus::Connection::session().await?;
+                let proxy = ashpd::zbus::Proxy::new(
+                    &bus,
+                    "org.freedesktop.portal.Desktop",
+                    "/org/freedesktop/portal/desktop",
+                    "org.freedesktop.portal.Clipboard",
+                )
+                .await?;
+                proxy.get_property::<u32>("version").await
+            })
+            .await;
+            matches!(result, Ok(Ok(version)) if version >= 1)
+        })
+        .await
+        .unwrap_or(false)
+}
+
 // zbus proxy destruction may enqueue removal of a D-Bus match rule by
 // spawning a Tokio task. Keep the runtime entered through actual field drop,
 // not just through Session::close(), even on synchronous capture threads.
@@ -1132,9 +1156,27 @@ impl Drop for WaylandCapture {
 pub(crate) fn open_input(
     frame_size: Option<(u32, u32)>,
 ) -> Result<Box<dyn InputInjector>, InputError> {
+    open_input_session(frame_size, false, false, None)
+        .map(|input| Box::new(input) as Box<dyn InputInjector>)
+}
+
+pub(super) fn open_input_with_clipboard(
+    frame_size: Option<(u32, u32)>,
+    clipboard: bool,
+) -> Result<Box<dyn InputInjector>, InputError> {
+    open_input_session(frame_size, clipboard, false, None)
+        .map(|input| Box::new(input) as Box<dyn InputInjector>)
+}
+
+fn open_input_session(
+    frame_size: Option<(u32, u32)>,
+    request_clipboard: bool,
+    require_clipboard: bool,
+    parent: Option<&ashpd::WindowIdentifier>,
+) -> Result<PortalInput, InputError> {
     use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
     let runtime = portal_runtime().map_err(input_failed)?;
-    let (portal, session, stream_id, portal_size, frame, watch) = runtime.block_on(async {
+    let result = runtime.block_on(async {
         use ashpd::desktop::screencast::{
             CursorMode, Screencast, SelectSourcesOptions, SourceType,
         };
@@ -1173,12 +1215,31 @@ pub(crate) fn open_input(
             )
             .await
             .map_err(input_failed)?;
+        let clipboard = if request_clipboard {
+            let request = async {
+                let clipboard = ashpd::desktop::clipboard::Clipboard::new().await?;
+                clipboard.request(&session, Default::default()).await?;
+                Ok::<_, ashpd::Error>(clipboard)
+            };
+            match request.await {
+                Ok(clipboard) => Some(clipboard),
+                Err(error) if require_clipboard => return Err(input_failed(error)),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         let response = portal
-            .start(&session, None, Default::default())
+            .start(&session, parent, Default::default())
             .await
             .map_err(input_failed)?
             .response()
             .map_err(input_failed)?;
+        if require_clipboard && !response.is_clipboard_enabled() {
+            return Err(InputError::Failed(
+                "RemoteDesktop portal did not grant clipboard access".into(),
+            ));
+        }
         let stream = response.streams().first().ok_or(InputError::Failed(
             "portal returned no screen streams".into(),
         ))?;
@@ -1192,6 +1253,21 @@ pub(crate) fn open_input(
             frame_height = frame.1,
             "remote desktop input: portal box vs pointer space"
         );
+        let clipboard = if response.is_clipboard_enabled() && !require_clipboard {
+            if let Some(clipboard) = clipboard {
+                super::clipboard_portal::PortalClipboard::start(
+                    runtime,
+                    clipboard,
+                    Arc::clone(&session),
+                )
+                .await
+                .ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok::<_, InputError>((
             portal,
             session,
@@ -1199,9 +1275,11 @@ pub(crate) fn open_input(
             portal_size,
             frame,
             watch,
+            clipboard,
         ))
-    })?;
-    Ok(Box::new(PortalInput {
+    });
+    let (portal, session, stream_id, portal_size, frame, watch, clipboard) = result?;
+    Ok(PortalInput {
         runtime,
         portal: PortalResource::new(runtime, portal),
         session: PortalResource::new(runtime, session),
@@ -1210,10 +1288,12 @@ pub(crate) fn open_input(
         frame,
         held: Vec::new(),
         watch,
-    }))
+        clipboard,
+    })
 }
 
 struct PortalInput {
+    clipboard: Option<super::clipboard_portal::PortalClipboard>,
     runtime: &'static Runtime,
     portal: PortalResource<ashpd::desktop::remote_desktop::RemoteDesktop>,
     session:
@@ -1272,6 +1352,12 @@ fn portal_position(coordinate: f32, size: f64) -> f64 {
 }
 
 impl InputInjector for PortalInput {
+    fn take_clipboard(&mut self) -> Option<crate::input::InputClipboard> {
+        self.clipboard
+            .take()
+            .map(|clipboard| Box::new(clipboard) as _)
+    }
+
     fn poll(&mut self) -> Result<(), InputError> {
         if self.watch.closed() {
             return Err(input_failed("control permission revoked"));
@@ -1786,6 +1872,150 @@ mod tests {
         input
             .inject(&InputEvent::PointerMove { x: 0.5, y: 0.5 })
             .expect("inject portal pointer event");
+    }
+
+    /// Exercise the actual server-side RemoteDesktop session setup. A portal
+    /// exposing the Clipboard interface does not necessarily grant access.
+    #[test]
+    #[ignore = "requires an authorized GNOME Wayland RemoteDesktop session"]
+    fn remote_desktop_portal_grants_clipboard() {
+        use super::super::clipboard_portal::{
+            read_item, read_png, write_selection, HTML, PNG, TEXT,
+        };
+        use ashpd::desktop::clipboard::{Clipboard, SetSelectionOptions};
+        use ashpd::desktop::remote_desktop::RemoteDesktop;
+        use foss_rdp_protocol::clipboard_png::{
+            decode_clipboard_png, encode_clipboard_png, RgbaImage,
+        };
+
+        let Some(reader) = std::env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
+            open_input_session(None, true, true, None)
+                .expect("grant clipboard on RemoteDesktop session");
+            return;
+        };
+        let runtime_dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+        let png = encode_clipboard_png(&RgbaImage {
+            width: 1,
+            height: 2,
+            rgba: vec![12, 24, 36, 128, 48, 60, 72, 255],
+        })
+        .expect("encode portal PNG fixture");
+        std::fs::write(runtime_dir.join("foss-rdp-clipboard-out.png"), &png)
+            .expect("write expected PNG bytes for GTK reader");
+        let handle_file = runtime_dir.join("foss-rdp-clipboard-reader-handle");
+        let mut reader = std::process::Command::new("/usr/bin/python3")
+            .arg(reader)
+            .env("GDK_BACKEND", "wayland")
+            .spawn()
+            .expect("start independent GTK clipboard reader");
+        // Parent the real consent dialog to the reader's Wayland toplevel.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !handle_file.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !handle_file.exists() {
+            let _ = reader.kill();
+            let _ = reader.wait();
+            panic!("GTK Wayland reader did not export a window handle");
+        }
+        let handle = std::fs::read_to_string(handle_file).expect("read Wayland parent handle");
+        let parent = ashpd::WindowIdentifier::from(ashpd::WindowIdentifierType::Wayland(handle));
+        let input = match open_input_session(None, true, true, Some(&parent)) {
+            Ok(input) => input,
+            Err(error) => {
+                let _ = reader.kill();
+                let _ = reader.wait();
+                panic!("grant clipboard on RemoteDesktop session: {error}");
+            }
+        };
+        input.runtime.block_on(async {
+            let clipboard = Clipboard::new().await.expect("connect to Clipboard portal");
+            let transfers = clipboard
+                .receive_selection_transfer::<RemoteDesktop>()
+                .await
+                .expect("subscribe to clipboard transfers");
+            futures_util::pin_mut!(transfers);
+            let owners = clipboard
+                .receive_selection_owner_changed::<RemoteDesktop>()
+                .await
+                .expect("subscribe to clipboard owner changes");
+            futures_util::pin_mut!(owners);
+            let formats = [HTML, TEXT, PNG];
+            let result = tokio::time::timeout(Duration::from_secs(20), async {
+                clipboard
+                    .set_selection(
+                        &input.session,
+                        SetSelectionOptions::default().set_mime_types(&formats),
+                    )
+                    .await
+                    .expect("offer HTML, plain text, and PNG on one selection");
+
+                let mut served = std::collections::HashSet::new();
+                let (gtk_owner, gtk_formats) = loop {
+                    assert!(
+                        reader.try_wait().expect("reader status").is_none(),
+                        "GTK peer exited before copying"
+                    );
+                    let (session, mime, serial) = tokio::select! {
+                        request = transfers.next() => request.expect("transfer signal"),
+                        change = owners.next() => {
+                            let (session, owner) = change.expect("owner change signal");
+                            if owner.session_is_owner() == Some(false)
+                                && formats.iter().all(|mime| owner.mime_types().iter().any(|offered| offered == mime))
+                            {
+                                break (session, owner.mime_types().to_vec());
+                            }
+                            continue;
+                        }
+                        _ = tokio::time::sleep(Duration::from_millis(20)) => continue,
+                    };
+                    eprintln!("GTK clipboard request {serial}: {mime}");
+                    let payload = match mime.as_str() {
+                        HTML => b"<b>Portal clipboard</b>".as_slice(),
+                        TEXT => b"Portal clipboard".as_slice(),
+                        PNG => &png,
+                        _ => panic!("unexpected MIME request: {mime}"),
+                    };
+                    write_selection(&clipboard, &session, serial, payload)
+                        .await
+                        .expect("serve clipboard transfer");
+                    served.insert(mime);
+                };
+                assert!(
+                    formats.iter().all(|mime| served.contains(*mime)),
+                    "GTK did not request each advertised MIME type: {served:?}"
+                );
+                let item = read_item(&clipboard, &gtk_owner, &gtk_formats)
+                    .await
+                    .expect("read GTK rich text")
+                    .expect("GTK offered text");
+                assert_eq!(String::from(item.text), "GTK clipboard");
+                assert_eq!(
+                    String::from(item.html.expect("GTK offered HTML")),
+                    "<i>GTK clipboard</i>"
+                );
+                let bytes = read_png(&clipboard, &gtk_owner, &gtk_formats)
+                    .await
+                    .expect("read GTK PNG")
+                    .expect("GTK offered PNG");
+                let image = decode_clipboard_png(&bytes).expect("decode GTK clipboard PNG");
+                assert_eq!((image.width, image.height), (2, 1));
+                assert_eq!(image.rgba, [33, 44, 55, 0, 100, 110, 120, 128]);
+                eprintln!("Portal verified GTK Wayland plain text, HTML, and PNG");
+                std::fs::write(runtime_dir.join("foss-rdp-clipboard-reverse-verified"), [])
+                    .expect("signal GTK reader to exit");
+                while reader.try_wait().expect("reader status").is_none() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            if result.is_err() {
+                let _ = reader.kill();
+            }
+            let status = reader.wait().expect("reap GTK clipboard reader");
+            result.expect("GTK clipboard read timed out");
+            assert!(status.success(), "GTK reader failed: {status}");
+        });
     }
 
     #[test]

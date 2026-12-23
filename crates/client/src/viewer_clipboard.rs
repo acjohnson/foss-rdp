@@ -1,12 +1,13 @@
-use foss_rdp_client::live::LiveSession;
+use crate::live::LiveSession;
 use foss_rdp_core::platform::clipboard::SystemClipboard;
-use foss_rdp_protocol::clipboard::{ClipboardBackend, ClipboardText};
+use foss_rdp_protocol::clipboard::{ClipboardBackend, TextItem};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 enum Event {
-    Local(Option<ClipboardText>),
+    Local(Option<TextItem>, Option<Option<Vec<u8>>>),
     Remote(u64, u64, bool),
+    RemotePng(u64, u64, bool),
 }
 
 pub struct ViewerClipboard {
@@ -20,8 +21,12 @@ pub struct ViewerClipboard {
 
 impl ViewerClipboard {
     pub fn new(allow: bool) -> Self {
+        Self::with_backend(allow.then(SystemClipboard::detect).flatten())
+    }
+
+    pub fn with_backend(backend: Option<SystemClipboard>) -> Self {
         Self {
-            backend: allow.then(SystemClipboard::detect).flatten(),
+            backend,
             wanted: true,
             enabled: false,
             generation: 0,
@@ -30,16 +35,26 @@ impl ViewerClipboard {
         }
     }
 
+    pub fn available(&self) -> bool {
+        self.backend.is_some()
+    }
+
+    pub fn set_wanted(&mut self, session: &LiveSession, wanted: bool) {
+        self.wanted = wanted;
+        if !wanted && self.enabled {
+            let _ = session.set_clipboard(false);
+            self.enabled = false;
+        }
+    }
+
     pub fn toggle(&mut self, session: &LiveSession) {
-        if self.backend.is_none() || !session.clipboard_supported() {
+        if !self.available() || !session.clipboard_supported() {
             return;
         }
-        self.wanted = !self.wanted;
+        self.set_wanted(session, !self.wanted);
         if self.wanted {
             println!("Clipboard sharing enabled");
         } else {
-            let _ = session.set_clipboard(false);
-            self.enabled = false;
             println!("Clipboard sharing disabled");
         }
     }
@@ -57,18 +72,31 @@ impl ViewerClipboard {
             let (worker_generation, event) = self.worker.take().unwrap().join().unwrap();
             if worker_generation == generation && connected {
                 match event {
-                    Event::Local(Some(text)) if self.enabled => {
-                        session.observe_clipboard(text);
+                    Event::Local(text, png) if self.enabled => {
+                        if let Some(png) = png {
+                            session.observe_clipboard_png(png);
+                        }
+                        if let Some(text) = text {
+                            session.observe_clipboard_item(text);
+                        }
                     }
                     Event::Remote(epoch, id, written) => {
                         session.finish_clipboard(epoch, id, written);
+                    }
+                    Event::RemotePng(epoch, id, written) => {
+                        session.finish_clipboard_png(epoch, id, written);
                     }
                     _ => {}
                 }
             }
         }
         if connected && self.wanted && !self.enabled && self.backend.is_some() {
-            self.enabled = session.set_clipboard(true);
+            self.enabled = session.set_clipboard_formats(
+                true,
+                self.backend
+                    .as_ref()
+                    .is_some_and(ClipboardBackend::supports_png),
+            );
         }
         if !self.enabled || !session.clipboard_active() || self.worker.is_some() {
             return;
@@ -76,16 +104,22 @@ impl ViewerClipboard {
         let Some(mut backend) = self.backend.clone() else {
             return;
         };
-        if let Some((epoch, id, text)) = session.take_clipboard() {
+        if let Some((epoch, id, png)) = session.take_clipboard_png() {
             self.worker = Some(std::thread::spawn(move || {
-                let written = backend.write_text(&text).is_ok();
+                let written = ClipboardBackend::write_png(&mut backend, &png).unwrap_or(false);
+                (generation, Event::RemotePng(epoch, id, written))
+            }));
+        } else if let Some((epoch, id, text)) = session.take_clipboard_item() {
+            self.worker = Some(std::thread::spawn(move || {
+                let written = backend.write_item(&text).is_ok();
                 (generation, Event::Remote(epoch, id, written))
             }));
         } else if Instant::now() >= self.next_poll {
             self.next_poll = Instant::now() + Duration::from_millis(350);
             self.worker = Some(std::thread::spawn(move || {
-                let text = backend.read_text().ok().flatten();
-                (generation, Event::Local(text))
+                let png = ClipboardBackend::read_png(&mut backend).ok();
+                let text = backend.read_item().ok().flatten();
+                (generation, Event::Local(text, png))
             }));
         }
     }

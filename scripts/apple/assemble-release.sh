@@ -84,7 +84,7 @@ PYFFI
   -install_name @rpath/libfoss_rdp_ffi.dylib -compatibility_version 1.0 -current_version 1.0 \
   -o "$frameworks/libfoss_rdp_ffi.dylib" -force_load "$output/libfoss_rdp_ffi.a" \
   -dead_strip -exported_symbols_list "$output/macos-ffi-exports.txt" \
-  -lSystem -lc++ -liconv -lresolv -framework Security
+  -lSystem -lc++ -liconv -lresolv -lobjc -framework Security -framework Foundation -framework AppKit
 "$llvm_bin/llvm-nm" --defined-only --extern-only "$frameworks/libfoss_rdp_ffi.dylib" > "$output/release-ffi-exports.txt"
 python3 - "$output/release-ffi-exports.txt" <<'PYEXPORT'
 from pathlib import Path

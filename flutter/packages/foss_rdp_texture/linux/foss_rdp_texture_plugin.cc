@@ -1,5 +1,6 @@
 #include "include/foss_rdp_texture/foss_rdp_texture_plugin.h"
 #include "frame_slot.h"
+#include "wayland_clipboard.h"
 #include <dlfcn.h>
 
 // No session pointer crosses into this plugin. Dart transfers only independent
@@ -107,6 +108,7 @@ static void method_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
   fl_method_call_respond(call, response, nullptr);
 }
 void foss_rdp_texture_plugin_register_with_registrar(FlPluginRegistrar* registrar) {
+  register_wayland_clipboard(registrar);
   auto* m = new Manager{};
   m->registrar = FL_TEXTURE_REGISTRAR(g_object_ref(fl_plugin_registrar_get_texture_registrar(registrar)));
   m->textures = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_object_unref);

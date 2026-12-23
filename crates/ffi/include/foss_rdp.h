@@ -51,6 +51,8 @@ char *frdp_session_metrics_json(const FrdpSession *session);
 int32_t frdp_session_set_audio(FrdpSession *session, uint8_t enabled);
 /* Clipboard flags: bit 0 supported, bit 1 mutually enabled. */
 uint8_t frdp_session_clipboard_flags(const FrdpSession *session);
+/* Returns 1 when the desktop backend handles clipboard updates, otherwise 0. */
+uint8_t frdp_session_desktop_clipboard_tick(FrdpSession *session, uint8_t wanted);
 int32_t frdp_session_set_clipboard(const FrdpSession *session, uint8_t enabled);
 /* Returns 1 queued, 0 unchanged/inactive, or -1 invalid arguments. */
 int32_t frdp_session_observe_clipboard(const FrdpSession *session,
@@ -61,6 +63,17 @@ char *frdp_session_take_clipboard(const FrdpSession *session,
 void frdp_session_finish_clipboard(const FrdpSession *session,
                                    uint64_t generation, uint64_t delivery_id,
                                    uint8_t written);
+
+/* Native rich clipboard: 1 + big-endian UTF-8 text length + text + optional HTML,
+ * or 2 + PNG. A zero-length observation means no supported local selection. */
+int32_t frdp_session_set_rich_clipboard(const FrdpSession *session, uint8_t enabled);
+int32_t frdp_session_observe_rich_clipboard(const FrdpSession *session, const uint8_t *data,
+                                             size_t len, uint8_t explicit_send);
+uint8_t *frdp_session_take_rich_clipboard(const FrdpSession *session, size_t *length,
+                                         uint64_t *generation, uint64_t *delivery_id);
+void frdp_clipboard_bytes_free(uint8_t *data, size_t length);
+void frdp_session_finish_rich_clipboard(const FrdpSession *session, uint64_t generation,
+                                        uint64_t delivery_id, uint8_t kind, uint8_t written);
 
 /* Input APIs return 0 when queued and -1 for invalid/closed sessions. */
 int32_t frdp_session_pointer_move(FrdpSession *session, float x, float y);

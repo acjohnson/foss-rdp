@@ -58,6 +58,8 @@ fn main() {
             .warnings_into_errors(true)
             .compile("foss_macos_clipboard");
         println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=objc");
     }
     println!("cargo:rerun-if-changed=src/platform/macos/screen_capture.m");
     println!("cargo:rerun-if-changed=src/platform/macos/screen_audio.c");

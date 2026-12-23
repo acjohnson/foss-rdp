@@ -8,6 +8,7 @@ authors.workspace = true
 description = "Wire protocol for foss-rdp: messages, framing, versioning"
 
 [dependencies]
+png = "0.18.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
