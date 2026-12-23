@@ -315,7 +315,7 @@ def run(root, kind, executable):
         # for Mutter to report the offer before switching away to paste it.
         # The focus epoch proves the window never lost focus in between.
         runtime = Path(os.environ['XDG_RUNTIME_DIR'])
-        publication = runtime / 'foss-rdp-png-publication'
+        publication = runtime / 'foss-rdp-selection-publication'
         focus_state = runtime / 'foss-rdp-focus-state'
         focused = wait_for('viewer has compositor focus', lambda: (
             state if (state := contents(focus_state)).endswith(f' {viewer.pid}') else None))
@@ -332,7 +332,8 @@ def run(root, kind, executable):
         switch(True)
         peer_command('local', 'paste', 'focused-png')
         print(f'{kind}: verified exact PNG delivered without refocusing viewer', flush=True)
-    except Exception:
+    except Exception as error:
+        print(f'::error title=GNOME {kind} viewer assertion::{error}', flush=True)
         for log in sorted(logs.iterdir()):
             print(f'--- {log.name} ---\n{contents(log)[-3000:]}', file=sys.stderr)
         # Preserve fixture failures even when the runner's log download fails.
