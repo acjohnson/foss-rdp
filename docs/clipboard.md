@@ -66,3 +66,15 @@ Rust CLI viewers over TCP with independent GTK apps. It verifies HTML with
 plain-text fallback, PNG pixels and alpha, and incoming PNG publication without
 refocusing either viewer. The legacy Shell bridge remains a development
 fixture and is not shipped in Linux release archives.
+
+## Windows native runtime coverage
+
+Windows CI runs the production server with each release viewer (Rust CLI and
+Flutter) over loopback TCP. The viewer runs on a separate Windows window
+station, so it cannot read the server's clipboard directly. An independent
+Win32 peer in each station verifies bidirectional HTML with Unicode plain-text
+fallback, exact PNG pixels and alpha, and the native DIBV5 bitmap fallback.
+The stations run on the same host; this does not require two networked PCs.
+
+The Flutter desktop viewer accepts `--connect HOST:PORT` for launchers that
+need to open an explicit endpoint without keyboard automation.
