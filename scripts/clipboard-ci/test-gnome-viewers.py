@@ -47,7 +47,10 @@ def peer(directory):
 
     def activate(app):
         window = Gtk.ApplicationWindow(application=app, title='Clipboard CI peer')
-        window.set_default_size(350, 200)
+        if os.environ['GDK_BACKEND'] == 'wayland':
+            window.maximize()
+        else:
+            window.set_default_size(350, 200)
         window.present()
         clipboard = window.get_display().get_clipboard()
         pending = False
@@ -147,6 +150,14 @@ class Seat:
     def key(self, keysym, pressed):
         self.call('NotifyKeyboardKeysym', GLib.Variant('(ub)', (keysym, pressed)))
 
+    def click_center(self):
+        self.call('NotifyPointerMotionRelative', GLib.Variant('(dd)', (-2000., -2000.)))
+        time.sleep(.1)
+        self.call('NotifyPointerMotionRelative', GLib.Variant('(dd)', (640., 400.)))
+        time.sleep(.1)
+        for pressed in (True, False):
+            self.call('NotifyPointerButton', GLib.Variant('(ib)', (272, pressed)))
+
     def chord(self, *keys):
         for key in keys:
             self.key(key, True)
@@ -187,6 +198,8 @@ def run(root, kind, executable):
             path = root / side
             path.mkdir()
             spawn(side, [sys.executable, __file__, '--peer', path], backend)
+        wait_for('GTK Wayland peer map', lambda: contents(root / 'local/focus'))
+        seat.click_center()
         wait_for('GTK Wayland peer focus', lambda: contents(root / 'local/focus') == 'True')
         peer_command('local', 'copy', 'baseline')
         spawn('server', ['/fixtures/clipboard-viewers/foss-rdp-server', '--listen', '127.0.0.1:0',
@@ -244,6 +257,10 @@ def run(root, kind, executable):
     except Exception:
         for log in sorted(logs.iterdir()):
             print(f'--- {log.name} ---\n{contents(log)[-3000:]}', file=sys.stderr)
+        # Preserve fixture failures even when the runner's log download fails.
+        detail = '\n'.join(f'{log.name}: {contents(log)[-500:]}' for log in sorted(logs.iterdir()))
+        detail = detail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+        print(f'::error title=GNOME {kind} viewer processes::{detail}', flush=True)
         raise
     finally:
         for proc in reversed(processes):
