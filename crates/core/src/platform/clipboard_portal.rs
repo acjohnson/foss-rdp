@@ -33,7 +33,8 @@ pub(super) async fn read_item(
         return Ok(None);
     };
     let plain = read_selection(clipboard, session, mime, MAX_TEXT_BYTES).await?;
-    let text = ClipboardText::try_from(String::from_utf8(plain).map_err(|_| ())?).map_err(|_| ())?;
+    let text =
+        ClipboardText::try_from(String::from_utf8(plain).map_err(|_| ())?).map_err(|_| ())?;
     let html = if advertised.iter().any(|offered| offered == HTML) {
         read_selection(clipboard, session, HTML, MAX_TEXT_BYTES)
             .await
