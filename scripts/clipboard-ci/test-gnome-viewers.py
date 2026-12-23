@@ -289,7 +289,12 @@ def run(root, kind, executable):
             peer_command('local', 'copy', f'local-{fmt}')
             switch(False)
             peer_command('remote', 'paste', f'local-{fmt}')
+            # Deliver the remote copy while the viewer is in the background;
+            # the subsequent focus transition supplies a fresh seat serial.
+            switch(True)
             peer_command('remote', 'copy', f'remote-{fmt}')
+            time.sleep(.6)
+            switch(False)
             # Poll with the viewer focused before switching to the paste target.
             # Retry focus cycles if a clipboard poll races the switch.
             peer_command('local', 'paste', f'remote-{fmt}', wait=False)
