@@ -33,6 +33,8 @@ use wayland_client::{
     protocol::{
         wl_buffer::{self, WlBuffer},
         wl_compositor::WlCompositor,
+        wl_data_device::WlDataDevice,
+        wl_data_device_manager::WlDataDeviceManager,
         wl_keyboard::{self, KeymapFormat, WlKeyboard},
         wl_pointer::{self, WlPointer},
         wl_registry::WlRegistry,
@@ -258,7 +260,8 @@ impl BufferPool {
 
 /// Event callbacks write here; `Window::update` drains it each frame.
 #[derive(Default)]
-struct WaylandState {
+pub(super) struct WaylandState {
+    pub(super) clipboard: super::wayland_clipboard::Selection,
     kb_events: Vec<wl_keyboard::Event>,
     pt_events: Vec<wl_pointer::Event>,
 
@@ -394,6 +397,7 @@ delegate_noop!(WaylandState: ignore ZxdgToplevelDecorationV1);
 
 struct DisplayInfo {
     conn: Connection,
+    clipboard_device: Option<(WlDataDeviceManager, WlDataDevice)>,
     event_queue: EventQueue<WaylandState>,
     qh: QueueHandle<WaylandState>,
     state: WaylandState,
@@ -430,6 +434,13 @@ impl DisplayInfo {
             .bind(&qh, 5..=5, ())
             .map_err(|e| Error::WindowCreate(format!("Failed to retrieve the WlSeat: {:?}", e)))?;
 
+        let clipboard_device = globals
+            .bind::<WlDataDeviceManager, _, _>(&qh, 1..=3, ())
+            .ok()
+            .map(|manager| {
+                let device = manager.get_data_device(&seat, &qh, ());
+                (manager, device)
+            });
         let keyboard = seat.get_keyboard(&qh, ());
         let pointer = seat.get_pointer(&qh, ());
 
@@ -518,6 +529,7 @@ impl DisplayInfo {
         Ok((
             Self {
                 conn,
+                clipboard_device,
                 event_queue,
                 qh,
                 state,
@@ -1091,11 +1103,41 @@ impl Window {
         self.display.ack_pending_configure();
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn focused_clipboard_supported(&self) -> bool {
+        self.display.clipboard_device.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn focused_clipboard_ready(&self) -> bool {
+        self.active && self.display.state.clipboard.serial.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn read_focused_clipboard(&mut self) -> Option<Vec<(String, Vec<u8>)>> {
+        self.display.state.clipboard.read(self.active)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn write_focused_clipboard(&mut self, data: Vec<(String, Vec<u8>)>) -> bool {
+        if !self.active {
+            return false;
+        }
+        let Some((manager, device)) = self.display.clipboard_device.as_ref() else {
+            return false;
+        };
+        self.display
+            .state
+            .clipboard
+            .write(manager, device, &self.display.qh, data)
+    }
+
     pub fn update(&mut self) {
         if !self.try_dispatch_events() {
             self.should_close = true;
         }
 
+        self.display.state.clipboard.pump_writes();
         if let Some((width, height)) = self.display.state.resolution.take() {
             if self.resizable {
                 match self.size.reconfigured(width, height) {
@@ -1146,13 +1188,20 @@ impl Window {
                         }
                     }
                 }
-                Event::Enter { .. } => {
+                Event::Enter { serial, .. } => {
                     self.active = true;
+                    self.display.state.clipboard.serial = Some(serial);
                 }
                 Event::Leave { .. } => {
                     self.active = false;
+                    self.display.state.clipboard.focus_lost();
                 }
-                Event::Key { key, state, .. } => {
+                Event::Key {
+                    key, state, serial, ..
+                } => {
+                    if self.active {
+                        self.display.state.clipboard.serial = Some(serial);
+                    }
                     // `key` is compositor-supplied, so the offset to xkb's
                     // numbering must not wrap into a valid-looking keycode.
                     let key = match key.checked_add(KEY_XKB_OFFSET) {

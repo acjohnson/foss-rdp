@@ -11,6 +11,8 @@
 //! used for integration testing (e.g. under Xvfb in CI).
 
 mod cli;
+#[cfg(target_os = "linux")]
+mod focused_clipboard;
 mod input_map;
 mod keyboard;
 mod replay;
@@ -402,6 +404,12 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let mut clipboard = viewer_clipboard::ViewerClipboard::new(recording.is_none());
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     let mut clipboard_shortcut_down = false;
+    #[cfg(target_os = "linux")]
+    let mut focused_clipboard = if recording.is_none() && !clipboard.available() {
+        focused_clipboard::FocusedClipboard::for_window(&window)
+    } else {
+        None
+    };
     'viewer: while window.is_open() {
         let _loop_sample = foss_rdp_client::live::metrics::ScopedObservation::new(&mut loop_cost);
         let state = session
@@ -411,6 +419,15 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             .clone();
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         clipboard.tick(&session, state.generation, state.phase == "connected");
+        #[cfg(target_os = "linux")]
+        if let Some(focused) = focused_clipboard.as_mut() {
+            focused.tick(
+                &mut window,
+                &session,
+                state.generation,
+                state.phase == "connected",
+            );
+        }
         if let Some(recording) = &recording {
             let capture = recording.lock().unwrap_or_else(|e| e.into_inner());
             if capture.finished()
@@ -583,6 +600,10 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                     && keyboard.held.contains(&Key::LeftCtrl)
                     && keyboard.held.contains(&Key::LeftAlt);
                 if shortcut && !clipboard_shortcut_down && recording.is_none() {
+                    #[cfg(target_os = "linux")]
+                    if let Some(focused) = focused_clipboard.as_mut() {
+                        focused.toggle(&session);
+                    }
                     clipboard.toggle(&session);
                 }
                 clipboard_shortcut_down = shortcut;

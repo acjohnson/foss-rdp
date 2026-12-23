@@ -52,3 +52,7 @@ uses `update()` only, and owns/destroys its EGL surface before dropping minifb.
 This is separate from minifb's existing packed-RGB `WaylandGl` renderer and does
 not change default software/automatic presentation. Remove the hook when an
 upstream external-renderer/configure API supplies the same ordering contract.
+
+- Focused Wayland clipboard selection on the real window seat for compositors
+  without data-control. The window loop services bounded, nonblocking clipboard
+  transfers and defers publishing until keyboard focus supplies a valid serial.

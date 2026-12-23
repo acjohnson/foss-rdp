@@ -18,6 +18,8 @@ mod gl;
 
 #[cfg(feature = "wayland")]
 mod wayland;
+#[cfg(feature = "wayland")]
+mod wayland_clipboard;
 #[cfg(feature = "x11")]
 mod x11;
 #[cfg(feature = "wayland")]
@@ -46,12 +48,52 @@ pub enum Window {
 
 impl Window {
     #[cfg(target_os = "linux")]
+    pub fn focused_clipboard_supported(&self) -> bool {
+        match self {
+            #[cfg(feature = "wayland")]
+            Self::Wayland(window) => window.focused_clipboard_supported(),
+            #[cfg(feature = "x11")]
+            Self::X11(_) => false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn focused_clipboard_ready(&self) -> bool {
+        match self {
+            #[cfg(feature = "wayland")]
+            Self::Wayland(window) => window.focused_clipboard_ready(),
+            #[cfg(feature = "x11")]
+            Self::X11(_) => false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn read_focused_clipboard(&mut self) -> Option<Vec<(String, Vec<u8>)>> {
+        match self {
+            #[cfg(feature = "wayland")]
+            Self::Wayland(window) => window.read_focused_clipboard(),
+            #[cfg(feature = "x11")]
+            Self::X11(_) => None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn write_focused_clipboard(&mut self, _data: Vec<(String, Vec<u8>)>) -> bool {
+        match self {
+            #[cfg(feature = "wayland")]
+            Self::Wayland(window) => window.write_focused_clipboard(_data),
+            #[cfg(feature = "x11")]
+            Self::X11(_) => false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn prepare_external_gl(&mut self) {
         match self {
             #[cfg(feature = "wayland")]
             Self::Wayland(window) => window.prepare_external_gl(),
             #[cfg(feature = "x11")]
-            Self::X11(_) => {},
+            Self::X11(_) => {}
         }
     }
 

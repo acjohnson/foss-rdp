@@ -57,10 +57,11 @@ access, this backend is unavailable. It does not install a Shell extension.
 The Flutter Linux viewer can use the clipboard of its focused GTK window on
 GNOME Wayland. It does not request Remote Desktop permissions. A pending remote
 update is applied when the viewer can use the clipboard again; the viewer does
-not try to take focus from another application. The Rust CLI viewer does not yet
-have this focused-window backend.
+not try to take focus from another application. The Rust CLI viewer uses the focused selection on its own Wayland seat when
+no native data-control backend is available. Neither viewer installs a Shell
+extension.
 
 Clean GNOME CI exercises the production server's live TCP clipboard path with an
-independent GTK app. Packaged Flutter viewer copy/paste on clean GNOME still
-needs end-to-end verification. The legacy Shell bridge remains a development
+independent GTK app. Packaged Flutter and Rust CLI viewer copy/paste on clean GNOME still
+need end-to-end verification. The legacy Shell bridge remains a development
 fixture and is not shipped in Linux release archives.

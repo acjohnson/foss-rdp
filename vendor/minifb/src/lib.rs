@@ -460,6 +460,30 @@ impl Window {
         self.0.prepare_external_gl();
     }
 
+    /// Whether this window can use the focused Wayland selection protocol.
+    #[cfg(target_os = "linux")]
+    pub fn focused_clipboard_supported(&self) -> bool {
+        self.0.focused_clipboard_supported()
+    }
+
+    /// Whether this window holds focus and a compositor input serial.
+    #[cfg(target_os = "linux")]
+    pub fn focused_clipboard_ready(&self) -> bool {
+        self.0.focused_clipboard_ready()
+    }
+
+    /// Poll the latest focused selection; no I/O blocks the window loop.
+    #[cfg(target_os = "linux")]
+    pub fn read_focused_clipboard(&mut self) -> Option<Vec<(String, Vec<u8>)>> {
+        self.0.read_focused_clipboard()
+    }
+
+    /// Publish one selection with the supplied plain text, HTML or PNG MIME types.
+    #[cfg(target_os = "linux")]
+    pub fn write_focused_clipboard(&mut self, data: Vec<(String, Vec<u8>)>) -> bool {
+        self.0.write_focused_clipboard(data)
+    }
+
     /// Updates the window with a 32-bit pixel buffer. The encoding for each pixel is `0RGB`:
     /// The upper 8-bits are ignored, the next 8-bits are for the red channel, the next 8-bits
     /// afterwards for the green channel, and the lower 8-bits for the blue channel.
