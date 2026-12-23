@@ -13,7 +13,7 @@ esac
 flutter create --platforms="$platform" "${language[@]}" --org org.fossrdp \
     --project-name "$project" "$output"
 # The checked-in probe lives in tool/; the generated app uses it as lib/main.dart.
-sed "s|import '../lib/native_client.dart';|import 'native_client.dart';|" \
+sed "s|import 'package:foss_rdp_client/native_client.dart';|import 'native_client.dart';|" \
     "$root/flutter/tool/mobile_clipboard_probe.dart" > "$output/lib/main.dart"
 cp "$root"/flutter/lib/{native_client,native_library,client_metrics}.dart "$output/lib/"
 (cd "$output" && flutter pub add 'ffi:^2.1.0')

@@ -6,8 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-
-import '../lib/native_client.dart';
+import 'package:foss_rdp_client/native_client.dart';
 
 const _clipboard = MethodChannel('foss_rdp/clipboard');
 const _fixture = 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAAFUlEQVR4nGPg'
