@@ -32,6 +32,11 @@ jobs:
       - name: Test experiment helpers
         run: python3 -m unittest discover -s scripts -p 'test_apple_experiment.py'
 
+      - name: Test production iOS clipboard packet boundaries on Linux
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror scripts/apple/clipboard-packet-test.c -o "$RUNNER_TEMP/clipboard-packet-test"
+          "$RUNNER_TEMP/clipboard-packet-test"
+
       - name: Install pinned Darling CLI release
         env:
           GH_TOKEN: ${{ github.token }}

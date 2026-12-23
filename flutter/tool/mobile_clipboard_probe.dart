@@ -29,7 +29,7 @@ Future<void> _run() async {
     1, 0, 0, 0, plainBytes.length, ...plainBytes, ...utf8.encode(html),
   ]);
   final route = ui.PlatformDispatcher.instance.defaultRouteName;
-  if (Platform.isAndroid) await _waitForAndroidFocus();
+  await _waitForNativeFocus();
   if (route == '/live') {
     await _runLive();
     return;
@@ -53,6 +53,14 @@ Future<void> _run() async {
   _require(written, 'write native HTML and fallback');
   final read = await _clipboard.invokeMethod<Uint8List>('read');
   _require(read != null && _equal(read, formatted), 'read native HTML and fallback');
+  if (Platform.isIOS) {
+    final malformed = Uint8List.fromList([1, 0, 0, 0, 12, 65]);
+    _require(await _clipboard.invokeMethod<bool>('write', malformed) == false,
+        'reject truncated iOS clipboard packet');
+    final unchanged = await _clipboard.invokeMethod<Uint8List>('read');
+    _require(unchanged != null && _equal(unchanged, formatted),
+        'invalid iOS packet replaced the clipboard');
+  }
   if (route == '/writer-html') return;
 
   final png = base64.decode(_fixture);
@@ -61,12 +69,12 @@ Future<void> _run() async {
   await _verifyPng(await _clipboard.invokeMethod<Uint8List>('read'));
 }
 
-Future<void> _waitForAndroidFocus() async {
+Future<void> _waitForNativeFocus() async {
   for (var i = 0; i < 80; i++) {
     if (await _clipboard.invokeMethod<bool>('focused') == true) return;
     await Future<void>.delayed(const Duration(milliseconds: 250));
   }
-  throw StateError('Android activity never acquired window focus');
+  throw StateError('Mobile clipboard app never became active');
 }
 
 Uint8List _textItem(String plain, String html) {

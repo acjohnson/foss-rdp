@@ -554,9 +554,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     _clipboardBusy = true;
     final epoch = _clipboardEpoch;
     try {
-      // A Wayland selection belongs to the viewer's actual focused window.
-      // Don't consume a pending remote update while that window is unfocused.
-      if (Platform.isLinux && await _windowClipboard.invokeMethod<bool>('focused') != true) {
+      // Don't consume a pending remote update when the native adapter
+      // cannot publish it (unfocused window or inactive application).
+      if ((Platform.isLinux || Platform.isIOS || Platform.isAndroid) &&
+          await _windowClipboard.invokeMethod<bool>('focused') != true) {
         return;
       }
       if (!mounted || epoch != _clipboardEpoch) return;

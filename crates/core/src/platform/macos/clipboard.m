@@ -38,6 +38,7 @@ typedef unsigned long NSStringEncoding;
 typedef NSString *NSPasteboardType;
 @interface NSPasteboardItem : NSObject
 - (BOOL)setString:(NSString *)text forType:(NSPasteboardType)type;
+- (NSString *)stringForType:(NSPasteboardType)type;
 - (BOOL)setData:(NSData *)data forType:(NSPasteboardType)type;
 - (NSData *)dataForType:(NSPasteboardType)type;
 @end
@@ -45,7 +46,6 @@ typedef NSString *NSPasteboardType;
 + (instancetype)generalPasteboard;
 @property(readonly) NSInteger changeCount;
 @property(readonly) NSArray<NSPasteboardItem *> *pasteboardItems;
-- (NSString *)stringForType:(NSPasteboardType)type;
 - (NSInteger)clearContents;
 - (BOOL)writeObjects:(NSArray *)objects;
 @end
@@ -58,7 +58,8 @@ typedef NSString *NSPasteboardType;
 // A negative return reports unavailable, non-text, or oversized clipboard.
 ptrdiff_t frdp_macos_clipboard_read(uint8_t *out, size_t capacity) {
     @autoreleasepool {
-        NSString *text = [[NSPasteboard generalPasteboard] stringForType:@"public.utf8-plain-text"];
+        NSPasteboardItem *item = [NSPasteboard generalPasteboard].pasteboardItems.firstObject;
+        NSString *text = [item stringForType:@"public.utf8-plain-text"];
         if (text == nil || [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > capacity) {
             return -1;
         }

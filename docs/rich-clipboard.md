@@ -51,13 +51,30 @@ bridge, and Flutter. Flutter's plain-text clipboard API alone cannot preserve
 multiple formats; use native clipboard integration where supported. Verify
 mobile paste permissions and platform-specific format fallbacks independently.
 
+## Apple clipboard verification
+
+Linux CI tests the production iOS host's clipboard packet layout and length
+bounds and compiles the release host against the iOS SDK. This does not run
+UIKit or exercise paste permission prompts.
+
+On a logged-in macOS test account with Xcode command-line tools, run:
+
+```sh
+bash scripts/apple/macos-clipboard-runtime.sh --disposable-clipboard
+```
+
+The AppKit probe replaces the desktop clipboard and uses separate processes to
+copy and paste HTML with Unicode fallback and PNG in both directions, with the
+production Objective-C bridge on one side. It checks PNG dimensions and byte
+equality, not a packaged viewer or TCP session.
+
 ## Mobile native clipboard runtime probes
 
 The Android emulator workflow runs a disposable app that embeds the viewer's
 production Kotlin clipboard channel. It writes and reads native HTML with its
 plain-text fallback and a PNG content URI, compares the PNG bytes, and decodes
-the result to check dimensions, RGB, and alpha. This is a native clipboard
-round trip, not a remote-session or cross-application paste test.
+the result to check dimensions, RGB, and alpha. The workflow also exercises cross-application paste and the native clipboard
+channel connected to the production server over TCP.
 
 The same Dart probe is available for a disposable iOS simulator on an Xcode
 host. It uses the production UIKit clipboard method handler:

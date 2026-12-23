@@ -35,6 +35,7 @@ else
     # supplies main(), so omit that function, and retain its AppDelegate name.
     awk '/^int main\(/ {exit} {print}' "$root/scripts/apple/ios-runner.m" |
         sed 's/FOSSAppDelegate/AppDelegate/g' > "$output/ios/Runner/AppDelegate.m"
+    cp "$root/scripts/apple/clipboard-packet.h" "$output/ios/Runner/"
     # This application delegate owns the window directly, as in production.
     /usr/libexec/PlistBuddy -c 'Delete :UIApplicationSceneManifest' \
         "$output/ios/Runner/Info.plist" 2>/dev/null || true

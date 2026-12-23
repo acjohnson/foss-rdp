@@ -2,8 +2,11 @@
 #import <UIKit/UIKit.h>
 #import <Flutter/Flutter.h>
 
-static const NSUInteger TextLimit = 64 * 1024;
-static const NSUInteger PngLimit = 4 * 1024 * 1024;
+#include "clipboard-packet.h"
+
+static BOOL clipboardFocused(void) {
+    return [UIApplication sharedApplication].applicationState == UIApplicationStateActive;
+}
 
 static NSData *clipboardData(id value) {
     if ([value isKindOfClass:[NSData class]]) return value;
@@ -12,49 +15,48 @@ static NSData *clipboardData(id value) {
 }
 
 static FlutterStandardTypedData *readClipboard(void) {
-    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return nil;
+    if (!clipboardFocused()) return nil;
     NSDictionary *item = [UIPasteboard generalPasteboard].items.firstObject;
     NSData *png = clipboardData(item[@"public.png"]);
     NSMutableData *packed = [NSMutableData data];
-    if (png.length > 0 && png.length <= PngLimit) {
-        uint8_t kind = 2;
+    if (png.length > 0 && png.length <= FRDP_PNG_LIMIT) {
+        uint8_t kind = FRDP_PNG;
         [packed appendBytes:&kind length:1];
         [packed appendData:png];
     } else {
-        NSData *text = clipboardData(item[@"public.utf8-plain-text"] ?: item[@"public.text"]);
+        NSData *text = clipboardData(item[@"public.utf8-plain-text"]) ?:
+                       clipboardData(item[@"public.plain-text"]) ?:
+                       clipboardData(item[@"public.text"]);
         NSData *html = clipboardData(item[@"public.html"]);
-        if (text && text.length <= TextLimit) {
-            uint8_t kind = 1;
-            uint32_t length = CFSwapInt32HostToBig((uint32_t)text.length);
-            [packed appendBytes:&kind length:1];
-            [packed appendBytes:&length length:4];
+        if (text && text.length <= FRDP_TEXT_LIMIT) {
+            uint8_t header[FRDP_TEXT_HEADER];
+            frdp_clipboard_text_header(header, (uint32_t)text.length);
+            [packed appendBytes:header length:sizeof(header)];
             [packed appendData:text];
-            if (html && html.length <= TextLimit) [packed appendData:html];
+            if (html && html.length <= FRDP_TEXT_LIMIT) [packed appendData:html];
         }
     }
-    return [FlutterStandardTypedData typedDataWithBytes:packed];
+    return packed.length ? [FlutterStandardTypedData typedDataWithBytes:packed] : nil;
 }
 
 static BOOL writeClipboard(NSData *packed) {
-    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive ||
-        packed.length < 2) return NO;
-    const uint8_t *bytes = packed.bytes;
+    FrdpClipboardPacket packet;
+    if (!clipboardFocused() || !frdp_clipboard_packet(packed.bytes, packed.length, &packet)) return NO;
     UIPasteboard *pasteboard = [UIPasteboard generalPasteboard];
-    if (bytes[0] == 2 && packed.length - 1 <= PngLimit) {
-        NSData *png = [packed subdataWithRange:NSMakeRange(1, packed.length - 1)];
+    if (packet.kind == FRDP_PNG) {
+        NSData *png = [packed subdataWithRange:NSMakeRange(packet.first_offset, packet.first_size)];
         pasteboard.items = @[@{@"public.png": png}];
         return YES;
     }
-    if (bytes[0] != 1 || packed.length < 5) return NO;
-    NSUInteger size = ((NSUInteger)bytes[1] << 24) | ((NSUInteger)bytes[2] << 16) |
-                      ((NSUInteger)bytes[3] << 8) | bytes[4];
-    if (size > TextLimit || size > packed.length - 5) return NO;
-    NSUInteger htmlSize = packed.length - 5 - size;
-    if (htmlSize > TextLimit) return NO;
-    NSString *text = [[NSString alloc] initWithBytes:bytes + 5 length:size encoding:NSUTF8StringEncoding];
+    const uint8_t *bytes = packed.bytes;
+    NSString *text = [[NSString alloc] initWithBytes:bytes + packet.first_offset
+                                              length:packet.first_size encoding:NSUTF8StringEncoding];
     if (!text) return NO;
     NSMutableDictionary *item = [NSMutableDictionary dictionaryWithObject:text forKey:@"public.utf8-plain-text"];
-    if (htmlSize != 0) item[@"public.html"] = [packed subdataWithRange:NSMakeRange(5 + size, htmlSize)];
+    if (packet.html_size != 0) {
+        item[@"public.html"] = [packed subdataWithRange:NSMakeRange(
+            packet.first_offset + packet.first_size, packet.html_size)];
+    }
     pasteboard.items = @[item];
     return YES;
 }
@@ -72,6 +74,8 @@ static BOOL writeClipboard(NSData *packed) {
     [clipboard setMethodCallHandler:^(FlutterMethodCall *call, FlutterResult result) {
         if ([call.method isEqualToString:@"available"]) {
             result(@YES);
+        } else if ([call.method isEqualToString:@"focused"]) {
+            result(@(clipboardFocused()));
         } else if ([call.method isEqualToString:@"read"]) {
             result(readClipboard());
         } else if ([call.method isEqualToString:@"write"] &&
