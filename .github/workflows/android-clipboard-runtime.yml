@@ -59,7 +59,12 @@ jobs:
         run: |
           set -o pipefail
           bash scripts/mobile/android-clipboard-runtime.sh 2>&1 | tee clipboard-android-run.log || {
-            scripts/ci-failure-tail.sh clipboard-android-run.log
+            # Keep the failure itself inside GitHub's annotation size limit;
+            # a preceding SDK unzip progress line can span thousands of bytes.
+            detail=$(tr '\r' '\n' < clipboard-android-run.log | tail -c 2500)
+            detail=${detail//'%'/'%25'}
+            detail=${detail//$'\n'/'%0A'}
+            printf '::error title=Android clipboard probe::%s\n' "$detail"
             exit 1
           }
       - name: Upload emulator clipboard diagnostics
