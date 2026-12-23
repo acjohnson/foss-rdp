@@ -2883,6 +2883,72 @@ mod clipboard_test {
         assert!(status.success(), "GTK clipboard peer failed: {status}");
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a disposable X11 server and the live Android clipboard probe"]
+    async fn production_server_syncs_android_clipboard_over_tcp() {
+        use foss_rdp_protocol::clipboard_png::{
+            decode_clipboard_png, encode_clipboard_png, RgbaImage,
+        };
+        let Some(port_file) = env::var_os("FOSS_RDP_ANDROID_CLIPBOARD_PORT_FILE") else {
+            return;
+        };
+        let mut desktop = platform::clipboard::SystemClipboard::detect().expect("X11 clipboard");
+        desktop.write_text(&text("host baseline")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        std::fs::write(port_file, listener.local_addr().unwrap().port().to_string()).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let cli::Action::Run(config) = cli::parse_args(
+                ["--fps", "10", "--no-input", "--capture-backend", "x11"]
+                    .into_iter()
+                    .map(str::to_owned),
+                |_| None,
+            )
+            .unwrap() else {
+                panic!("expected server configuration")
+            };
+            handle_client(stream, Arc::new(config)).await.unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(70), async {
+            let expected = TextItem {
+                text: text("Android formatted 📝"),
+                html: Some(text("<b>Android formatted 📝</b>")),
+            };
+            while desktop.read_item() != Ok(Some(expected.clone())) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            eprintln!("Live server verified Android HTML and plain text");
+            desktop
+                .write_item(&TextItem {
+                    text: text("Server formatted 📝"),
+                    html: Some(text("<i>Server formatted 📝</i>")),
+                })
+                .unwrap();
+            let received = loop {
+                if let Ok(Some(bytes)) = desktop.read_png() {
+                    break decode_clipboard_png(&bytes).unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            };
+            assert_eq!((received.width, received.height), (3, 1));
+            assert_eq!(
+                received.rgba,
+                [10, 20, 30, 255, 255, 0, 255, 128, 91, 20, 73, 0]
+            );
+            eprintln!("Live server verified Android PNG dimensions, color and alpha");
+            let png = encode_clipboard_png(&RgbaImage {
+                width: 2,
+                height: 1,
+                rgba: vec![255, 0, 255, 128, 30, 60, 90, 255],
+            })
+            .unwrap();
+            desktop.write_png(&png).unwrap();
+            server.await.unwrap();
+        })
+        .await
+        .expect("Android live clipboard fixture timed out");
+    }
+
     async fn run(
         mut remote: impl foss_rdp_protocol::clipboard::ClipboardBackend<Error = ()> + Send + 'static,
         injected: Option<ClipboardBackend>,

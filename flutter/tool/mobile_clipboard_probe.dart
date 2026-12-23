@@ -7,6 +7,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'native_client.dart';
+
 const _clipboard = MethodChannel('foss_rdp/clipboard');
 const _fixture = 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAAFUlEQVR4nGPg'
     'EpH7/5/hf0O0iCcDAB4wBHIwTSooAAAAAElFTkSuQmCC';
@@ -28,6 +30,10 @@ Future<void> _run() async {
     1, 0, 0, 0, plainBytes.length, ...plainBytes, ...utf8.encode(html),
   ]);
   final route = ui.PlatformDispatcher.instance.defaultRouteName;
+  if (route == '/live') {
+    await _runLive();
+    return;
+  }
   if (route == '/peer-html') {
     final read = await _readWhenFocused();
     _require(read != null && _equal(read, formatted), 'cross-app HTML and fallback');
@@ -53,6 +59,88 @@ Future<void> _run() async {
   final imageItem = Uint8List.fromList([2, ...png]);
   _require(await _clipboard.invokeMethod<bool>('write', imageItem) == true, 'write native PNG');
   await _verifyPng(await _clipboard.invokeMethod<Uint8List>('read'));
+}
+
+Uint8List _textItem(String plain, String html) {
+  final data = utf8.encode(plain);
+  return Uint8List.fromList([1, 0, 0, 0, data.length, ...data, ...utf8.encode(html)]);
+}
+
+Future<void> _runLive() async {
+  // adb reverse only exposes the isolated host listener to this emulator.
+  final session = await NativeSession.connect(host: '127.0.0.1', port: 39088);
+  try {
+    Future<void> until(bool Function() check, String stage) async {
+      for (var i = 0; i < 120; i++) {
+        if (check()) return;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      throw StateError(stage);
+    }
+
+    Future<void> copy(Uint8List item, {bool explicit = true}) async {
+      for (var i = 0; i < 40; i++) {
+        if (await _clipboard.invokeMethod<bool>('write', item) == true) {
+          final data = await _clipboard.invokeMethod<Uint8List>('read');
+          if (data != null && _equal(data, item)) {
+            session.observeRichClipboard(data, explicit: explicit);
+            return;
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      throw StateError('could not copy through focused native clipboard');
+    }
+
+    Future<Uint8List> paste(int kind) async {
+      for (var i = 0; i < 160; i++) {
+        final delivery = session.takeRichClipboard();
+        if (delivery != null) {
+          _require(delivery.data.first == kind, 'unexpected remote clipboard kind');
+          var written = false;
+          try {
+            written = await _clipboard.invokeMethod<bool>('write', delivery.data) == true;
+          } finally {
+            session.finishRichClipboard(delivery.generation, delivery.id, kind, written);
+          }
+          _require(written, 'write remote clipboard to Android');
+          final local = await _clipboard.invokeMethod<Uint8List>('read');
+          _require(local != null && _equal(local, delivery.data), 'native remote paste changed bytes');
+          return local!;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      throw StateError('remote clipboard update did not arrive');
+    }
+
+    await until(() => (session.clipboardFlags & 1) != 0, 'live clipboard unsupported');
+    _require(session.setRichClipboard(true), 'request rich clipboard consent');
+    await until(() => (session.clipboardFlags & 2) != 0, 'live clipboard consent missing');
+    await copy(_textItem('Android baseline', ''), explicit: false);
+    await copy(_textItem('Android formatted 📝', '<b>Android formatted 📝</b>'), explicit: false);
+    final rich = await paste(1);
+    _require(_equal(rich, _textItem('Server formatted 📝', '<i>Server formatted 📝</i>')),
+        'server HTML or plain fallback changed');
+    await copy(Uint8List.fromList([2, ...base64.decode(_fixture)]), explicit: false);
+    final png = await paste(2);
+    final codec = await ui.instantiateImageCodec(png.sublist(1));
+    try {
+      final frame = await codec.getNextFrame();
+      try {
+        final image = frame.image;
+        _require(image.width == 2 && image.height == 1, 'server PNG dimensions');
+        final data = (await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba))!;
+        final pixels = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+        _require(_equal(pixels, [255, 0, 255, 128, 30, 60, 90, 255]), 'server PNG RGB and alpha');
+      } finally {
+        frame.image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  } finally {
+    session.disconnect();
+  }
 }
 
 Future<Uint8List?> _readWhenFocused() async {
@@ -104,7 +192,7 @@ class _ProbeState extends State<_Probe> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final String status;
       try {
-        await _run().timeout(const Duration(seconds: 30));
+        await _run().timeout(const Duration(seconds: 45));
         status = 'FOSS_MOBILE_CLIPBOARD_PASS';
       } catch (error) {
         final failure = 'FOSS_MOBILE_CLIPBOARD_FAIL: $error';

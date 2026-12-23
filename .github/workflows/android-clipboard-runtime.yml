@@ -7,7 +7,9 @@ on:
       - 'flutter/tool/install_android_clipboard.py'
       - 'flutter/tool/mobile_clipboard_probe.dart'
       - 'flutter/lib/**'
-      - 'crates/ffi/**'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'scripts/clipboard-ci/build-fixtures.sh'
       - 'scripts/mobile/**'
   workflow_dispatch:
 permissions:
@@ -17,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   android-clipboard:
-    name: Android emulator native HTML and PNG paste
+    name: Android emulator native and live HTML and PNG paste
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -27,6 +29,27 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-clipboard-live
+      - name: Build live clipboard fixture and Android Rust bridge
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libwayland-dev xvfb xauth
+          scripts/clipboard-ci/build-fixtures.sh /tmp/android-clipboard-fixtures
+          sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK required}}
+          ndk=$(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          test -f "$ndk/source.properties"
+          export ANDROID_NDK_HOME="$ndk"
+          cargo install cargo-ndk --locked
+          cargo ndk -t x86_64 -o /tmp/android-clipboard-jni build --locked --release -p foss-rdp-ffi
+          cp "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" \
+            /tmp/android-clipboard-jni/x86_64/
+          echo 'FOSS_RDP_ANDROID_CLIPBOARD_FIXTURES=/tmp/android-clipboard-fixtures' >> "$GITHUB_ENV"
+          echo 'FOSS_RDP_ANDROID_CLIPBOARD_JNI=/tmp/android-clipboard-jni' >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4
       - name: Allow emulator hardware acceleration
         run: |
@@ -47,4 +70,5 @@ jobs:
           path: |
             clipboard-android.log
             clipboard-android-run.log
+            clipboard-android-server.log
           if-no-files-found: ignore

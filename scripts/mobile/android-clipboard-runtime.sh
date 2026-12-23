@@ -2,7 +2,12 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
+server_pid=
 cleanup() {
+    if [[ -n "$server_pid" ]]; then
+        kill "$server_pid" 2>/dev/null || true
+        tail -n 35 "$PWD/clipboard-android-server.log" >&2 || true
+    fi
     timeout 15 adb logcat -d -s flutter AndroidRuntime > "${CLIPBOARD_LOG:-$PWD/clipboard-android.log}" || true
     timeout 10 adb emu kill >/dev/null 2>&1 || true
     rm -rf -- "$work"
@@ -41,6 +46,11 @@ stage 'Install Android 35 emulator image' 8m "$tools/sdkmanager" --install emula
 # Build before starting the emulator so Gradle and boot do not compete for RAM.
 stage 'Generate production clipboard probe shell' 3m \
     bash "$root/scripts/mobile/prepare-clipboard-probe.sh" android "$work/app"
+if [[ -n ${FOSS_RDP_ANDROID_CLIPBOARD_JNI:-} ]]; then
+    test -s "$FOSS_RDP_ANDROID_CLIPBOARD_JNI/x86_64/libfoss_rdp_ffi.so"
+    mkdir -p "$work/app/android/app/src/main/jniLibs"
+    cp -R "$FOSS_RDP_ANDROID_CLIPBOARD_JNI/x86_64" "$work/app/android/app/src/main/jniLibs/"
+fi
 stage 'Build probe APK' 12m bash -c 'cd "$1" && flutter build apk --debug' _ "$work/app"
 stage 'Generate the independent paste consumer' 3m \
     bash "$root/scripts/mobile/prepare-clipboard-probe.sh" android "$work/peer" clipboard_peer
@@ -102,3 +112,27 @@ stage 'Restart writer for the PNG fixture' 30s adb shell am force-stop "$writer"
 run_probe "$writer" /
 stage 'Restart independent consumer' 30s adb shell am force-stop "$peer"
 run_probe "$peer" /peer-png
+
+if [[ -n ${FOSS_RDP_ANDROID_CLIPBOARD_FIXTURES:-} ]]; then
+    export FOSS_RDP_ANDROID_CLIPBOARD_PORT_FILE="$work/live-port"
+    env -u WAYLAND_DISPLAY FOSS_RDP_SERVER_CLIPBOARD=1 \
+        timeout --kill-after=5s 90s xvfb-run -a -s '-screen 0 640x480x24 -noreset' \
+        "$FOSS_RDP_ANDROID_CLIPBOARD_FIXTURES/foss-rdp-server" \
+        production_server_syncs_android_clipboard_over_tcp --ignored --nocapture \
+        > "$PWD/clipboard-android-server.log" 2>&1 &
+    server_pid=$!
+    for _ in $(seq 1 100); do
+        [[ ! -s "$FOSS_RDP_ANDROID_CLIPBOARD_PORT_FILE" ]] || break
+        kill -0 "$server_pid"
+        sleep 0.1
+    done
+    host_port=$(cat "$FOSS_RDP_ANDROID_CLIPBOARD_PORT_FILE")
+    [[ "$host_port" =~ ^[0-9]+$ ]]
+    stage 'Route emulator traffic to the live server' 30s adb reverse tcp:39088 "tcp:$host_port"
+    stage 'Restart the writer for the live probe' 30s adb shell am force-stop "$writer"
+    run_probe "$writer" /live
+    wait "$server_pid"
+    server_pid=
+    cat "$PWD/clipboard-android-server.log"
+    stage 'Remove live-probe forwarding' 30s adb reverse --remove tcp:39088
+fi

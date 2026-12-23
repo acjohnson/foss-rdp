@@ -13,6 +13,8 @@ esac
 flutter create --platforms="$platform" "${language[@]}" --org org.fossrdp \
     --project-name "$project" "$output"
 cp "$root/flutter/tool/mobile_clipboard_probe.dart" "$output/lib/main.dart"
+cp "$root"/flutter/lib/{native_client,native_library,client_metrics}.dart "$output/lib/"
+(cd "$output" && flutter pub add 'ffi:^2.1.0')
 if [[ "$platform" == android ]]; then
     # Flutter's plugin adds its own Maven repository for engine artifacts.
     # Don't query Google Maven or Central for io.flutter: a 429 from a repo
