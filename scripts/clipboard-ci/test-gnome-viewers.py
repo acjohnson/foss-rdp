@@ -143,6 +143,10 @@ class Seat:
         self.path, = self.call('CreateSession').unpack()
         self.interface += '.Session'
         self.call('Start')
+        # Mutter starts headless without libinput devices. Trigger creation of
+        # both virtual devices before any app binds the Wayland seat.
+        self.chord(Gdk.KEY_Shift_L)
+        self.call('NotifyPointerMotionRelative', GLib.Variant('(dd)', (1., 0.)))
 
     def call(self, method, args=None):
         return self.bus.call_sync(self.name, self.path, self.interface, method, args,
