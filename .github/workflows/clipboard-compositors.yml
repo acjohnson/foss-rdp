@@ -6,6 +6,8 @@ on:
       - 'Cargo.lock'
       - 'Cargo.toml'
       - 'crates/**'
+      - 'flutter/**'
+      - 'vendor/minifb/**'
       - 'scripts/clipboard-ci/**'
       - 'tools/gnome-clipboard/**'
       - '.github/workflows/clipboard-compositors.yml'
@@ -18,7 +20,7 @@ jobs:
   clipboard:
     name: Wayland clipboard (${{ matrix.desktop }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +40,23 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libwayland-dev
           scripts/clipboard-ci/build-fixtures.sh /tmp/foss-clipboard-fixtures
+      - uses: subosito/flutter-action@v2
+        if: matrix.desktop == 'gnome-portal'
+        with:
+          channel: stable
+          cache: true
+      - name: Build GNOME viewer release binaries
+        if: matrix.desktop == 'gnome-portal'
+        run: |
+          sudo apt-get install -y libgtk-3-dev libglu1-mesa ninja-build
+          cargo build --locked --release -p foss-rdp-server -p foss-rdp-client \
+            --features foss-rdp-client/native-gl -p foss-rdp-ffi
+          out=/tmp/foss-clipboard-fixtures/clipboard-viewers
+          mkdir -p "$out"
+          cp target/release/foss-rdp-{client,server} "$out/"
+          (cd flutter && flutter create --platforms=linux . && flutter build linux --release)
+          cp -a flutter/build/linux/x64/release/bundle "$out/flutter"
+          cp target/release/libfoss_rdp_ffi.so "$out/flutter/lib/"
       - name: Run isolated compositor checks
         env:
           DESKTOP: ${{ matrix.desktop }}
@@ -58,7 +77,7 @@ jobs:
               fi
               if [[ "$DESKTOP" == gnome-portal ]]; then
                 extras=(xdg-desktop-portal xdg-desktop-portal-gnome libglib2.0-bin
-                  pipewire xwayland dbus-x11 at-spi2-core python3-pyatspi gir1.2-gtk-4.0 dconf-gsettings-backend)
+                  pipewire xwayland dbus-x11 at-spi2-core python3-pyatspi gir1.2-gtk-4.0 dconf-gsettings-backend libgtk-3-0 libegl1 libglx-mesa0 libasound2)
               fi
               apt-get install -y -qq --no-install-recommends "$COMPOSITOR_PACKAGE" dbus-daemon \
                 "${extras[@]}" wayland-utils libgl1-mesa-dri libpipewire-0.3-0 libxkbcommon0 libcap2-bin xvfb xauth \

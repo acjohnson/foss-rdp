@@ -1,0 +1,249 @@
+#!/usr/bin/python3
+"""Exercise the release viewers as normal Wayland apps against an X11 server."""
+import os
+import re
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+from pathlib import Path
+
+import gi
+
+gi.require_version('Gtk', '4.0')
+from gi.repository import Gdk, Gio, GLib, Gtk
+
+
+PLAIN = 'text/plain;charset=utf-8'
+HTML = 'text/html'
+PNG = 'image/png'
+
+
+def png(width, height, rows):
+    def chunk(kind, data):
+        return (struct.pack('>I', len(data)) + kind + data
+                + struct.pack('>I', zlib.crc32(kind + data)))
+
+    return (b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(b''.join(b'\0' + bytes(row) for row in rows)))
+            + chunk(b'IEND', b''))
+
+
+ITEMS = {
+    'local-text': {PLAIN: 'Viewer 📝'.encode(), HTML: '<b>Viewer 📝</b>'.encode()},
+    'remote-text': {PLAIN: 'Server 📝'.encode(), HTML: '<i>Server 📝</i>'.encode()},
+    'local-png': {PNG: png(2, 1, [[33, 44, 55, 0, 100, 110, 120, 128]])},
+    'remote-png': {PNG: png(1, 2, [[120, 30, 250, 255], [255, 50, 10, 77]])},
+}
+
+
+def peer(directory):
+    app = Gtk.Application(flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def activate(app):
+        window = Gtk.ApplicationWindow(application=app, title='Clipboard CI peer')
+        window.set_default_size(350, 200)
+        window.present()
+        clipboard = window.get_display().get_clipboard()
+        pending = False
+        previous = ''
+
+        def tick():
+            nonlocal previous, pending
+            (directory / 'focus').write_text(str(window.is_active()))
+            if pending or not (directory / 'command').exists():
+                return True
+            command = (directory / 'command').read_text()
+            if not command or command == previous:
+                return True
+            action, name = command.split()
+            item = ITEMS[name]
+            if action == 'copy':
+                providers = [Gdk.ContentProvider.new_for_bytes(mime, GLib.Bytes.new(data))
+                             for mime, data in item.items()]
+                assert clipboard.set_content(Gdk.ContentProvider.new_union(providers))
+                previous = command
+                (directory / 'done').write_text(command)
+                return True
+            if not all(clipboard.get_formats().contain_mime_type(mime) for mime in item):
+                return True
+            pending = True
+            formats = iter(item.items())
+
+            def read_next():
+                nonlocal previous, pending
+                entry = next(formats, None)
+                if entry is None:
+                    previous = command
+                    (directory / 'done').write_text(command)
+                    pending = False
+                    return
+                mime, expected = entry
+
+                def finish(source, result):
+                    nonlocal pending
+                    try:
+                        stream, actual = source.read_finish(result)
+                        data = stream.read_bytes(len(expected) + 1, None).get_data()
+                        # Exact PNG equality includes IHDR dimensions and every RGBA byte,
+                        # including RGB values under transparent pixels.
+                        if actual == mime and data == expected:
+                            read_next()
+                        else:
+                            pending = False
+                    except GLib.Error:
+                        pending = False
+
+                clipboard.read_async([mime], GLib.PRIORITY_DEFAULT, None, finish)
+
+            read_next()
+            return True
+
+        GLib.timeout_add(50, tick)
+
+    app.connect('activate', activate)
+    return app.run([])
+
+
+def contents(path):
+    return path.read_text(errors='replace') if path.exists() else ''
+
+
+def wait_for(label, condition, seconds=12):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        value = condition()
+        if value:
+            return value
+        time.sleep(.05)
+    raise RuntimeError(f'timed out: {label}')
+
+
+class Seat:
+    """Use Mutter's test-session virtual keyboard, never its clipboard API."""
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.name = 'org.gnome.Mutter.RemoteDesktop'
+        self.path = '/org/gnome/Mutter/RemoteDesktop'
+        self.interface = self.name
+        self.path, = self.call('CreateSession').unpack()
+        self.interface += '.Session'
+        self.call('Start')
+
+    def call(self, method, args=None):
+        return self.bus.call_sync(self.name, self.path, self.interface, method, args,
+                                  None, Gio.DBusCallFlags.NONE, 5000, None)
+
+    def key(self, keysym, pressed):
+        self.call('NotifyKeyboardKeysym', GLib.Variant('(ub)', (keysym, pressed)))
+
+    def chord(self, *keys):
+        for key in keys:
+            self.key(key, True)
+        for key in reversed(keys):
+            self.key(key, False)
+        time.sleep(.12)
+
+
+def run(root, kind, executable):
+    logs = root / 'logs'
+    logs.mkdir()
+    processes = []
+
+    def spawn(name, args, backend):
+        env = dict(os.environ, GDK_BACKEND=backend)
+        if backend == 'wayland':
+            env.pop('DISPLAY', None)  # No XWayland or accidental X11 clipboard backend.
+        else:
+            for key in ('WAYLAND_DISPLAY', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE'):
+                env.pop(key, None)
+        with (logs / name).open('w') as log:
+            proc = subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
+        processes.append(proc)
+        return proc
+
+    def peer_command(side, action, item, wait=True):
+        path = root / side
+        command = f'{action} {item}'
+        (path / 'next').write_text(command)
+        (path / 'next').replace(path / 'command')
+        if wait:
+            wait_for(f'{side} {command}', lambda: contents(path / 'done') == command)
+            print(f'{kind}: {side} verified {command}', flush=True)
+
+    seat = Seat()
+    try:
+        for side, backend in [('remote', 'x11'), ('local', 'wayland')]:
+            path = root / side
+            path.mkdir()
+            spawn(side, [sys.executable, __file__, '--peer', path], backend)
+        wait_for('GTK Wayland peer focus', lambda: contents(root / 'local/focus') == 'True')
+        spawn('server', ['/fixtures/clipboard-viewers/foss-rdp-server', '--listen', '127.0.0.1:0',
+                         '--capture-backend', 'x11', '--no-input', '--no-audio'], 'x11')
+        port = wait_for('server listen', lambda: re.search(
+            r'listening on 127\.0\.0\.1:(\d+)', contents(logs / 'server')))[1]
+        viewer = spawn('viewer', [executable, f'127.0.0.1:{port}'] if kind == 'cli'
+                       else [executable], 'wayland')
+
+        def focus(local):
+            wait_for('Wayland window focus', lambda: viewer.poll() is None
+                     and contents(root / 'local/focus') == str(local))
+
+        def switch(local):
+            seat.chord(Gdk.KEY_Alt_L, Gdk.KEY_Escape)
+            focus(local)
+
+        focus(False)
+        if kind == 'flutter':
+            time.sleep(1)
+            seat.chord(Gdk.KEY_Tab)
+            seat.chord(Gdk.KEY_Control_L, Gdk.KEY_a)
+            for char in '127.0.0.1':
+                seat.chord(ord(char))
+            seat.chord(Gdk.KEY_Tab)
+            seat.chord(Gdk.KEY_Control_L, Gdk.KEY_a)
+            for char in port:
+                seat.chord(ord(char))
+            seat.chord(Gdk.KEY_Return)
+
+        for fmt in ('text', 'png'):
+            switch(True)
+            peer_command('local', 'copy', f'local-{fmt}')
+            switch(False)
+            peer_command('remote', 'paste', f'local-{fmt}')
+            peer_command('remote', 'copy', f'remote-{fmt}')
+            # Poll with the viewer focused before switching to the paste target.
+            # Retry focus cycles if a clipboard poll races the switch.
+            peer_command('local', 'paste', f'remote-{fmt}', wait=False)
+            for _ in range(8):
+                time.sleep(.6)
+                switch(True)
+                time.sleep(.3)
+                if contents(root / 'local/done') == f'paste remote-{fmt}':
+                    break
+                switch(False)
+            else:
+                raise RuntimeError(f'{kind}: Wayland peer did not receive remote {fmt}')
+            print(f'{kind}: Wayland peer verified incoming {fmt}', flush=True)
+            switch(False)
+    except Exception:
+        for log in sorted(logs.iterdir()):
+            print(f'--- {log.name} ---\n{contents(log)[-3000:]}', file=sys.stderr)
+        raise
+    finally:
+        for proc in reversed(processes):
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGKILL)
+            proc.wait()
+        seat.call('Stop')
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == '--peer':
+        sys.exit(peer(Path(sys.argv[2])))
+    with tempfile.TemporaryDirectory(prefix='foss-gnome-viewer-') as directory:
+        run(Path(directory), *sys.argv[1:])

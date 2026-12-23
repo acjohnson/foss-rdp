@@ -111,6 +111,15 @@ if [[ "$mode" == gnome-portal ]]; then
     timeout --kill-after=5s 60s /usr/bin/python3 scripts/clipboard-ci/accept-gnome-portal-consent.py
     wait "$portal_job"
     cat "$XDG_RUNTIME_DIR/authorization.log"
+    bundle=/fixtures/clipboard-viewers/flutter
+    flutter_viewer=$(find "$bundle" -maxdepth 1 -type f -executable -print -quit)
+    test -n "$flutter_viewer"
+    for viewer in cli flutter; do
+        executable=/fixtures/clipboard-viewers/foss-rdp-client
+        if [[ "$viewer" == flutter ]]; then executable=$flutter_viewer; fi
+        timeout --kill-after=5s 100s xvfb-run -a -s '-screen 0 640x480x24 -noreset' \
+            /usr/bin/python3 scripts/clipboard-ci/test-gnome-viewers.py "$viewer" "$executable"
+    done
     exit 0
 fi
 if [[ "$mode" == gnome-bridge ]]; then
