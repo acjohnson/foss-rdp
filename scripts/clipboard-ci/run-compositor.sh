@@ -126,13 +126,14 @@ if [[ "$mode" == gnome-viewers ]]; then
     bundle=/fixtures/clipboard-viewers/flutter
     flutter_viewer=$(find "$bundle" -maxdepth 1 -type f -executable -print -quit)
     test -n "$flutter_viewer"
+    viewer_failed=0
     for viewer in cli flutter; do
         executable=/fixtures/clipboard-viewers/foss-rdp-client
         if [[ "$viewer" == flutter ]]; then executable=$flutter_viewer; fi
         timeout --kill-after=5s 100s xvfb-run -a -s '-screen 0 640x480x24 -noreset' \
-            /usr/bin/python3 scripts/clipboard-ci/test-gnome-viewers.py "$viewer" "$executable"
+            /usr/bin/python3 scripts/clipboard-ci/test-gnome-viewers.py "$viewer" "$executable" || viewer_failed=1
     done
-    exit 0
+    exit "$viewer_failed"
 fi
 if [[ "$mode" == gnome-bridge ]]; then
     bridge="$XDG_RUNTIME_DIR/foss-rdp-clipboard-${WAYLAND_DISPLAY}.sock"
