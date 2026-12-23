@@ -56,9 +56,10 @@ def peer(directory):
         clipboard = window.get_display().get_clipboard()
         pending = False
         previous = ''
+        last_offer = None
 
         def tick():
-            nonlocal previous, pending
+            nonlocal previous, pending, last_offer
             (directory / 'focus').write_text(str(window.is_active()))
             if pending or not (directory / 'command').exists():
                 return True
@@ -74,7 +75,11 @@ def peer(directory):
                 previous = command
                 (directory / 'done').write_text(command)
                 return True
-            if not all(clipboard.get_formats().contain_mime_type(mime) for mime in item):
+            formats_string = clipboard.get_formats().to_string()
+            if last_offer != (command, formats_string):
+                last_offer = (command, formats_string)
+                print(f'{command}: selection offers {formats_string}', flush=True)
+            if not all(clipboard.get_formats().contain_mime_type(mime) for mime in item if mime != PLAIN):
                 return True
             pending = True
             formats = iter(item.items())
@@ -88,6 +93,20 @@ def peer(directory):
                     pending = False
                     return
                 mime, expected = entry
+
+                if mime == PLAIN:
+                    def finish_text(source, result):
+                        nonlocal pending
+                        try:
+                            if source.read_text_finish(result) == expected.decode():
+                                read_next()
+                                return
+                        except GLib.Error:
+                            pass
+                        pending = False
+
+                    clipboard.read_text_async(None, finish_text)
+                    return
 
                 def finish(source, result):
                     nonlocal pending
@@ -183,6 +202,10 @@ def run(root, kind, executable):
     def peer_command(side, action, item, wait=True):
         path = root / side
         command = f'{action} {item}'
+        if side == 'local' and action == 'copy':
+            # Supply a recent real seat event before GTK claims the Wayland
+            # selection. Activation by itself need not grant that serial.
+            seat.chord(Gdk.KEY_space)
         (path / 'next').write_text(command)
         (path / 'next').replace(path / 'command')
         if wait:
