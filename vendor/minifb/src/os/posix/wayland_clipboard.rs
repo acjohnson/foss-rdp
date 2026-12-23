@@ -66,7 +66,8 @@ impl Selection {
                     let mime_types = mime_types.lock().ok()?;
                     let available = |mime: &str| mime_types.iter().any(|item| item == mime);
                     let plain = [PLAIN, "text/plain", "UTF8_STRING"]
-                        .into_iter()
+                        .iter()
+                        .copied()
                         .find(|mime| available(mime));
                     for (name, mime, limit) in [
                         (PLAIN, plain, LIMIT_TEXT),
