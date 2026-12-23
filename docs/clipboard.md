@@ -27,8 +27,8 @@ The X11 backend uses an in-process X11 selection owner and does not require
 `ext-data-control-v1` when allowed by the compositor, or the wlroots
 `wlr-data-control-unstable-v1` protocol where available. No `wl-copy` or
 `wl-paste` programs are needed. Compositors that expose neither usable
-protocol leave native clipboard sharing disabled unless the GNOME bridge is
-available; ScreenCast permission does not grant this access. Windows uses the
+protocol need another supported backend; ScreenCast permission alone does not
+grant clipboard access. Windows uses the
 Win32 clipboard directly and publishes PNG alongside a DIBV5 bitmap for
 compatible applications. Flutter desktop uses these same native backends when
 available. Android reads only while the viewer has focus; iOS reads only on
@@ -47,7 +47,15 @@ or require additional authorization.
 
 ## GNOME Wayland
 
-GNOME Wayland clipboard support without a Shell extension is not yet verified.
-The Shell bridge is a development test fixture, not part of the Linux release
-archives or a supported installation step. Without a supported clipboard backend,
-video and input still work, but clipboard synchronization is unavailable.
+The GNOME Wayland server can request clipboard access on its normal Remote
+Desktop portal session when remote control starts. The local desktop user must
+grant clipboard access in that dialog; ScreenCast consent alone is not enough.
+The server only reads or writes the clipboard while the live viewer has enabled
+clipboard synchronization. With `--no-input`, or if the portal denies clipboard
+access, this backend is unavailable. It does not install a Shell extension.
+
+Clean GNOME CI verifies HTML, plain text, and PNG transfer through the portal
+against an ordinary GTK Wayland app. The live-server TCP path and the separate
+GNOME viewer clipboard path still need end-to-end verification. The legacy
+Shell bridge remains a development fixture only and is not shipped in Linux
+release archives.

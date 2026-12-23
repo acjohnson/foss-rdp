@@ -85,10 +85,15 @@ pub fn create_input_injector_for_connection(
     if backend.is_none() && selected_backend(backend) == "wayland" {
         let monitor = connection.monitor.clone();
         select_connection_input(
-            super::wayland::open_input(connection.pixel_size),
+            super::wayland::open_input_with_clipboard(
+                connection.pixel_size,
+                connection.portal_clipboard,
+            ),
             || super::wayland_input_probe::probe_monitor(monitor.as_ref()),
             || super::wlroots_input::open(connection),
         )
+    } else if backend == Some("wayland") && connection.portal_clipboard {
+        super::wayland::open_input_with_clipboard(connection.pixel_size, true)
     } else {
         create_input_injector(backend)
     }
@@ -103,12 +108,14 @@ fn select_connection_input(
     match portal {
         Err(InputError::RemoteDesktopUnavailable(message)) => match probe() {
             Ok(ProbeResult::Candidate) => {
-                tracing::info!("RemoteDesktop portal unavailable; checking locally approved wlroots input");
+                tracing::info!(
+                    "RemoteDesktop portal unavailable; checking locally approved wlroots input"
+                );
                 fallback()
             }
-            Ok(ProbeResult::MissingProtocols) => Err(InputError::RemoteDesktopUnavailable(format!(
-                "{message}; required wlroots virtual-input protocols are not available"
-            ))),
+            Ok(ProbeResult::MissingProtocols) => Err(InputError::RemoteDesktopUnavailable(
+                format!("{message}; required wlroots virtual-input protocols are not available"),
+            )),
             Ok(ProbeResult::AmbiguousLayout) => Err(InputError::RemoteDesktopUnavailable(format!(
                 "{message}; wlroots input requires one seat and one output matching the captured monitor"
             ))),

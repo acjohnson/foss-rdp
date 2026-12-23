@@ -1132,18 +1132,27 @@ impl Drop for WaylandCapture {
 pub(crate) fn open_input(
     frame_size: Option<(u32, u32)>,
 ) -> Result<Box<dyn InputInjector>, InputError> {
-    open_input_session(frame_size, false, None)
+    open_input_session(frame_size, false, false, None)
+        .map(|input| Box::new(input) as Box<dyn InputInjector>)
+}
+
+pub(super) fn open_input_with_clipboard(
+    frame_size: Option<(u32, u32)>,
+    clipboard: bool,
+) -> Result<Box<dyn InputInjector>, InputError> {
+    open_input_session(frame_size, clipboard, false, None)
         .map(|input| Box::new(input) as Box<dyn InputInjector>)
 }
 
 fn open_input_session(
     frame_size: Option<(u32, u32)>,
+    request_clipboard: bool,
     require_clipboard: bool,
     parent: Option<&ashpd::WindowIdentifier>,
 ) -> Result<PortalInput, InputError> {
     use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
     let runtime = portal_runtime().map_err(input_failed)?;
-    let (portal, session, stream_id, portal_size, frame, watch) = runtime.block_on(async {
+    let result = runtime.block_on(async {
         use ashpd::desktop::screencast::{
             CursorMode, Screencast, SelectSourcesOptions, SourceType,
         };
@@ -1182,15 +1191,20 @@ fn open_input_session(
             )
             .await
             .map_err(input_failed)?;
-        if require_clipboard {
-            let clipboard = ashpd::desktop::clipboard::Clipboard::new()
-                .await
-                .map_err(input_failed)?;
-            clipboard
-                .request(&session, Default::default())
-                .await
-                .map_err(input_failed)?;
-        }
+        let clipboard = if request_clipboard {
+            let request = async {
+                let clipboard = ashpd::desktop::clipboard::Clipboard::new().await?;
+                clipboard.request(&session, Default::default()).await?;
+                Ok::<_, ashpd::Error>(clipboard)
+            };
+            match request.await {
+                Ok(clipboard) => Some(clipboard),
+                Err(error) if require_clipboard => return Err(input_failed(error)),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         let response = portal
             .start(&session, parent, Default::default())
             .await
@@ -1215,6 +1229,21 @@ fn open_input_session(
             frame_height = frame.1,
             "remote desktop input: portal box vs pointer space"
         );
+        let clipboard = if response.is_clipboard_enabled() && !require_clipboard {
+            if let Some(clipboard) = clipboard {
+                super::clipboard_portal::PortalClipboard::start(
+                    runtime,
+                    clipboard,
+                    Arc::clone(&session),
+                )
+                .await
+                .ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok::<_, InputError>((
             portal,
             session,
@@ -1222,8 +1251,10 @@ fn open_input_session(
             portal_size,
             frame,
             watch,
+            clipboard,
         ))
-    })?;
+    });
+    let (portal, session, stream_id, portal_size, frame, watch, clipboard) = result?;
     Ok(PortalInput {
         runtime,
         portal: PortalResource::new(runtime, portal),
@@ -1233,10 +1264,12 @@ fn open_input_session(
         frame,
         held: Vec::new(),
         watch,
+        clipboard,
     })
 }
 
 struct PortalInput {
+    clipboard: Option<super::clipboard_portal::PortalClipboard>,
     runtime: &'static Runtime,
     portal: PortalResource<ashpd::desktop::remote_desktop::RemoteDesktop>,
     session:
@@ -1295,6 +1328,12 @@ fn portal_position(coordinate: f32, size: f64) -> f64 {
 }
 
 impl InputInjector for PortalInput {
+    fn take_clipboard(&mut self) -> Option<crate::input::InputClipboard> {
+        self.clipboard
+            .take()
+            .map(|clipboard| Box::new(clipboard) as _)
+    }
+
     fn poll(&mut self) -> Result<(), InputError> {
         if self.watch.closed() {
             return Err(input_failed("control permission revoked"));
@@ -1826,7 +1865,8 @@ mod tests {
         };
 
         let Some(reader) = std::env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
-            open_input_session(None, true, None).expect("grant clipboard on RemoteDesktop session");
+            open_input_session(None, true, true, None)
+                .expect("grant clipboard on RemoteDesktop session");
             return;
         };
         let runtime_dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
@@ -1856,7 +1896,7 @@ mod tests {
         }
         let handle = std::fs::read_to_string(handle_file).expect("read Wayland parent handle");
         let parent = ashpd::WindowIdentifier::from(ashpd::WindowIdentifierType::Wayland(handle));
-        let input = match open_input_session(None, true, Some(&parent)) {
+        let input = match open_input_session(None, true, true, Some(&parent)) {
             Ok(input) => input,
             Err(error) => {
                 let _ = reader.kill();

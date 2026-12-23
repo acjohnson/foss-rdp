@@ -123,6 +123,14 @@ struct ServerClipboard(ClipboardBackend);
 impl foss_rdp_protocol::clipboard::ClipboardBackend for ServerClipboard {
     type Error = ();
 
+    fn set_active(&mut self, active: bool) {
+        self.0.set_active(active);
+    }
+
+    fn observes_changes_only(&self) -> bool {
+        self.0.observes_changes_only()
+    }
+
     fn read_text(&mut self) -> Result<Option<ClipboardText>, ()> {
         self.0.read_text()
     }
@@ -152,34 +160,125 @@ impl foss_rdp_protocol::clipboard::ClipboardBackend for ServerClipboard {
     }
 }
 
+// Keep the session's backend on the retained input job, while each transport
+// owns a fresh consent endpoint. Detaching a transport deactivates the worker.
+struct SharedPortalClipboard(Arc<std::sync::Mutex<Option<ClipboardBackend>>>);
+
+impl SharedPortalClipboard {
+    fn with<T>(
+        &self,
+        operation: impl FnOnce(&mut ClipboardBackend) -> Result<T, ()>,
+    ) -> Result<T, ()> {
+        operation(self.0.lock().map_err(|_| ())?.as_mut().ok_or(())?)
+    }
+}
+
+impl foss_rdp_protocol::clipboard::ClipboardBackend for SharedPortalClipboard {
+    type Error = ();
+
+    fn set_active(&mut self, active: bool) {
+        let _ = self.with(|backend| {
+            backend.set_active(active);
+            Ok(())
+        });
+    }
+
+    fn observes_changes_only(&self) -> bool {
+        self.with(|backend| Ok(backend.observes_changes_only()))
+            .unwrap_or(false)
+    }
+
+    fn read_text(&mut self) -> Result<Option<ClipboardText>, ()> {
+        self.with(|backend| backend.read_text())
+    }
+
+    fn write_text(&mut self, text: &ClipboardText) -> Result<(), ()> {
+        self.with(|backend| backend.write_text(text))
+    }
+
+    fn read_item(&mut self) -> Result<Option<TextItem>, ()> {
+        self.with(|backend| backend.read_item())
+    }
+
+    fn write_item(&mut self, item: &TextItem) -> Result<(), ()> {
+        self.with(|backend| backend.write_item(item))
+    }
+
+    fn supports_png(&self) -> bool {
+        self.with(|backend| Ok(backend.supports_png()))
+            .unwrap_or(false)
+    }
+
+    fn read_png(&mut self) -> Result<Option<Vec<u8>>, ()> {
+        self.with(|backend| backend.read_png())
+    }
+
+    fn write_png(&mut self, bytes: &[u8]) -> Result<bool, ()> {
+        self.with(|backend| backend.write_png(bytes))
+    }
+}
+
+impl Drop for SharedPortalClipboard {
+    fn drop(&mut self) {
+        let _ = self.with(|backend| {
+            backend.set_active(false);
+            Ok(())
+        });
+    }
+}
+
 async fn handle_client_with_leases(
     stream: TcpStream,
     config: Arc<cli::Config>,
     leases: Arc<SessionLeases>,
 ) -> Result<(), TransportError> {
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    let backend = matches!(
+    let allowed = matches!(
         env::var("FOSS_RDP_SERVER_CLIPBOARD").as_deref(),
         Ok("1") | Err(env::VarError::NotPresent)
-    )
-    .then(platform::clipboard::SystemClipboard::detect)
-    .flatten()
-    .map(|backend| Box::new(backend) as ClipboardBackend);
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let backend = allowed
+        .then(platform::clipboard::SystemClipboard::detect)
+        .flatten()
+        .map(|backend| Box::new(backend) as ClipboardBackend);
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     let backend = None;
-    handle_client_with_clipboard(stream, config, leases, backend).await
+    let portal_clipboard = cfg!(target_os = "linux")
+        && allowed
+        && backend.is_none()
+        && !config.no_input
+        && matches!(config.input_backend.as_deref(), None | Some("wayland"))
+        && env::var_os("WAYLAND_DISPLAY").is_some()
+        && env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+            desktop
+                .split(':')
+                .any(|name| name.eq_ignore_ascii_case("gnome"))
+        });
+    handle_client_with_clipboard_backend(stream, config, leases, backend, portal_clipboard).await
 }
 
+#[cfg(test)]
 async fn handle_client_with_clipboard(
     stream: TcpStream,
     config: Arc<cli::Config>,
     leases: Arc<SessionLeases>,
     backend: Option<ClipboardBackend>,
 ) -> Result<(), TransportError> {
+    handle_client_with_clipboard_backend(stream, config, leases, backend, false).await
+}
+
+async fn handle_client_with_clipboard_backend(
+    stream: TcpStream,
+    config: Arc<cli::Config>,
+    leases: Arc<SessionLeases>,
+    backend: Option<ClipboardBackend>,
+    portal_clipboard: bool,
+) -> Result<(), TransportError> {
     use foss_rdp_protocol::clipboard::{ClipboardEndpoint, CAPABILITY};
 
     // A backend is supplied only after server-side permission is granted.
     let mut clipboard = backend.map(|backend| ClipboardEndpoint::new(ServerClipboard(backend)));
+    let mut portal_consent = None;
     let mut image_receiver = clipboard_transfer::Receiver::default();
     let mut image_enabled = false;
     let mut image_baseline = None;
@@ -261,7 +360,7 @@ async fn handle_client_with_clipboard(
                     // Pairing/token authentication is planned (ARCHITECTURE.md §5).
                     auth_required: false,
                     resumption: resume_token.clone(),
-                    clipboard: clipboard.as_ref().map(|_| CAPABILITY.into()),
+                    clipboard: (clipboard.is_some() || portal_clipboard).then(|| CAPABILITY.into()),
                     audio: config
                         .audio_monitor
                         .as_ref()
@@ -319,7 +418,34 @@ async fn handle_client_with_clipboard(
                 }
                 continue;
             }
-            _ = clipboard_tick.tick(), if clipboard.is_some() && job.is_some() => {
+            _ = clipboard_tick.tick(), if (clipboard.is_some() || portal_clipboard) && job.is_some() => {
+                if portal_clipboard {
+                    let input_ready = input.as_ref().is_some_and(|worker| worker.ready.load(Ordering::Acquire));
+                    if !input_ready && clipboard.take().is_some() {
+                        image_enabled = false;
+                        image_receiver.reset();
+                        if out_tx.send(ServerMessage::ClipboardConsent { enabled: false, png: false }).await.is_err() {
+                            break Ok(());
+                        }
+                    }
+                    if clipboard.is_none() && input_ready {
+                        if let Some(backend) = input.as_ref().and_then(InputJob::clipboard) {
+                            let mut endpoint = ClipboardEndpoint::new(ServerClipboard(backend));
+                            if let Some(png) = portal_consent {
+                                endpoint.reset(Some(CAPABILITY));
+                                endpoint.set_local(true);
+                                endpoint.set_peer(true);
+                                let _ = endpoint.poll();
+                                image_enabled = png && endpoint.supports_png();
+                                image_baseline = None;
+                                if out_tx.send(ServerMessage::ClipboardConsent { enabled: true, png: image_enabled }).await.is_err() {
+                                    break Ok(());
+                                }
+                            }
+                            clipboard = Some(endpoint);
+                        }
+                    }
+                }
                 if let Some(endpoint) = clipboard.as_mut() {
                     if let Ok(Some(TextItem { text, html })) = endpoint.poll_item() {
                         if out_tx.send(ServerMessage::ClipboardUpdate { text, html }).await.is_err() {
@@ -368,6 +494,20 @@ async fn handle_client_with_clipboard(
         };
         match msg {
             ClientMessage::ClipboardConsent { enabled, png } => {
+                if portal_clipboard {
+                    portal_consent = (enabled && job.is_some()).then_some(png);
+                    if clipboard.is_none()
+                        && out_tx
+                            .send(ServerMessage::ClipboardConsent {
+                                enabled: false,
+                                png: false,
+                            })
+                            .await
+                            .is_err()
+                    {
+                        break Ok(());
+                    }
+                }
                 if let Some(endpoint) = clipboard.as_mut() {
                     let enabled = enabled && job.is_some();
                     image_receiver.reset();
@@ -532,6 +672,12 @@ async fn handle_client_with_clipboard(
                 }
             }
             ClientMessage::StopStream => {
+                portal_consent = None;
+                if portal_clipboard {
+                    clipboard = None;
+                    image_enabled = false;
+                    image_receiver.reset();
+                }
                 if let Some(endpoint) = clipboard.as_mut() {
                     image_enabled = false;
                     image_receiver.reset();
@@ -569,6 +715,7 @@ async fn handle_client_with_clipboard(
                                 cancelled: Arc::clone(&stream.input_cancel),
                                 monitor: stream.monitor.clone(),
                                 pixel_size: Some(stream.pixel_size),
+                                portal_clipboard,
                             },
                         )
                     });
@@ -621,6 +768,9 @@ async fn handle_client_with_clipboard(
     // remain live after the connection has gone away.
     audio.stop();
     let mut writer_joined = false;
+    if let Some(endpoint) = clipboard.as_mut() {
+        endpoint.reset(None);
+    }
     if unexpected_loss && resumable && !input_disabled {
         if let Some(active) = job.as_ref() {
             active.detach();
@@ -653,6 +803,7 @@ async fn handle_client_with_clipboard(
             }
         }
     }
+    drop(clipboard);
     drop(input.take());
     stop_stream(&mut job).await;
     drop(out_tx);
@@ -935,6 +1086,7 @@ struct InputJob {
     sender: std::sync::mpsc::SyncSender<InputEvent>,
     cancel: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
+    clipboard: Arc<std::sync::Mutex<Option<ClipboardBackend>>>,
     // 0 running, 1 pause requested, 2 release acknowledged, 3 unsafe/ended.
     suspension: Arc<AtomicU8>,
     // Dropping this handle detaches the blocking task. A portal request can
@@ -943,6 +1095,11 @@ struct InputJob {
 }
 
 impl InputJob {
+    fn clipboard(&self) -> Option<ClipboardBackend> {
+        self.clipboard.lock().ok()?.as_ref()?;
+        Some(Box::new(SharedPortalClipboard(Arc::clone(&self.clipboard))))
+    }
+
     async fn pause(&self) -> bool {
         if !self.ready.load(Ordering::Acquire) {
             return false;
@@ -1046,6 +1203,8 @@ fn start_input_worker_with(
     let ready = Arc::new(AtomicBool::new(false));
     let worker_cancel = Arc::clone(&cancel);
     let worker_ready = Arc::clone(&ready);
+    let clipboard = Arc::new(std::sync::Mutex::new(None));
+    let worker_clipboard = Arc::clone(&clipboard);
     let suspension = Arc::new(AtomicU8::new(0));
     let worker_suspension = Arc::clone(&suspension);
     let handle = tokio::task::spawn_blocking(move || {
@@ -1067,7 +1226,9 @@ fn start_input_worker_with(
         let mut injector = match create(Arc::clone(&worker_cancel)) {
             Ok(injector) => injector,
             Err(err) => {
-                warn!("input backend unavailable: {err}; remote input is disabled for this stream, but video can continue");
+                warn!(
+                    "input backend unavailable: {err}; remote input is disabled for this stream, but video can continue"
+                );
                 return;
             }
         };
@@ -1077,6 +1238,9 @@ fn start_input_worker_with(
         info!(backend = injector.backend_name(), "input backend ready");
         #[cfg(test)]
         INPUT_WORKER_READY_COUNT.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut clipboard) = worker_clipboard.lock() {
+            *clipboard = injector.take_clipboard();
+        }
         worker_ready.store(true, Ordering::Release);
         let mut inject_failure_streak: u32 = 0;
         let mut pending: Option<InputEvent> = None;
@@ -1146,7 +1310,9 @@ fn start_input_worker_with(
                                 continue;
                             }
                             _ => {
-                                warn!("input injection failed; disabling input for this stream: {err}");
+                                warn!(
+                                    "input injection failed; disabling input for this stream: {err}"
+                                );
                                 break;
                             }
                         }
@@ -1164,6 +1330,9 @@ fn start_input_worker_with(
         }
         let _ = injector.release_all();
         worker_ready.store(false, Ordering::Release);
+        if let Ok(mut clipboard) = worker_clipboard.lock() {
+            *clipboard = None;
+        }
         worker_suspension.store(3, Ordering::Release);
         worker_cancel.store(true, Ordering::Release);
         // `injector` drops here, not on an async runtime worker.
@@ -1172,6 +1341,7 @@ fn start_input_worker_with(
         sender,
         cancel,
         ready,
+        clipboard,
         suspension,
         _handle: handle,
     }
@@ -1234,7 +1404,7 @@ fn stream_loop(
                 Ok(Some(frame))
                     if (frame.pixels.width, frame.pixels.height) != initial_dimensions =>
                 {
-                    break
+                    break;
                 }
                 Err(_) => break,
                 _ => {}

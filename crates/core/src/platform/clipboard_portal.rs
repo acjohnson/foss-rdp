@@ -177,3 +177,192 @@ mod tests {
         );
     }
 }
+
+use ashpd::desktop::clipboard::SetSelectionOptions;
+use ashpd::zvariant::serialized::Context;
+use ashpd::zvariant::{to_bytes, LE};
+use foss_rdp_protocol::clipboard::ClipboardBackend;
+use futures_util::StreamExt;
+use std::sync::{Arc, Mutex};
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
+
+type Offer = Vec<(&'static str, Vec<u8>)>;
+
+#[derive(Default)]
+struct State {
+    generation: u64,
+    active: bool,
+    text: Option<TextItem>,
+    png: Option<Vec<u8>>,
+}
+
+pub(super) struct PortalClipboard {
+    state: Arc<Mutex<State>>,
+    commands: mpsc::Sender<(u64, Offer)>,
+    worker: AbortHandle,
+}
+
+impl PortalClipboard {
+    pub(super) async fn start(
+        runtime: &Runtime,
+        clipboard: Clipboard,
+        session: Arc<Session<RemoteDesktop>>,
+    ) -> Result<Self, ()> {
+        let context = Context::new_dbus(LE, 0);
+        let path = to_bytes(context, session.as_ref()).map_err(|_| ())?;
+        let state = Arc::new(Mutex::new(State::default()));
+        let shared = Arc::clone(&state);
+        let (commands, mut incoming) = mpsc::channel::<(u64, Offer)>(1);
+        let worker = runtime.spawn(async move {
+            let Ok(owners) = clipboard.receive_selection_owner_changed::<RemoteDesktop>().await else {
+                return;
+            };
+            let Ok(transfers) = clipboard.receive_selection_transfer::<RemoteDesktop>().await else {
+                return;
+            };
+            futures_util::pin_mut!(owners, transfers);
+            let current_session = |candidate: &Session<RemoteDesktop>| {
+                to_bytes(context, candidate).is_ok_and(|candidate| candidate.bytes() == path.bytes())
+            };
+            let mut offer: Option<(u64, Offer)> = None;
+            loop {
+                tokio::select! {
+                    command = incoming.recv() => {
+                        let Some((generation, data)) = command else { break };
+                        if !is_current(&shared, generation) {
+                            continue;
+                        }
+                        let formats: Vec<_> = data.iter().map(|(mime, _)| *mime).collect();
+                        let options = SetSelectionOptions::default().set_mime_types(&formats);
+                        if matches!(tokio::time::timeout(DEADLINE, clipboard.set_selection(&session, options)).await, Ok(Ok(()))) {
+                            offer = Some((generation, data));
+                        }
+                    }
+                    owner = owners.next() => {
+                        let Some((source, owner)) = owner else { break };
+                        if !current_session(&source) || owner.session_is_owner() != Some(false) {
+                            continue;
+                        }
+                        let generation = shared.lock().ok().and_then(|state| state.active.then_some(state.generation));
+                        if let Some(generation) = generation {
+                            let text = read_item(&clipboard, &session, owner.mime_types()).await;
+                            let png = read_png(&clipboard, &session, owner.mime_types()).await;
+                            if let Ok(mut state) = shared.lock() {
+                                if state.active && state.generation == generation {
+                                    state.text = text.ok().flatten();
+                                    state.png = png.ok().flatten();
+                                }
+                            }
+                        }
+                    }
+                    transfer = transfers.next() => {
+                        let Some((target, mime, serial)) = transfer else { break };
+                        if !current_session(&target) {
+                            continue;
+                        }
+                        let payload = offer.as_ref().and_then(|(generation, data)| {
+                            is_current(&shared, *generation)
+                                .then(|| data.iter().find(|(format, _)| *format == mime))
+                                .flatten().map(|(_, bytes)| bytes.as_slice())
+                        });
+                        if let Some(bytes) = payload {
+                            let _ = write_selection(&clipboard, &session, serial, bytes).await;
+                        } else {
+                            let _ = tokio::time::timeout(DEADLINE, clipboard.selection_write_done(&session, serial, false)).await;
+                        }
+                    }
+                }
+            }
+            if let Ok(mut state) = shared.lock() {
+                *state = State::default();
+            }
+        });
+        Ok(Self {
+            state,
+            commands,
+            worker: worker.abort_handle(),
+        })
+    }
+
+    fn offer(&self, offer: Offer) -> Result<(), ()> {
+        let mut state = self.state.lock().map_err(|_| ())?;
+        if !state.active {
+            return Err(());
+        }
+        self.commands
+            .try_send((state.generation, offer))
+            .map_err(|_| ())?;
+        state.text = None;
+        state.png = None;
+        Ok(())
+    }
+}
+
+fn is_current(shared: &Mutex<State>, generation: u64) -> bool {
+    shared
+        .lock()
+        .is_ok_and(|state| state.active && state.generation == generation)
+}
+
+impl Drop for PortalClipboard {
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
+}
+
+impl ClipboardBackend for PortalClipboard {
+    type Error = ();
+
+    fn set_active(&mut self, active: bool) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.active != active {
+                *state = State {
+                    active,
+                    generation: state.generation.wrapping_add(1),
+                    ..State::default()
+                };
+            }
+        }
+    }
+
+    fn observes_changes_only(&self) -> bool {
+        true
+    }
+
+    fn read_text(&mut self) -> Result<Option<ClipboardText>, ()> {
+        self.read_item().map(|item| item.map(|item| item.text))
+    }
+
+    fn write_text(&mut self, text: &ClipboardText) -> Result<(), ()> {
+        self.write_item(&text.clone().into())
+    }
+
+    fn read_item(&mut self) -> Result<Option<TextItem>, ()> {
+        Ok(self.state.lock().map_err(|_| ())?.text.clone())
+    }
+
+    fn write_item(&mut self, item: &TextItem) -> Result<(), ()> {
+        let mut offer = vec![(TEXT, String::from(item.text.clone()).into_bytes())];
+        if let Some(html) = &item.html {
+            if let Ok(html) = sanitize_fragment(&String::from(html.clone())) {
+                offer.push((HTML, html.into_bytes()));
+            }
+        }
+        self.offer(offer)
+    }
+
+    fn supports_png(&self) -> bool {
+        true
+    }
+
+    fn read_png(&mut self) -> Result<Option<Vec<u8>>, ()> {
+        Ok(self.state.lock().map_err(|_| ())?.png.clone())
+    }
+
+    fn write_png(&mut self, bytes: &[u8]) -> Result<bool, ()> {
+        decode_clipboard_png(bytes).map_err(|_| ())?;
+        self.offer(vec![(PNG, bytes.to_vec())]).map(|()| true)
+    }
+}

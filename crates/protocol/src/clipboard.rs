@@ -156,6 +156,14 @@ pub struct ClipboardEndpoint<B> {
 pub trait ClipboardBackend {
     type Error;
 
+    fn set_active(&mut self, _active: bool) {}
+
+    /// True only for a backend that reports new ownership notifications
+    /// after activation rather than sampling the preexisting selection.
+    fn observes_changes_only(&self) -> bool {
+        false
+    }
+
     fn read_text(&mut self) -> Result<Option<ClipboardText>, Self::Error>;
     fn write_text(&mut self, text: &ClipboardText) -> Result<(), Self::Error>;
     fn supports_png(&self) -> bool {
@@ -190,15 +198,18 @@ impl<B: ClipboardBackend> ClipboardEndpoint<B> {
     /// Begin a stream, or end it with `None`. Both operations clear consent
     /// and the cached clipboard text, even on the same connection.
     pub fn reset(&mut self, capability: Option<&str>) {
+        self.backend.set_active(false);
         self.sync.negotiate(capability);
     }
 
     pub fn set_local(&mut self, enabled: bool) {
         self.sync.set_local(enabled);
+        self.backend.set_active(self.sync.can_transfer());
     }
 
     pub fn set_peer(&mut self, enabled: bool) {
         self.sync.set_peer(enabled);
+        self.backend.set_active(self.sync.can_transfer());
     }
 
     pub fn poll(&mut self) -> Result<Option<ClipboardText>, B::Error> {
@@ -229,10 +240,14 @@ impl<B: ClipboardBackend> ClipboardEndpoint<B> {
         if !self.sync.can_transfer() {
             return Ok(None);
         }
-        Ok(self
-            .backend
-            .read_item()?
-            .and_then(|item| self.sync.observe_item(item)))
+        let Some(item) = self.backend.read_item()? else {
+            return Ok(None);
+        };
+        if self.backend.observes_changes_only() && self.sync.baseline.is_none() {
+            self.sync.record_remote_item(item.clone());
+            return Ok(Some(item));
+        }
+        Ok(self.sync.observe_item(item))
     }
 
     pub fn receive(&mut self, text: ClipboardText) -> Result<bool, B::Error> {
@@ -259,16 +274,23 @@ mod tests {
             text: ClipboardText,
             reads: usize,
             writes: usize,
+            active: bool,
         }
         impl ClipboardBackend for Memory {
             type Error = std::convert::Infallible;
 
+            fn set_active(&mut self, active: bool) {
+                self.active = active;
+            }
+
             fn read_text(&mut self) -> Result<Option<ClipboardText>, Self::Error> {
+                assert!(self.active);
                 self.reads += 1;
                 Ok(Some(self.text.clone()))
             }
 
             fn write_text(&mut self, text: &ClipboardText) -> Result<(), Self::Error> {
+                assert!(self.active);
                 self.writes += 1;
                 self.text = text.clone();
                 Ok(())
@@ -280,6 +302,7 @@ mod tests {
                 text: text(initial),
                 reads: 0,
                 writes: 0,
+                active: false,
             })
         };
         let mut client = endpoint("client secret");
@@ -290,7 +313,9 @@ mod tests {
             assert_eq!(side.poll().unwrap(), None);
             assert!(!side.receive(text("unsolicited")).unwrap());
             assert_eq!((side.backend.reads, side.backend.writes), (0, 0));
+            assert!(!side.backend.active);
             side.set_peer(true);
+            assert!(side.backend.active);
             assert_eq!(side.poll().unwrap(), None);
         }
         client.backend.text = text("client copy");
@@ -302,6 +327,7 @@ mod tests {
         assert_eq!(client.backend.text, text("server copy"));
         assert_eq!(client.poll().unwrap(), None);
         server.reset(None);
+        assert!(!server.backend.active);
         assert!(!server.receive(text("late update")).unwrap());
         assert_eq!(server.backend.text, text("server copy"));
     }

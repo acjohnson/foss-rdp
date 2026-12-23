@@ -402,13 +402,13 @@ fn open_with_approval(
         ControlApproval::Denied => {
             return Err(InputError::PermissionDenied(
                 "local control approval denied".into(),
-            ))
+            ));
         }
         ControlApproval::Cancelled => return Err(failed("input connection cancelled")),
         ControlApproval::TimedOut => {
             return Err(InputError::PermissionDenied(
                 "local control approval timed out".into(),
-            ))
+            ));
         }
     }
     // Recheck pending changes and cancellation before creating virtual devices.
@@ -699,6 +699,7 @@ mod tests {
                 mapping_id: None,
             }),
             pixel_size: None,
+            portal_clipboard: false,
         }
     }
 
