@@ -39,6 +39,7 @@ ITEMS = {
     'local-text': {PLAIN: 'Viewer 📝'.encode(), HTML: '<b>Viewer 📝</b>'.encode()},
     'remote-text': {PLAIN: 'Server 📝'.encode(), HTML: '<i>Server 📝</i>'.encode()},
     'local-png': {PNG: png(2, 1, [[33, 44, 55, 0, 100, 110, 120, 128]])},
+    'focused-png': {PNG: png(2, 2, [[9, 8, 7, 6, 5, 4, 3, 2], [80, 70, 60, 255, 11, 22, 33, 0]])},
     'remote-png': {PNG: png(1, 2, [[120, 30, 250, 255], [255, 50, 10, 77]])},
 }
 
@@ -309,6 +310,28 @@ def run(root, kind, executable):
                 raise RuntimeError(f'{kind}: Wayland peer did not receive remote {fmt}')
             print(f'{kind}: Wayland peer verified incoming {fmt}', flush=True)
             switch(False)
+
+        # Publish another, distinct PNG with the viewer already focused. Wait
+        # for Mutter to report the offer before switching away to paste it.
+        # The focus epoch proves the window never lost focus in between.
+        runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+        publication = runtime / 'foss-rdp-png-publication'
+        focus_state = runtime / 'foss-rdp-focus-state'
+        focused = wait_for('viewer has compositor focus', lambda: (
+            state if (state := contents(focus_state)).endswith(f' {viewer.pid}') else None))
+        previous = contents(publication)
+        peer_command('remote', 'copy', 'focused-png')
+
+        def published_without_refocus():
+            if contents(focus_state) != focused:
+                raise RuntimeError(f'{kind}: viewer lost focus before publishing PNG')
+            current = contents(publication)
+            return current != previous and current.partition(' ')[2] == focused
+
+        wait_for(f'{kind} continuously focused PNG publication', published_without_refocus)
+        switch(True)
+        peer_command('local', 'paste', 'focused-png')
+        print(f'{kind}: verified exact PNG delivered without refocusing viewer', flush=True)
     except Exception:
         for log in sorted(logs.iterdir()):
             print(f'--- {log.name} ---\n{contents(log)[-3000:]}', file=sys.stderr)
