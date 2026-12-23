@@ -36,6 +36,14 @@ JSON
         command=(gnome-shell --headless --wayland --virtual-monitor 1280x800)
         mode=gnome-portal
         ;;
+    gnome-viewers)
+        export XDG_CURRENT_DESKTOP=GNOME
+        export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data"
+        dbus-update-activation-environment XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+        command=(gnome-shell --headless --wayland --virtual-monitor 1280x800
+            --automation-script "$PWD/scripts/clipboard-ci/gnome-viewer-focus.js")
+        mode=gnome-viewers
+        ;;
     gnome-bridge)
         export XDG_CURRENT_DESKTOP=GNOME
         export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data"
@@ -111,6 +119,10 @@ if [[ "$mode" == gnome-portal ]]; then
     timeout --kill-after=5s 60s /usr/bin/python3 scripts/clipboard-ci/accept-gnome-portal-consent.py
     wait "$portal_job"
     cat "$XDG_RUNTIME_DIR/authorization.log"
+    exit 0
+fi
+if [[ "$mode" == gnome-viewers ]]; then
+    dbus-update-activation-environment WAYLAND_DISPLAY
     bundle=/fixtures/clipboard-viewers/flutter
     flutter_viewer=$(find "$bundle" -maxdepth 1 -type f -executable -print -quit)
     test -n "$flutter_viewer"

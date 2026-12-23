@@ -14,6 +14,7 @@ from pathlib import Path
 import gi
 
 gi.require_version('Gtk', '4.0')
+gi.require_version('Gdk', '4.0')
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 
@@ -150,14 +151,6 @@ class Seat:
     def key(self, keysym, pressed):
         self.call('NotifyKeyboardKeysym', GLib.Variant('(ub)', (keysym, pressed)))
 
-    def click_center(self):
-        self.call('NotifyPointerMotionRelative', GLib.Variant('(dd)', (-2000., -2000.)))
-        time.sleep(.1)
-        self.call('NotifyPointerMotionRelative', GLib.Variant('(dd)', (640., 400.)))
-        time.sleep(.1)
-        for pressed in (True, False):
-            self.call('NotifyPointerButton', GLib.Variant('(ib)', (272, pressed)))
-
     def chord(self, *keys):
         for key in keys:
             self.key(key, True)
@@ -194,13 +187,22 @@ def run(root, kind, executable):
 
     seat = Seat()
     try:
+        peers = {}
         for side, backend in [('remote', 'x11'), ('local', 'wayland')]:
             path = root / side
             path.mkdir()
-            spawn(side, [sys.executable, __file__, '--peer', path], backend)
-        wait_for('GTK Wayland peer map', lambda: contents(root / 'local/focus'))
-        seat.click_center()
-        wait_for('GTK Wayland peer focus', lambda: contents(root / 'local/focus') == 'True')
+            peers[side] = spawn(side, [sys.executable, __file__, '--peer', path], backend)
+
+        def activate(proc, local):
+            request = Path(os.environ['XDG_RUNTIME_DIR']) / 'foss-rdp-focus-window'
+            pending = request.with_suffix('.tmp')
+            pending.write_text(str(proc.pid))
+            pending.replace(request)
+            wait_for('Shell window activation', lambda: not request.exists())
+            wait_for('Wayland keyboard focus', lambda: proc.poll() is None
+                     and contents(root / 'local/focus') == str(local))
+
+        activate(peers['local'], True)
         peer_command('local', 'copy', 'baseline')
         spawn('server', ['/fixtures/clipboard-viewers/foss-rdp-server', '--listen', '127.0.0.1:0',
                          '--capture-backend', 'x11', '--no-input', '--no-audio'], 'x11')
@@ -209,15 +211,10 @@ def run(root, kind, executable):
         viewer = spawn('viewer', [executable, f'127.0.0.1:{port}'] if kind == 'cli'
                        else [executable], 'wayland')
 
-        def focus(local):
-            wait_for('Wayland window focus', lambda: viewer.poll() is None
-                     and contents(root / 'local/focus') == str(local))
-
         def switch(local):
-            seat.chord(Gdk.KEY_Alt_L, Gdk.KEY_Escape)
-            focus(local)
+            activate(peers['local'] if local else viewer, local)
 
-        focus(False)
+        switch(False)
         if kind == 'flutter':
             time.sleep(1)
             seat.chord(Gdk.KEY_Tab)

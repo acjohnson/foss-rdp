@@ -98,7 +98,8 @@ jobs:
                 if [[ -d /run/systemd/seats ]]; then rmdir /run/systemd/seats; fi
                 dpkg-query -W gnome-shell
                 if [[ "$DESKTOP" == gnome-portal ]]; then
-                  exec runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome-portal
+                  runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome-portal
+                  exec runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome-viewers
                 fi
                 runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome
                 exec runuser -u tester -- dbus-run-session -- bash scripts/clipboard-ci/run-compositor.sh gnome-bridge
