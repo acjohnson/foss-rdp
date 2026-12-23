@@ -57,6 +57,7 @@ def peer(directory):
         pending = False
         previous = ''
         last_offer = None
+        last_diagnostic = None
 
         def tick():
             nonlocal previous, pending, last_offer
@@ -94,15 +95,24 @@ def peer(directory):
                     return
                 mime, expected = entry
 
+                def record(message):
+                    nonlocal last_diagnostic
+                    key = (command, message)
+                    if key != last_diagnostic:
+                        print(f'{command}: {message}', flush=True)
+                        last_diagnostic = key
+
                 if mime == PLAIN:
                     def finish_text(source, result):
                         nonlocal pending
                         try:
-                            if source.read_text_finish(result) == expected.decode():
+                            actual = source.read_text_finish(result)
+                            if actual == expected.decode():
                                 read_next()
                                 return
-                        except GLib.Error:
-                            pass
+                            record(f'plain text mismatch: {actual!r}')
+                        except GLib.Error as err:
+                            record(f'plain text error: {err}')
                         pending = False
 
                     clipboard.read_text_async(None, finish_text)
@@ -112,20 +122,36 @@ def peer(directory):
                     nonlocal pending
                     try:
                         stream, actual = source.read_finish(result)
-                        data = bytearray()
-                        while len(data) <= len(expected):
-                            chunk = stream.read_bytes(len(expected) + 1 - len(data), None).get_data()
-                            if not chunk:
-                                break
-                            data.extend(chunk)
-                        # Exact PNG equality includes IHDR dimensions and every RGBA byte,
-                        # including RGB values under transparent pixels.
-                        if actual == mime and data == expected:
+                    except GLib.Error as err:
+                        record(f'{mime} open error: {err}')
+                        pending = False
+                        return
+                    data = bytearray()
+
+                    def read_chunk(stream, result):
+                        nonlocal pending
+                        try:
+                            chunk = stream.read_bytes_finish(result).get_data()
+                        except GLib.Error as err:
+                            record(f'{mime} read error: {err}')
+                            pending = False
+                            return
+                        data.extend(chunk)
+                        if chunk and len(data) <= len(expected):
+                            read_more()
+                        elif actual == mime and data == expected:
+                            # Exact PNG equality includes dimensions and raw
+                            # RGBA, including color under transparent pixels.
                             read_next()
                         else:
+                            record(f'{mime} mismatch: {actual} {bytes(data)!r}')
                             pending = False
-                    except GLib.Error:
-                        pending = False
+
+                    def read_more():
+                        stream.read_bytes_async(len(expected) + 1 - len(data),
+                                                GLib.PRIORITY_DEFAULT, None, read_chunk)
+
+                    read_more()
 
                 clipboard.read_async([mime], GLib.PRIORITY_DEFAULT, None, finish)
 
