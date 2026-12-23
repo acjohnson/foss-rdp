@@ -40,7 +40,7 @@ JSON
         export XDG_CURRENT_DESKTOP=GNOME
         export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data"
         dbus-update-activation-environment XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
-        command=(gnome-shell --headless --wayland --virtual-monitor 1280x800
+        command=(env WAYLAND_DEBUG=server gnome-shell --headless --wayland --virtual-monitor 1280x800
             --automation-script "$PWD/scripts/clipboard-ci/gnome-viewer-focus.js")
         mode=gnome-viewers
         ;;
@@ -72,6 +72,14 @@ cleanup() {
                 tail -n 20 "$XDG_RUNTIME_DIR/$log.log" >&2
             fi
         done
+        if [[ "$mode" == gnome-viewers ]]; then
+            protocol=$(grep -E '(wl_data_(source|offer).*image/png|wl_data_device.*set_selection|wl_keyboard.*enter)' \
+                "$XDG_RUNTIME_DIR/compositor.log" | tail -55 || true)
+            protocol=${protocol//'%'/'%25'}
+            protocol=${protocol//$'\r'/'%0D'}
+            protocol=${protocol//$'\n'/'%0A'}
+            printf '::error title=GNOME viewer selection trace::%s\n' "$protocol"
+        fi
         tail -n 15 "$XDG_RUNTIME_DIR/compositor.log" >&2
         grep -E "Foss RDP clipboard:|Extension foss-rdp-clipboard" "$XDG_RUNTIME_DIR/compositor.log" | tail -6 >&2 || true
         if [[ -f "$XDG_RUNTIME_DIR/authorization.log" ]]; then
