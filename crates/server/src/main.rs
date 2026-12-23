@@ -2678,6 +2678,211 @@ mod clipboard_test {
         .expect("clipboard capability check timed out");
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires clean GNOME Wayland, a real Clipboard portal and Xvfb video"]
+    async fn production_server_syncs_gnome_portal_clipboard_over_tcp() {
+        use foss_rdp_protocol::clipboard_png::{
+            decode_clipboard_png, encode_clipboard_png, RgbaImage,
+        };
+        let Some(reader) = env::var_os("FOSS_RDP_GNOME_CLIPBOARD_READER") else {
+            return;
+        };
+        let runtime_dir = std::path::PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap());
+        assert!(platform::clipboard::SystemClipboard::detect().is_none());
+        let png = encode_clipboard_png(&RgbaImage {
+            width: 1,
+            height: 2,
+            rgba: vec![12, 24, 36, 128, 48, 60, 72, 255],
+        })
+        .unwrap();
+        std::fs::write(runtime_dir.join("foss-rdp-clipboard-out.png"), &png).unwrap();
+        let mut reader = std::process::Command::new("/usr/bin/python3")
+            .arg(reader)
+            .env("FOSS_RDP_GNOME_CLIPBOARD_LIVE", "1")
+            .env("GDK_BACKEND", "wayland")
+            .spawn()
+            .expect("start independent GTK copy/paste peer");
+        let exchange = tokio::time::timeout(Duration::from_secs(55), async {
+            let handle = runtime_dir.join("foss-rdp-clipboard-reader-handle");
+            while !handle.exists() {
+                assert!(
+                    reader.try_wait().unwrap().is_none(),
+                    "GTK peer exited before mapping"
+                );
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let cli::Action::Run(config) = cli::parse_args(
+                    [
+                        "--fps",
+                        "10",
+                        "--capture-backend",
+                        "x11",
+                        "--input-backend",
+                        "wayland",
+                    ]
+                    .into_iter()
+                    .map(str::to_owned),
+                    |_| None,
+                )
+                .unwrap() else {
+                    panic!("expected server configuration")
+                };
+                handle_client(stream, Arc::new(config)).await.unwrap();
+            });
+            let mut client = FramedConnection::connect(&address).await.unwrap();
+            client
+                .send(&ClientMessage::Hello {
+                    version: PROTOCOL_VERSION,
+                    client_name: "live-gnome-clipboard-test".into(),
+                })
+                .await
+                .unwrap();
+            assert!(
+                matches!(client.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::Hello { clipboard: Some(capability), .. })
+                    if capability == foss_rdp_protocol::clipboard::CAPABILITY)
+            );
+            client
+                .send(&ClientMessage::StartStream { display: 0 })
+                .await
+                .unwrap();
+            loop {
+                match client
+                    .recv_message::<ServerMessage>()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    ServerMessage::StreamStarted { .. } => break,
+                    ServerMessage::Error { message } => panic!("start stream: {message}"),
+                    _ => {}
+                }
+            }
+            client
+                .send(&ClientMessage::ClipboardConsent {
+                    enabled: true,
+                    png: true,
+                })
+                .await
+                .unwrap();
+            client
+                .send(&ClientMessage::Input {
+                    event: InputEvent::PointerMove { x: 0.5, y: 0.5 },
+                })
+                .await
+                .unwrap();
+            loop {
+                match client
+                    .recv_message::<ServerMessage>()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    ServerMessage::ClipboardConsent {
+                        enabled: true,
+                        png: true,
+                    } => break,
+                    ServerMessage::ClipboardUpdate { .. }
+                    | ServerMessage::ClipboardImage { .. } => {
+                        panic!("clipboard exported before consent was acknowledged");
+                    }
+                    _ => {}
+                }
+            }
+            eprintln!("Live GNOME server granted clipboard consent");
+            client
+                .send(&ClientMessage::ClipboardUpdate {
+                    text: text("Portal clipboard"),
+                    html: Some(text("<b>Portal clipboard</b>")),
+                })
+                .await
+                .unwrap();
+            loop {
+                if let ServerMessage::ClipboardUpdate { text: plain, html } = client
+                    .recv_message::<ServerMessage>()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    assert_eq!(plain, text("GTK clipboard"));
+                    assert_eq!(html, Some(text("<i>GTK clipboard</i>")));
+                    break;
+                }
+            }
+            eprintln!("Live GNOME server verified reverse HTML and plain text");
+            for transfer in clipboard_transfer::outgoing(1, &[(Format::Png, &png)]).unwrap() {
+                client
+                    .send(&ClientMessage::ClipboardImage { transfer })
+                    .await
+                    .unwrap();
+            }
+            let mut receiver = clipboard_transfer::Receiver::default();
+            loop {
+                if let ServerMessage::ClipboardImage { transfer } = client
+                    .recv_message::<ServerMessage>()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    if let Some(item) = receiver.receive(transfer).unwrap() {
+                        let image = decode_clipboard_png(&item.into_png().unwrap()).unwrap();
+                        assert_eq!((image.width, image.height), (2, 1));
+                        assert_eq!(image.rgba, [33, 44, 55, 0, 100, 110, 120, 128]);
+                        break;
+                    }
+                }
+            }
+            eprintln!("Live GNOME server verified reverse PNG dimensions and RGBA");
+            std::fs::write(runtime_dir.join("foss-rdp-clipboard-reverse-verified"), []).unwrap();
+            client
+                .send(&ClientMessage::ClipboardConsent {
+                    enabled: false,
+                    png: false,
+                })
+                .await
+                .unwrap();
+            loop {
+                match client
+                    .recv_message::<ServerMessage>()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    ServerMessage::ClipboardConsent {
+                        enabled: false,
+                        png: false,
+                    } => break,
+                    ServerMessage::ClipboardUpdate { .. }
+                    | ServerMessage::ClipboardImage { .. } => {
+                        panic!("unexpected clipboard data after round trip");
+                    }
+                    _ => {}
+                }
+            }
+            client.send(&ClientMessage::Bye).await.unwrap();
+            while let Some(message) = client.recv_message::<ServerMessage>().await.unwrap() {
+                if matches!(message, ServerMessage::Bye) {
+                    break;
+                }
+            }
+            server.await.unwrap();
+            while reader.try_wait().unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await;
+        if exchange.is_err() {
+            let _ = reader.kill();
+        }
+        let status = reader.wait().unwrap();
+        exchange.expect("live GNOME portal clipboard exchange timed out");
+        assert!(status.success(), "GTK clipboard peer failed: {status}");
+    }
+
     async fn run(
         mut remote: impl foss_rdp_protocol::clipboard::ClipboardBackend<Error = ()> + Send + 'static,
         injected: Option<ClipboardBackend>,

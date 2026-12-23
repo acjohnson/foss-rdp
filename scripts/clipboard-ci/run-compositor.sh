@@ -103,6 +103,14 @@ if [[ "$mode" == gnome-portal ]]; then
     timeout --kill-after=5s 65s /usr/bin/python3 scripts/clipboard-ci/accept-gnome-portal-consent.py
     wait "$portal_job"
     cat "$XDG_RUNTIME_DIR/authorization.log"
+    rm -f "$XDG_RUNTIME_DIR"/foss-rdp-clipboard-{reader-handle,reverse-verified,out.png}
+    timeout --kill-after=5s 65s xvfb-run -a -s '-screen 0 640x480x24 -noreset' \
+        /fixtures/foss-rdp-server production_server_syncs_gnome_portal_clipboard_over_tcp \
+        --ignored --nocapture >> "$XDG_RUNTIME_DIR/authorization.log" 2>&1 &
+    portal_job=$!
+    timeout --kill-after=5s 60s /usr/bin/python3 scripts/clipboard-ci/accept-gnome-portal-consent.py
+    wait "$portal_job"
+    cat "$XDG_RUNTIME_DIR/authorization.log"
     exit 0
 fi
 if [[ "$mode" == gnome-bridge ]]; then

@@ -15,6 +15,7 @@ from gi.repository import Gdk, GdkWayland, GLib, Gtk
 
 app = Gtk.Application(application_id="org.fossrdp.ClipboardProbe")
 runtime_dir = Path(os.environ["XDG_RUNTIME_DIR"])
+live_server = os.environ.get("FOSS_RDP_GNOME_CLIPBOARD_LIVE") == "1"
 expected = iter([
     ("text/html", b"<b>Portal clipboard</b>"),
     ("text/plain;charset=utf-8", b"Portal clipboard"),
@@ -42,19 +43,31 @@ def activate(application):
     window.present()
     clipboard = Gdk.Display.get_default().get_clipboard()
 
+    def publish_text():
+        providers = [
+            Gdk.ContentProvider.new_for_bytes("text/html", GLib.Bytes.new(b"<i>GTK clipboard</i>")),
+            Gdk.ContentProvider.new_for_bytes(
+                "text/plain;charset=utf-8", GLib.Bytes.new(b"GTK clipboard")
+            ),
+        ]
+        assert clipboard.set_content(Gdk.ContentProvider.new_union(providers))
+        print("GTK Wayland published HTML and plain text", flush=True)
+
     def read_next():
-        global status
         item = next(expected, None)
         if item is None:
-            providers = [
-                Gdk.ContentProvider.new_for_bytes("text/html", GLib.Bytes.new(b"<i>GTK clipboard</i>")),
-                Gdk.ContentProvider.new_for_bytes(
-                    "text/plain;charset=utf-8", GLib.Bytes.new(b"GTK clipboard")
-                ),
-                Gdk.ContentProvider.new_for_bytes("image/png", GLib.Bytes.new(reverse_png())),
-            ]
-            assert clipboard.set_content(Gdk.ContentProvider.new_union(providers))
-            print("GTK Wayland published HTML, plain text, and PNG", flush=True)
+            image = Gdk.ContentProvider.new_for_bytes("image/png", GLib.Bytes.new(reverse_png()))
+            if not live_server:
+                assert clipboard.set_content(Gdk.ContentProvider.new_union([
+                    Gdk.ContentProvider.new_for_bytes("text/html", GLib.Bytes.new(b"<i>GTK clipboard</i>")),
+                    Gdk.ContentProvider.new_for_bytes(
+                        "text/plain;charset=utf-8", GLib.Bytes.new(b"GTK clipboard")
+                    ),
+                    image,
+                ]))
+            else:
+                assert clipboard.set_content(image)
+            print("GTK Wayland published reverse selection", flush=True)
 
             def done():
                 global status
@@ -83,9 +96,20 @@ def activate(application):
                     texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(bytes(data)))
                     assert (texture.get_width(), texture.get_height()) == (1, 2)
                 print(f"GTK Wayland read {mime}", flush=True)
-                read_next()
+                if live_server and mime == "text/plain;charset=utf-8":
+                    publish_text()
+
+                    def await_png():
+                        if not clipboard.get_formats().contain_mime_type("image/png"):
+                            return GLib.SOURCE_CONTINUE
+                        read_next()
+                        return GLib.SOURCE_REMOVE
+
+                    GLib.timeout_add(25, await_png)
+                else:
+                    read_next()
             except (GLib.Error, AssertionError) as error:
-                print(f"Clipboard read failed: {error}", flush=True)
+                print(f"Clipboard transfer failed: {error}", flush=True)
                 application.quit()
 
         clipboard.read_async([mime], GLib.PRIORITY_DEFAULT, None, finish)
