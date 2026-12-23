@@ -692,6 +692,33 @@ jobs:
             if (-not ($archive.Entries | Where-Object { $_.FullName -eq 'foss-rdp-client/foss_rdp_ffi.dll' -or $_.FullName -eq 'foss-rdp-client\foss_rdp_ffi.dll' })) { throw "Native library missing from archive" }
           } finally { $archive.Dispose() }
 
+      - name: Verify Windows native clipboard over TCP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p foss-rdp-server -p foss-rdp-client
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install pywinauto==0.6.9
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive foss-rdp-flutter-windows-x86_64.zip -DestinationPath clipboard-windows-bundle
+          $flutter = Get-ChildItem clipboard-windows-bundle/foss-rdp-client/*.exe | Select-Object -First 1
+          if (-not $flutter) { throw "Packaged Flutter executable missing" }
+          $failure = 0
+          python scripts/clipboard-ci/test-windows.py server target/release/foss-rdp-server.exe windows-clipboard-server.log
+          if ($LASTEXITCODE -ne 0) { $failure = 1 }
+          python scripts/clipboard-ci/test-windows.py cli target/release/foss-rdp-client.exe windows-clipboard-cli.log
+          if ($LASTEXITCODE -ne 0) { $failure = 1 }
+          python scripts/clipboard-ci/test-windows.py flutter $flutter.FullName windows-clipboard-flutter.log
+          if ($LASTEXITCODE -ne 0) { $failure = 1 }
+          exit $failure
+
+      - name: Upload Windows clipboard diagnostics
+        if: runner.os == 'Windows' && failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-clipboard-diagnostics
+          path: windows-clipboard-*.log
+
       - name: Upload Windows bundle
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4

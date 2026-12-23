@@ -61,7 +61,8 @@ not try to take focus from another application. The Rust CLI viewer uses the foc
 no native data-control backend is available. Neither viewer installs a Shell
 extension.
 
-Clean GNOME CI exercises the production server's live TCP clipboard path with an
-independent GTK app. Packaged Flutter and Rust CLI viewer copy/paste on clean GNOME still
-need end-to-end verification. The legacy Shell bridge remains a development
+Clean GNOME CI exercises the production server and the packaged Flutter and
+Rust CLI viewers over TCP with independent GTK apps. It verifies HTML with
+plain-text fallback, PNG pixels and alpha, and incoming PNG publication without
+refocusing either viewer. The legacy Shell bridge remains a development
 fixture and is not shipped in Linux release archives.
