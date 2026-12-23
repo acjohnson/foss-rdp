@@ -259,8 +259,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   Timer? _timer;
   Timer? _audioTimer;
   Timer? _clipboardTimer;
-  static const _mobileClipboard = MethodChannel('foss_rdp/clipboard');
-  bool? _mobileClipboardAvailable;
+  static const _windowClipboard = MethodChannel('foss_rdp/clipboard');
+  bool? _windowClipboardAvailable;
   bool get _isMobileClipboard => Platform.isAndroid || Platform.isIOS;
   bool _clipboardWanted = true;
   bool _clipboardRequested = false;
@@ -516,7 +516,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     if (!_clipboardRequested) return;
     _clipboardEpoch++;
     _clipboardRequested = false;
-    if (_mobileClipboardAvailable == true) {
+    if (_windowClipboardAvailable == true) {
       _session.setRichClipboard(false);
     } else {
       _session.setClipboard(false);
@@ -532,14 +532,14 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   Future<void> _sendMobileClipboard() async {
     if (!_clipboardWanted || !_clipboardRequested || _clipboardBusy ||
-        _mobileClipboardAvailable != true ||
+        _windowClipboardAvailable != true ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return;
     }
     _clipboardBusy = true;
     final epoch = _clipboardEpoch;
     try {
-      final data = await _mobileClipboard.invokeMethod<Uint8List>('read');
+      final data = await _windowClipboard.invokeMethod<Uint8List>('read');
       if (mounted && epoch == _clipboardEpoch && data != null) {
         _session.observeRichClipboard(data, explicit: true);
       }
@@ -550,22 +550,28 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _syncMobileClipboard() async {
+  Future<void> _syncWindowClipboard() async {
     _clipboardBusy = true;
     final epoch = _clipboardEpoch;
     try {
+      // A Wayland selection belongs to the viewer's actual focused window.
+      // Don't consume a pending remote update while that window is unfocused.
+      if (Platform.isLinux && await _windowClipboard.invokeMethod<bool>('focused') != true) {
+        return;
+      }
+      if (!mounted || epoch != _clipboardEpoch) return;
       final update = _session.takeRichClipboard();
       if (update != null) {
         var written = false;
         try {
-          written = await _mobileClipboard.invokeMethod<bool>('write', update.data) ?? false;
+          written = await _windowClipboard.invokeMethod<bool>('write', update.data) ?? false;
         } finally {
           _session.finishRichClipboard(update.generation, update.id, update.data.first, written);
         }
-      } else if (Platform.isAndroid) {
+      } else if (Platform.isAndroid || Platform.isLinux) {
         // Android only exposes the clipboard while the app is focused. On
         // iOS, read only on an explicit user action to avoid paste prompts.
-        final data = await _mobileClipboard.invokeMethod<Uint8List>('read');
+        final data = await _windowClipboard.invokeMethod<Uint8List>('read');
         if (mounted && epoch == _clipboardEpoch && data != null) {
           _session.observeRichClipboard(data);
         }
@@ -598,28 +604,28 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       _clipboardRequested = false;
       _clipboardGeneration = generation;
     }
-    if (_isMobileClipboard && _mobileClipboardAvailable == null) {
+    if ((_isMobileClipboard || Platform.isLinux) && _windowClipboardAvailable == null) {
       _clipboardBusy = true;
       try {
-        _mobileClipboardAvailable = await _mobileClipboard.invokeMethod<bool>('available') ?? false;
+        _windowClipboardAvailable = await _windowClipboard.invokeMethod<bool>('available') ?? false;
       } on MissingPluginException {
-        _mobileClipboardAvailable = false;
+        _windowClipboardAvailable = false;
       } on PlatformException {
-        _mobileClipboardAvailable = false;
+        _windowClipboardAvailable = false;
       } finally {
         _clipboardBusy = false;
       }
       return;
     }
     if (!_clipboardRequested) {
-      _clipboardRequested = _mobileClipboardAvailable == true
+      _clipboardRequested = _windowClipboardAvailable == true
           ? _session.setRichClipboard(true)
           : _session.setClipboard(true);
       return;
     }
     if ((flags & 2) == 0) return;
-    if (_mobileClipboardAvailable == true) {
-      await _syncMobileClipboard();
+    if (_windowClipboardAvailable == true) {
+      await _syncWindowClipboard();
       return;
     }
     _clipboardBusy = true;

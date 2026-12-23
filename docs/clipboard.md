@@ -54,8 +54,13 @@ The server only reads or writes the clipboard while the live viewer has enabled
 clipboard synchronization. With `--no-input`, or if the portal denies clipboard
 access, this backend is unavailable. It does not install a Shell extension.
 
-Clean GNOME CI verifies HTML, plain text, and PNG transfer through the portal
-against an ordinary GTK Wayland app. The live-server TCP path and the separate
-GNOME viewer clipboard path still need end-to-end verification. The legacy
-Shell bridge remains a development fixture only and is not shipped in Linux
-release archives.
+The Flutter Linux viewer can use the clipboard of its focused GTK window on
+GNOME Wayland. It does not request Remote Desktop permissions. A pending remote
+update is applied when the viewer can use the clipboard again; the viewer does
+not try to take focus from another application. The Rust CLI viewer does not yet
+have this focused-window backend.
+
+Clean GNOME CI exercises the production server's live TCP clipboard path with an
+independent GTK app. Packaged Flutter viewer copy/paste on clean GNOME still
+needs end-to-end verification. The legacy Shell bridge remains a development
+fixture and is not shipped in Linux release archives.
