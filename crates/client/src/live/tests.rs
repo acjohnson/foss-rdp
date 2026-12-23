@@ -530,6 +530,7 @@ fn clipboard_png_reconnect_discards_partial_transfer_and_stale_write_ack() {
     let new = image(42);
     let (ready, port) = sync::channel();
     let (close_first, closed) = tokio::sync::oneshot::channel();
+    let (disabled_tx, disabled_rx) = sync::channel();
     let server = std::thread::spawn(move || {
         runtime().block_on(async {
             tokio::time::timeout(Duration::from_secs(20), async {
@@ -581,6 +582,14 @@ fn clipboard_png_reconnect_discards_partial_transfer_and_stale_write_ack() {
                                     break;
                                 }
                             }
+                            Ok(Some(ClientMessage::ClipboardConsent {
+                                enabled: false, ..
+                            })) if generation == 2 => {
+                                // Finish on a wire-level opt-out, not on an
+                                // emulator-dependent socket close notification.
+                                disabled_tx.send(()).unwrap();
+                                break;
+                            }
                             Ok(Some(ClientMessage::ClipboardImage { .. })) => {
                                 panic!("clipboard image echoed back to the peer");
                             }
@@ -623,6 +632,9 @@ fn clipboard_png_reconnect_discards_partial_transfer_and_stale_write_ack() {
     live.observe_clipboard_png(Some(new));
     assert!(live.set_clipboard(false));
     assert!(live.take_clipboard_png().is_none());
+    disabled_rx
+        .recv_timeout(Duration::from_secs(8))
+        .expect("server did not receive clipboard opt-out after reconnect");
     drop(live);
     server.join().unwrap();
 }
