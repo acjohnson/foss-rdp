@@ -243,8 +243,8 @@ async fn handle_client_with_leases(
         .map(|backend| Box::new(backend) as ClipboardBackend);
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     let backend = None;
-    let portal_clipboard = cfg!(target_os = "linux")
-        && allowed
+    #[cfg(target_os = "linux")]
+    let portal_clipboard = allowed
         && backend.is_none()
         && !config.no_input
         && matches!(config.input_backend.as_deref(), None | Some("wayland"))
@@ -253,7 +253,10 @@ async fn handle_client_with_leases(
             desktop
                 .split(':')
                 .any(|name| name.eq_ignore_ascii_case("gnome"))
-        });
+        })
+        && platform::linux::clipboard_portal_available().await;
+    #[cfg(not(target_os = "linux"))]
+    let portal_clipboard = false;
     handle_client_with_clipboard_backend(stream, config, leases, backend, portal_clipboard).await
 }
 

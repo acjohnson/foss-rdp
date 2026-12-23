@@ -43,6 +43,11 @@ fn selected_backend(backend: Option<&str>) -> &str {
     })
 }
 
+/// Probe the public Clipboard portal without opening a session or prompting.
+pub async fn clipboard_portal_available() -> bool {
+    super::wayland::clipboard_portal_available().await
+}
+
 /// Create a Linux capture backend for the given display/screen index.
 pub fn create_capture(
     backend: Option<&str>,

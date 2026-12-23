@@ -90,6 +90,30 @@ fn portal_runtime() -> Result<&'static Runtime, String> {
         .map_err(Clone::clone)
 }
 
+pub(super) async fn clipboard_portal_available() -> bool {
+    let Ok(runtime) = portal_runtime() else {
+        return false;
+    };
+    runtime
+        .spawn(async {
+            let result = tokio::time::timeout(Duration::from_secs(3), async {
+                let bus = ashpd::zbus::Connection::session().await?;
+                let proxy = ashpd::zbus::Proxy::new(
+                    &bus,
+                    "org.freedesktop.portal.Desktop",
+                    "/org/freedesktop/portal/desktop",
+                    "org.freedesktop.portal.Clipboard",
+                )
+                .await?;
+                proxy.get_property::<u32>("version").await
+            })
+            .await;
+            matches!(result, Ok(Ok(version)) if version >= 1)
+        })
+        .await
+        .unwrap_or(false)
+}
+
 // zbus proxy destruction may enqueue removal of a D-Bus match rule by
 // spawning a Tokio task. Keep the runtime entered through actual field drop,
 // not just through Session::close(), even on synchronous capture threads.
