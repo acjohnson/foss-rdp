@@ -34,6 +34,7 @@ def png(width, height, rows):
 
 
 ITEMS = {
+    'baseline': {PLAIN: b'Pre-session clipboard, not for export'},
     'local-text': {PLAIN: 'Viewer 📝'.encode(), HTML: '<b>Viewer 📝</b>'.encode()},
     'remote-text': {PLAIN: 'Server 📝'.encode(), HTML: '<i>Server 📝</i>'.encode()},
     'local-png': {PNG: png(2, 1, [[33, 44, 55, 0, 100, 110, 120, 128]])},
@@ -88,7 +89,12 @@ def peer(directory):
                     nonlocal pending
                     try:
                         stream, actual = source.read_finish(result)
-                        data = stream.read_bytes(len(expected) + 1, None).get_data()
+                        data = bytearray()
+                        while len(data) <= len(expected):
+                            chunk = stream.read_bytes(len(expected) + 1 - len(data), None).get_data()
+                            if not chunk:
+                                break
+                            data.extend(chunk)
                         # Exact PNG equality includes IHDR dimensions and every RGBA byte,
                         # including RGB values under transparent pixels.
                         if actual == mime and data == expected:
@@ -182,6 +188,7 @@ def run(root, kind, executable):
             path.mkdir()
             spawn(side, [sys.executable, __file__, '--peer', path], backend)
         wait_for('GTK Wayland peer focus', lambda: contents(root / 'local/focus') == 'True')
+        peer_command('local', 'copy', 'baseline')
         spawn('server', ['/fixtures/clipboard-viewers/foss-rdp-server', '--listen', '127.0.0.1:0',
                          '--capture-backend', 'x11', '--no-input', '--no-audio'], 'x11')
         port = wait_for('server listen', lambda: re.search(
@@ -210,6 +217,10 @@ def run(root, kind, executable):
                 seat.chord(ord(char))
             seat.chord(Gdk.KEY_Return)
 
+        wait_for('viewer stream', lambda: 'stream started:' in contents(logs / 'server'))
+        # Leave the existing desktop selection in place for negotiation and
+        # baseline sampling before simulating a copy in the other GTK app.
+        time.sleep(1)
         for fmt in ('text', 'png'):
             switch(True)
             peer_command('local', 'copy', f'local-{fmt}')
