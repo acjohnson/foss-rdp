@@ -315,18 +315,26 @@ def run(root, kind, executable):
         # for Mutter to report the offer before switching away to paste it.
         # The focus epoch proves the window never lost focus in between.
         runtime = Path(os.environ['XDG_RUNTIME_DIR'])
-        publication = runtime / 'foss-rdp-selection-publication'
+        trace = runtime / 'compositor.log'
         focus_state = runtime / 'foss-rdp-focus-state'
         focused = wait_for('viewer has compositor focus', lambda: (
             state if (state := contents(focus_state)).endswith(f' {viewer.pid}') else None))
-        previous = contents(publication)
+        offset = trace.stat().st_size
         peer_command('remote', 'copy', 'focused-png')
 
         def published_without_refocus():
             if contents(focus_state) != focused:
                 raise RuntimeError(f'{kind}: viewer lost focus before publishing PNG')
-            current = contents(publication)
-            return current != previous and current.partition(' ')[2] == focused
+            with trace.open() as log:
+                log.seek(offset)
+                requests = log.read()
+            # Require the PNG source's set_selection and Mutter's subsequent
+            # MIME advertisement, not merely the client's write request.
+            return re.search(
+                r'wl_data_source#(\d+)\.offer\("image/png"\).*?'
+                r'wl_data_device#\d+\.set_selection\(wl_data_source#\1,.*?'
+                r'-> wl_data_offer#\d+\.offer\("image/png"\)',
+                requests, re.DOTALL)
 
         wait_for(f'{kind} continuously focused PNG publication', published_without_refocus)
         switch(True)
