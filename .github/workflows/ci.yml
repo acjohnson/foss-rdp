@@ -710,6 +710,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { $failure = 1 }
           python scripts/clipboard-ci/test-windows.py flutter $flutter.FullName windows-clipboard-flutter.log
           if ($LASTEXITCODE -ne 0) { $failure = 1 }
+          python scripts/clipboard-ci/test-windows-pair.py target/release/foss-rdp-server.exe cli target/release/foss-rdp-client.exe
+          if ($LASTEXITCODE -ne 0) { $failure = 1 }
+          python scripts/clipboard-ci/test-windows-pair.py target/release/foss-rdp-server.exe flutter $flutter.FullName
+          if ($LASTEXITCODE -ne 0) { $failure = 1 }
           exit $failure
 
       - name: Upload Windows clipboard diagnostics

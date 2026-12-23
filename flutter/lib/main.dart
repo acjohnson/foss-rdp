@@ -24,7 +24,17 @@ const buildVersion = String.fromEnvironment(
   defaultValue: 'development (unversioned)',
 );
 
-void main() => runApp(const FossRdpApp());
+void main(List<String> args) {
+  // Desktop launchers can open an explicit endpoint without synthesizing input.
+  final endpoint = args.length == 2 && args.first == '--connect'
+      ? Uri.tryParse('rdp://${args[1]}')
+      : null;
+  final valid = endpoint != null && endpoint.host.isNotEmpty &&
+      endpoint.hasPort && endpoint.port > 0 && endpoint.port <= 65535 &&
+      endpoint.userInfo.isEmpty && endpoint.path.isEmpty &&
+      !endpoint.hasQuery && !endpoint.hasFragment;
+  runApp(FossRdpApp(home: ConnectPage(endpoint: valid ? endpoint : null)));
+}
 
 class FossRdpApp extends StatelessWidget {
   const FossRdpApp({super.key, this.home = const ConnectPage()});
@@ -54,7 +64,9 @@ class FossRdpApp extends StatelessWidget {
 }
 
 class ConnectPage extends StatefulWidget {
-  const ConnectPage({super.key});
+  const ConnectPage({super.key, this.endpoint});
+
+  final Uri? endpoint;
 
   @override
   State<ConnectPage> createState() => _ConnectPageState();
@@ -62,10 +74,24 @@ class ConnectPage extends StatefulWidget {
 
 class _ConnectPageState extends State<ConnectPage> {
   final _formKey = GlobalKey<FormState>();
-  final _hostController = TextEditingController(text: '192.168.1.10');
-  final _portController = TextEditingController(text: '4891');
+  late final _hostController = TextEditingController(
+    text: widget.endpoint?.host ?? '192.168.1.10',
+  );
+  late final _portController = TextEditingController(
+    text: widget.endpoint?.port.toString() ?? '4891',
+  );
   bool _connecting = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.endpoint != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_connect());
+      });
+    }
+  }
 
   @override
   void dispose() {
