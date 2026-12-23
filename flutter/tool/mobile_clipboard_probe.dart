@@ -29,6 +29,7 @@ Future<void> _run() async {
     1, 0, 0, 0, plainBytes.length, ...plainBytes, ...utf8.encode(html),
   ]);
   final route = ui.PlatformDispatcher.instance.defaultRouteName;
+  if (Platform.isAndroid) await _waitForAndroidFocus();
   if (route == '/live') {
     await _runLive();
     return;
@@ -58,6 +59,14 @@ Future<void> _run() async {
   final imageItem = Uint8List.fromList([2, ...png]);
   _require(await _clipboard.invokeMethod<bool>('write', imageItem) == true, 'write native PNG');
   await _verifyPng(await _clipboard.invokeMethod<Uint8List>('read'));
+}
+
+Future<void> _waitForAndroidFocus() async {
+  for (var i = 0; i < 80; i++) {
+    if (await _clipboard.invokeMethod<bool>('focused') == true) return;
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+  }
+  throw StateError('Android activity never acquired window focus');
 }
 
 Uint8List _textItem(String plain, String html) {

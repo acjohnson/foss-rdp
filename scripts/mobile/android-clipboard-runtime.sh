@@ -84,17 +84,27 @@ for _ in $(seq 1 60); do
     sleep 2
 done
 [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]
-stage 'Unlock the emulator' 30s adb shell input keyevent 82
+# A cold headless emulator can show keyguard (or turn the display off) even
+# after boot_completed. Keep the test screen on and dismiss keyguard before
+# each real activity launch; the native bridge still requires window focus.
+stage 'Keep the emulator screen on' 30s adb shell svc power stayon true
 stage 'Install probe APK' 1m adb install "$work/app/build/app/outputs/flutter-apk/app-debug.apk"
 stage 'Install independent consumer APK' 1m adb install "$work/peer/build/app/outputs/flutter-apk/app-debug.apk"
 
 run_probe() {
     local package=$1 route=$2 log
+    stage 'Wake and unlock the emulator' 30s bash -c '
+        adb shell input keyevent KEYCODE_WAKEUP && adb shell wm dismiss-keyguard
+    '
     timeout 15 adb logcat -c
     stage "Launch $package $route" 1m adb shell am start -W -n "$package/.MainActivity" --es route "$route"
     for _ in $(seq 1 50); do
         log=$(timeout 10 adb logcat -d -s flutter AndroidRuntime)
-        if grep -F 'FOSS_MOBILE_CLIPBOARD_FAIL' <<< "$log"; then return 1; fi
+        if grep -F 'FOSS_MOBILE_CLIPBOARD_FAIL' <<< "$log"; then
+            printf 'Probe foreground state (%s %s):\n' "$package" "$route" >&2
+            timeout 10 adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|mShowingLockscreen' >&2 || true
+            return 1
+        fi
         if grep -F 'FOSS_MOBILE_CLIPBOARD_PASS' <<< "$log"; then return 0; fi
         sleep 1
     done

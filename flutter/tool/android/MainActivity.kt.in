@@ -28,6 +28,8 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 if (call.method == "available") {
                     result.success(true)
+                } else if (call.method == "focused") {
+                    result.success(hasWindowFocus())
                 } else if (!hasWindowFocus()) {
                     result.success(null)
                 } else {
