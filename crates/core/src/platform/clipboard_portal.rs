@@ -11,6 +11,16 @@ use foss_rdp_protocol::clipboard_html::sanitize_fragment;
 use foss_rdp_protocol::clipboard_png::{decode_clipboard_png, MAX_PNG_BYTES};
 use tokio::io::unix::AsyncFd;
 
+use ashpd::desktop::clipboard::SetSelectionOptions;
+use ashpd::zvariant::serialized::Context;
+use ashpd::zvariant::{to_bytes, LE};
+use foss_rdp_protocol::clipboard::ClipboardBackend;
+use futures_util::StreamExt;
+use std::sync::{Arc, Mutex};
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
+
 const DEADLINE: Duration = Duration::from_secs(3);
 
 pub(super) const TEXT: &str = "text/plain;charset=utf-8";
@@ -147,46 +157,6 @@ pub(super) async fn write_selection(
     .map_err(|_| ())?;
     success.then_some(()).ok_or(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::net::UnixStream;
-
-    #[tokio::test]
-    async fn selection_pipe_accepts_exact_limit_and_rejects_overflow() {
-        for (limit, accepted) in [(3, true), (2, false)] {
-            let (read, write) = UnixStream::pair().unwrap();
-            write_pipe(write.into(), b"abc").await.unwrap();
-            let result = read_pipe(read.into(), limit).await;
-            if accepted {
-                assert_eq!(result.unwrap(), b"abc");
-            } else {
-                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn selection_pipe_read_can_be_cancelled_without_eof() {
-        let (read, _write) = UnixStream::pair().unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), read_pipe(read.into(), 8))
-                .await
-                .is_err()
-        );
-    }
-}
-
-use ashpd::desktop::clipboard::SetSelectionOptions;
-use ashpd::zvariant::serialized::Context;
-use ashpd::zvariant::{to_bytes, LE};
-use foss_rdp_protocol::clipboard::ClipboardBackend;
-use futures_util::StreamExt;
-use std::sync::{Arc, Mutex};
-use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
-use tokio::task::AbortHandle;
 
 type Offer = Vec<(&'static str, Vec<u8>)>;
 
@@ -364,5 +334,35 @@ impl ClipboardBackend for PortalClipboard {
     fn write_png(&mut self, bytes: &[u8]) -> Result<bool, ()> {
         decode_clipboard_png(bytes).map_err(|_| ())?;
         self.offer(vec![(PNG, bytes.to_vec())]).map(|()| true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    #[tokio::test]
+    async fn selection_pipe_accepts_exact_limit_and_rejects_overflow() {
+        for (limit, accepted) in [(3, true), (2, false)] {
+            let (read, write) = UnixStream::pair().unwrap();
+            write_pipe(write.into(), b"abc").await.unwrap();
+            let result = read_pipe(read.into(), limit).await;
+            if accepted {
+                assert_eq!(result.unwrap(), b"abc");
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn selection_pipe_read_can_be_cancelled_without_eof() {
+        let (read, _write) = UnixStream::pair().unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), read_pipe(read.into(), 8))
+                .await
+                .is_err()
+        );
     }
 }
