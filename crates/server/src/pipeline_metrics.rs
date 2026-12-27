@@ -50,7 +50,7 @@ impl Histogram {
         None
     }
     pub fn json(&self) -> Value {
-        json!({"samples": self.count, "mean_us": (self.count > 0).then(|| self.sum as f64 / self.count as f64),
+        json!({"samples": self.count, "mean_us": (self.count > 0).then_some(self.sum as f64 / self.count as f64),
             "max_us": (self.count > 0).then_some(self.max),
             "p50_upper_us": self.percentile(50), "p95_upper_us": self.percentile(95)})
     }
