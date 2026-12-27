@@ -15,6 +15,7 @@ mod cli;
 mod focused_clipboard;
 mod input_map;
 mod keyboard;
+mod overlay;
 mod replay;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use foss_rdp_client::viewer_clipboard;
@@ -399,6 +400,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut last_generation = 0;
     let mut last_phase = String::new();
+    let mut last_notice: Option<String> = None;
     let mut audio_shortcut_down = false;
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     let mut clipboard = viewer_clipboard::ViewerClipboard::new(recording.is_none());
@@ -428,6 +430,11 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
                 state.phase == "connected",
             );
         }
+        let notice = overlay::notice(
+            state.phase,
+            state.reason.as_deref(),
+            state.reconnect_attempts,
+        );
         if let Some(recording) = &recording {
             let capture = recording.lock().unwrap_or_else(|e| e.into_inner());
             if capture.finished()
@@ -517,16 +524,34 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if renderer_mode == "software" {
-            if let Some(frame) = latest.as_ref().filter(|_| fresh || !pacing.cached()) {
+            let shown = notice.as_ref().map(|notice| notice.text.as_str());
+            let changed = shown != last_notice.as_deref();
+            // A reconnect can last minutes, so repaint the band only when it or
+            // the pixels underneath it change instead of on every frozen poll.
+            let mut repacked = false;
+            if let Some(frame) = latest
+                .as_ref()
+                .filter(|_| fresh || !pacing.cached() || changed)
+            {
                 let at = Instant::now();
                 rgba_to_buffer(&frame.data, &mut buf);
                 rgba_pack_cost.observe(at.elapsed());
+                repacked = true;
                 if !fresh {
                     stale_repacks += 1;
                 }
             }
+            let redraw = changed || repacked;
+            if redraw {
+                if let Some(notice) = &notice {
+                    overlay::draw(notice, &mut buf, w);
+                } else if !repacked {
+                    buf.fill(0);
+                }
+                last_notice = shown.map(str::to_owned);
+            }
             let at = Instant::now();
-            if pacing == viewer_pacing::Pacing::FrameAware && !fresh {
+            if pacing == viewer_pacing::Pacing::FrameAware && !fresh && !redraw {
                 window.update();
             } else {
                 window
