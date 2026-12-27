@@ -27,7 +27,12 @@ def main(argv):
         )
         return 1
     with zipfile.ZipFile(archive) as bundle:
-        names = {entry.filename.rsplit("/", 1)[-1].lower() for entry in bundle.infolist()}
+        # Compress-Archive has used both separators across versions; compare
+        # basenames either way so the check reads the archive as written.
+        names = {
+            entry.filename.replace("\\", "/").rsplit("/", 1)[-1].lower()
+            for entry in bundle.infolist()
+        }
     missing = [name for name in required if name.lower() not in names]
     if missing:
         print(f"::error::{archive} is missing {', '.join(missing)}", file=sys.stderr)

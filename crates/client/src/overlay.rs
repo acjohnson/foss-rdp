@@ -72,9 +72,11 @@ pub fn draw(notice: &Notice, buf: &mut [u32], width: usize) {
             break;
         }
         let glyphs = line.chars().take(columns).collect::<Vec<_>>();
-        let left = (width - glyphs.len() * GLYPH_ADVANCE * scale) / 2;
+        let left = width.saturating_sub(glyphs.len() * GLYPH_ADVANCE * scale) / 2;
         for (column, character) in glyphs.iter().enumerate() {
-            let Some(rows) = glyph(*character) else {
+            // Reason strings are arbitrary error text; show the placeholder
+            // for characters the font has no glyph for instead of a gap.
+            let Some(rows) = glyph(*character).or(glyph('?')) else {
                 continue;
             };
             let origin = left + column * GLYPH_ADVANCE * scale;
@@ -84,10 +86,14 @@ pub fn draw(notice: &Notice, buf: &mut [u32], width: usize) {
                     if bits & (1 << (GLYPH_WIDTH - 1 - bit)) == 0 {
                         continue;
                     }
+                    let x = origin + bit * scale;
+                    if x >= width {
+                        continue;
+                    }
+                    let x_end = (x + scale).min(width);
                     for y in top + row * scale..(top + row * scale + scale).min(band) {
                         let line_start = y * width;
-                        let start = line_start + origin + bit * scale;
-                        buf[start..(start + scale).min(line_start + width)].fill(ink);
+                        buf[line_start + x..line_start + x_end].fill(ink);
                     }
                 }
             }
@@ -233,10 +239,29 @@ mod tests {
 
     #[test]
     fn a_surface_too_small_for_the_text_still_draws() {
-        let mut buf = vec![0u32; 8 * 8];
-        let notice = notice("stopped", Some("a reason that cannot fit"), 1).unwrap();
-        draw(&notice, &mut buf, 8);
-        assert_eq!(buf.len(), 64);
+        // Widths below one glyph advance used to underflow the centering.
+        for width in [1, 4, 5, 8] {
+            let mut buf = vec![0u32; width * 8];
+            let notice = notice("stopped", Some("a reason that cannot fit"), 1).unwrap();
+            draw(&notice, &mut buf, width);
+            assert_eq!(buf.len(), width * 8);
+            assert!(buf.contains(&CLOSED_INK));
+        }
+    }
+
+    #[test]
+    fn characters_without_a_glyph_draw_the_placeholder() {
+        let render = |text: &str| {
+            let mut buf = vec![0u32; 320 * 40];
+            let notice = Notice {
+                text: text.to_owned(),
+                severity: Severity::Closed,
+            };
+            draw(&notice, &mut buf, 320);
+            buf
+        };
+        assert_eq!(render("%"), render("?"));
+        assert!(render("%").contains(&CLOSED_INK));
     }
 
     #[test]
