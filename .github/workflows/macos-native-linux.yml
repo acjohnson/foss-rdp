@@ -59,7 +59,9 @@ jobs:
             -e GH_TOKEN -w /workspace ubuntu:26.04 \
             bash scripts/apple/macos-native-container.sh 2>&1 | tee macos-native-results/runtime.log || {
             scripts/ci-failure-tail.sh macos-native-results/runtime.log
-            for log in client-reconnect-results/*/*.log; do scripts/ci-failure-tail.sh "$log"; done
+            for log in client-reconnect-results/*/*.log; do
+              test ! -f "$log" || scripts/ci-failure-tail.sh "$log"
+            done
             exit 1
           }
       - name: Remove build-only SDK
