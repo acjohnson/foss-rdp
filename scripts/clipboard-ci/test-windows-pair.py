@@ -25,6 +25,18 @@ def check_marker(directory, name, timeout=25):
     clip.wait(name, lambda: (directory / name).is_file(), timeout)
 
 
+def pasted(label, predicate, timeout=25):
+    """Wait for the clipboard to show the peer's copy, or say what it does show.
+
+    A bare timeout cannot distinguish "nothing was delivered" from "plain text
+    arrived without its HTML twin", and those point at different ends.
+    """
+    try:
+        clip.wait(label, predicate, timeout)
+    except TimeoutError:
+        raise AssertionError(f'{label}: clipboard holds {clip.describe_text()}') from None
+
+
 def station():
     get_station = clip.api(clip.U, 'GetProcessWindowStation', clip.HANDLE)
     get_name = clip.api(clip.U, 'GetUserObjectInformationW', clip.BOOL,
@@ -45,11 +57,11 @@ def viewer_peer(directory, kind, executable, port, expected_station):
         check_marker(directory, 'stream-ready')
         assert proc.poll() is None, 'viewer exited after stream start'
         check_marker(directory, 'server-html-ready')
-        clip.wait('viewer pasted server HTML and Unicode', lambda: clip.has_text(*clip.IN_TEXT))
+        pasted('viewer pasted server HTML and Unicode', lambda: clip.has_text(*clip.IN_TEXT))
         clip.copy_text(*clip.OUT_TEXT)
         check_marker(directory, 'viewer-html-verified')
         check_marker(directory, 'server-png-ready')
-        clip.wait('viewer pasted server PNG and DIBV5', lambda: clip.has_image(clip.IN_IMAGE))
+        pasted('viewer pasted server PNG and DIBV5', lambda: clip.has_image(clip.IN_IMAGE))
         clip.copy({clip.PNG: clip.encode_png(clip.OUT_IMAGE)})
         check_marker(directory, 'viewer-png-verified')
 
@@ -105,11 +117,11 @@ def verify_pair(directory, server, kind, viewer):
                 time.sleep(1)
                 clip.copy_text(*clip.IN_TEXT)
                 write_marker(directory, 'server-html-ready')
-                clip.wait('server pasted viewer HTML and Unicode', lambda: clip.has_text(*clip.OUT_TEXT), 25)
+                pasted('server pasted viewer HTML and Unicode', lambda: clip.has_text(*clip.OUT_TEXT))
                 write_marker(directory, 'viewer-html-verified')
                 clip.copy({clip.PNG: clip.encode_png(clip.IN_IMAGE)})
                 write_marker(directory, 'server-png-ready')
-                clip.wait('server pasted viewer PNG and DIBV5', lambda: clip.has_image(clip.OUT_IMAGE), 25)
+                pasted('server pasted viewer PNG and DIBV5', lambda: clip.has_image(clip.OUT_IMAGE))
                 write_marker(directory, 'viewer-png-verified')
                 assert win32event.WaitForSingleObject(proc, 8000) == win32event.WAIT_OBJECT_0
                 assert win32process.GetExitCodeProcess(proc) == 0, 'viewer peer failed'

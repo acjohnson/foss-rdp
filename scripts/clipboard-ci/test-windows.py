@@ -45,6 +45,10 @@ unlock = api(K, 'GlobalUnlock', BOOL, HANDLE)
 size = api(K, 'GlobalSize', C.c_size_t, HANDLE)
 PLAIN, DIB = 13, 17
 HTML, PNG = register('HTML Format'), register('PNG')
+# CloseClipboard reports this when the clipboard is no longer open to the
+# calling thread -- Windows drops that state when the owning window goes away,
+# which is what a peer process exiting looks like from here.
+ERROR_CLIPBOARD_NOT_OPEN = 1418
 
 
 def checked(value):
@@ -68,7 +72,13 @@ def clipboard(owner=None):
     try:
         yield
     finally:
-        checked(close_clip())
+        # A clipboard that went away under a reader is not this test's verdict:
+        # whatever was read is already in hand, and raising here replaces the
+        # real result with a Windows quirk.
+        if not close_clip():
+            error = C.get_last_error()
+            if error != ERROR_CLIPBOARD_NOT_OPEN:
+                raise C.WinError(error)
 
 
 def copy(formats):
@@ -128,7 +138,12 @@ def copy_text(text, html):
 
 
 def has_text(text, html):
-    values = paste([PLAIN, HTML])
+    # A peer holding the clipboard open past the open window is contention on a
+    # shared station, not a verdict: report "not yet" and let the poller retry.
+    try:
+        values = paste([PLAIN, HTML])
+    except TimeoutError:
+        return False
     if not values or not values[0].startswith(plain(text)):
         return False
     payload = values[1]
@@ -140,6 +155,24 @@ OUT_TEXT = ('Native copy 📝 日本語', '<b>Native copy 📝 日本語</b>')
 IN_TEXT = ('TCP paste 📝 café', '<i>TCP paste 📝 café</i>')
 OUT_IMAGE = (3, 1, bytes([11, 23, 35, 255, 191, 32, 88, 127, 19, 120, 27, 0]))
 IN_IMAGE = (1, 2, bytes([79, 180, 27, 51, 221, 12, 33, 0]))
+
+
+def describe_text():
+    """What text is on the clipboard right now, for a failure message.
+
+    A bare "timed out" cannot distinguish "the peer never wrote anything" from
+    "it wrote plain text without the HTML twin", and both need different fixes.
+    """
+    try:
+        values = paste([PLAIN, HTML])
+    except Exception as exc:
+        return f'text unreadable ({exc})'
+    if values is None:
+        return 'no plain-text/HTML pair on the clipboard'
+    text = values[0].decode('utf-16-le', 'replace').split('\0')[0][:60]
+    html = re.search(rb'StartFragment:(\d+)\r?\nEndFragment:(\d+)', values[1])
+    fragment = values[1][int(html[1]):int(html[2])].decode('utf-8', 'replace')[:60] if html else 'absent'
+    return f'plain {text!r}, html fragment {fragment!r}'
 
 
 def encode_png(image):
@@ -155,7 +188,10 @@ def encode_png(image):
 
 
 def has_image(image):
-    values = paste([PNG, DIB])
+    try:
+        values = paste([PNG, DIB])
+    except TimeoutError:
+        return False
     if not values or not values[0].startswith(encode_png(image)):
         return False
     width, height, rgba = image
