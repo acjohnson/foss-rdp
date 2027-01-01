@@ -75,6 +75,16 @@ impl FramedWriter {
         self.stream.write_all(&frame).await?;
         Ok(())
     }
+
+    /// Flush and shut down the sending half, which is what tells the peer the
+    /// connection is over.
+    ///
+    /// The halves returned by [`FramedConnection::split`] share one socket, so
+    /// dropping the writer alone signals nothing: the peer would wait for EOF
+    /// until the reader half dropped too, well after the last message.
+    pub async fn shutdown(&mut self) -> Result<(), TransportError> {
+        self.stream.shutdown().await.map_err(TransportError::from)
+    }
 }
 
 /// A message-framed connection to a peer.

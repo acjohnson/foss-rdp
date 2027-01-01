@@ -333,6 +333,10 @@ async fn handle_client_with_clipboard_backend(
             "serialize_and_socket_write": write_time.json(),
             "capture_stamp_age_at_write_start": stamp_age.json()})
         );
+        // End of output is end of connection. Dropping the writer would only
+        // release its share of the socket, so a peer waiting for EOF after a
+        // refusal or a goodbye would wait for the reader half as well.
+        let _ = writer.shutdown().await;
         let _ = writer_finished_tx.send(());
     });
     // Also covers handshake errors/early returns, not only normal teardown.
