@@ -135,6 +135,10 @@ class _ConnectPageState extends State<ConnectPage> {
         message.contains('Cannot open dynamic library')) {
       return 'Could not load the foss-rdp native library or one of its dependencies: $message';
     }
+    // The native error names a command-line flag; a viewer here has a field.
+    if (message.contains('requires an auth token')) {
+      return 'This server requires an access token. Enter it in the Access token field and connect again.';
+    }
     return message;
   }
 
@@ -203,7 +207,12 @@ class _ConnectPageState extends State<ConnectPage> {
                       controller: _portController,
                       enabled: !_connecting,
                       keyboardType: TextInputType.number,
-                      textInputAction: TextInputAction.next,
+                      // Enter on the address form submits from here: the token is
+                      // optional, so a viewer must not have to walk past its field
+                      // to connect. The Windows clipboard CI drives exactly this
+                      // key sequence against the packaged app.
+                      textInputAction: TextInputAction.done,
+                      onFieldSubmitted: (_) => _connect(),
                       decoration: const InputDecoration(
                         labelText: 'Port',
                         prefixIcon: Icon(Icons.settings_ethernet_rounded),
