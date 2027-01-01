@@ -2179,6 +2179,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let token_path = path.to_string_lossy().to_string();
+        // Whether a connection ended is observed through its handler returning,
+        // not through the peer seeing EOF: socket EOF is no acknowledgement
+        // here (see `bye_and_drain` in the client tests), because teardown and
+        // compatibility layers are free to delay it.
+        let (ended_tx, mut ended) = mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
             for _ in 0..3 {
                 let (socket, _) = listener.accept().await.unwrap();
@@ -2191,6 +2196,7 @@ mod tests {
                 else {
                     panic!("expected config")
                 };
+                let ended_tx = ended_tx.clone();
                 tokio::spawn(async move {
                     let _ = handle_client_with_clipboard(
                         socket,
@@ -2199,6 +2205,7 @@ mod tests {
                         None,
                     )
                     .await;
+                    let _ = ended_tx.send(());
                 });
             }
         });
@@ -2264,13 +2271,14 @@ mod tests {
             .unwrap(),
             Some(ServerMessage::AuthDenied { .. })
         ));
-        assert!(step(
-            "receive the close after a denial",
-            refused.recv_message::<ServerMessage>()
-        )
-        .await
-        .unwrap()
-        .is_none());
+        // Case 1 is still open, so the first connection to end is this one: a
+        // refused peer must not be retained for the session loop.
+        assert!(
+            step("end the refused connection", ended.recv())
+                .await
+                .is_some(),
+            "the refusal left the connection open"
+        );
 
         // 3. A command before the token is refused too: the gate runs
         //    before the session loop, so nothing is reachable unauthenticated.
@@ -2290,6 +2298,12 @@ mod tests {
             .unwrap(),
             Some(ServerMessage::AuthDenied { .. })
         ));
+        assert!(
+            step("end the connection that sent a command early", ended.recv())
+                .await
+                .is_some(),
+            "a command sent before the token left the connection open"
+        );
 
         server.abort();
         std::fs::remove_file(path).ok();
