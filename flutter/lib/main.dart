@@ -80,6 +80,7 @@ class _ConnectPageState extends State<ConnectPage> {
   late final _portController = TextEditingController(
     text: widget.endpoint?.port.toString() ?? '4891',
   );
+  final _tokenController = TextEditingController();
   bool _connecting = false;
   String? _error;
 
@@ -97,6 +98,7 @@ class _ConnectPageState extends State<ConnectPage> {
   void dispose() {
     _hostController.dispose();
     _portController.dispose();
+    _tokenController.dispose();
     super.dispose();
   }
 
@@ -107,9 +109,11 @@ class _ConnectPageState extends State<ConnectPage> {
       _error = null;
     });
     try {
+      final token = _tokenController.text.trim();
       final session = await NativeSession.connect(
         host: _hostController.text.trim(),
         port: int.parse(_portController.text.trim()),
+        authToken: token.isEmpty ? null : token,
       );
       if (!mounted) {
         session.disconnect();
@@ -199,8 +203,7 @@ class _ConnectPageState extends State<ConnectPage> {
                       controller: _portController,
                       enabled: !_connecting,
                       keyboardType: TextInputType.number,
-                      textInputAction: TextInputAction.done,
-                      onFieldSubmitted: (_) => _connect(),
+                      textInputAction: TextInputAction.next,
                       decoration: const InputDecoration(
                         labelText: 'Port',
                         prefixIcon: Icon(Icons.settings_ethernet_rounded),
@@ -212,6 +215,21 @@ class _ConnectPageState extends State<ConnectPage> {
                         }
                         return null;
                       },
+                    ),
+                    const SizedBox(height: 14),
+                    TextFormField(
+                      controller: _tokenController,
+                      enabled: !_connecting,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      obscureText: true,
+                      textInputAction: TextInputAction.done,
+                      onFieldSubmitted: (_) => _connect(),
+                      decoration: const InputDecoration(
+                        labelText: 'Access token (optional)',
+                        helperText: 'Only for servers that require a token',
+                        prefixIcon: Icon(Icons.key_rounded),
+                      ),
                     ),
                     if (_error != null) ...[
                       const SizedBox(height: 16),

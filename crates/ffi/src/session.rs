@@ -104,9 +104,17 @@ pub unsafe extern "C" fn frdp_session_connect(
             return std::ptr::null_mut();
         }
     };
+    // Read once so the reconnect path inside `LiveSession` reuses the token the
+    // stream was opened with, not whatever the host application sets later.
+    let auth_token = crate::auth_token();
     let connected = runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(45), async {
-            let mut client = Client::connect(&addr, "foss-rdp-flutter").await?;
+            let mut client = Client::connect_with_auth(
+                &addr,
+                "foss-rdp-flutter",
+                auth_token.as_deref().map(|token| token.expose()),
+            )
+            .await?;
             let info = client.request_stream(display).await?;
             Ok::<_, foss_rdp_client::ClientError>((client, info))
         })
@@ -139,6 +147,7 @@ pub unsafe extern "C" fn frdp_session_connect(
             name: "foss-rdp-flutter".into(),
             display,
             timeout: Duration::from_secs(45),
+            auth_token,
         },
     ) {
         Ok(live) => live,
