@@ -1,4 +1,6 @@
+use crate::auth::AuthToken;
 use foss_rdp_core::cli::{parse, resolve_endpoint, OptionSpec};
+use std::sync::Arc;
 
 const HELP: &str = "\
 foss-rdp-server — stream this desktop to foss-rdp clients
@@ -31,12 +33,19 @@ OPTIONS:
       --no-input              Ignore all remote input (view-only)
       --audio-monitor NAME    Choose Linux output .monitor (default: default output)
       --no-audio              Disable system-output audio
+      --auth-token-file PATH  Require every client to present this token (mode 0600)
+      --auth-token-generate   Create the token under $XDG_STATE_HOME/foss-rdp and require it
       --log FILTER            tracing filter, e.g. info or foss_rdp_server=debug
 
 CLI options override FOSS_RDP_ADDR, FOSS_RDP_FPS, FOSS_RDP_BITRATE,
-FOSS_RDP_NAME, and RUST_LOG. Host/port override individual address components.
-Address options cannot be combined with --host or --port.
-This server has no authentication or encryption: use only on a trusted network.
+FOSS_RDP_NAME, FOSS_RDP_AUTH_TOKEN_FILE, and RUST_LOG. Host/port override
+individual address components. Address options cannot be combined with --host
+or --port.
+
+Without --auth-token-file or --auth-token-generate this server has no
+authentication and no encryption: use only on a trusted network. A token gates
+who may connect but does not encrypt the connection, so a token-protected
+server is still for trusted networks until TLS lands (ARCHITECTURE.md §5).
 ";
 
 const SPECS: &[OptionSpec] = &[
@@ -170,6 +179,16 @@ const SPECS: &[OptionSpec] = &[
         short: None,
         takes_value: true,
     },
+    OptionSpec {
+        name: "auth-token-file",
+        short: None,
+        takes_value: true,
+    },
+    OptionSpec {
+        name: "auth-token-generate",
+        short: None,
+        takes_value: false,
+    },
 ];
 
 #[derive(Clone, Debug)]
@@ -188,6 +207,8 @@ pub struct Config {
     pub no_input: bool,
     pub request_capture_permission: bool,
     pub audio_monitor: Option<String>,
+    /// Shared gate for every connection; `None` leaves the transport open.
+    pub auth: Option<Arc<AuthToken>>,
     pub log: String,
 }
 
@@ -375,6 +396,21 @@ where
         .value("max-video-size")
         .map(parse_video_size)
         .transpose()?;
+    // A token file and generation are two ways to name the same secret, so
+    // supplying both is a mistake rather than a precedence rule to remember.
+    let auth_file = args
+        .value("auth-token-file")
+        .map(str::to_owned)
+        .or_else(|| env("FOSS_RDP_AUTH_TOKEN_FILE"))
+        .filter(|value| !value.is_empty());
+    let auth = match (auth_file, args.flag("auth-token-generate")) {
+        (Some(_), true) => {
+            return Err("--auth-token-file and --auth-token-generate are mutually exclusive".into())
+        }
+        (Some(path), false) => Some(Arc::new(crate::auth::load(std::path::Path::new(&path))?)),
+        (None, true) => Some(Arc::new(crate::auth::generate_default()?)),
+        (None, false) => None,
+    };
     Ok(Action::Run(Config {
         address: endpoint.address(),
         fps,
@@ -390,6 +426,7 @@ where
         no_input: args.flag("no-input"),
         request_capture_permission: args.flag("request-capture-permission"),
         audio_monitor,
+        auth,
         log,
     }))
 }

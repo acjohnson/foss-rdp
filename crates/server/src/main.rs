@@ -6,6 +6,7 @@
 //! `ARCHITECTURE.md` §9).
 
 mod audio;
+mod auth;
 mod cli;
 mod frame_policy;
 mod frame_scale;
@@ -83,7 +84,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "foss-rdp server listening on {}",
         listener.local_addr()?
     );
-    warn!("server connections are unauthenticated and unencrypted; use only on a trusted network");
+    if config.auth.is_some() {
+        info!("connections require the shared auth token; the transport is still unencrypted");
+    } else {
+        warn!(
+            "server connections are unauthenticated and unencrypted; use only on a trusted network \
+             (pass --auth-token-file or --auth-token-generate to require a token)"
+        );
+    }
 
     let leases = Arc::new(resumption::Leases::default());
     resumption::start_reaper(Arc::clone(&leases));
@@ -360,8 +368,7 @@ async fn handle_client_with_clipboard_backend(
                 .send(ServerMessage::Hello {
                     version: PROTOCOL_VERSION,
                     server_name: config.name.clone(),
-                    // Pairing/token authentication is planned (ARCHITECTURE.md §5).
-                    auth_required: false,
+                    auth_required: config.auth.is_some(),
                     resumption: resume_token.clone(),
                     clipboard: (clipboard.is_some() || portal_clipboard).then(|| CAPABILITY.into()),
                     audio: config
@@ -372,6 +379,56 @@ async fn handle_client_with_clipboard_backend(
                 })
                 .await
                 .ok();
+            // --- Authentication gate (ARCHITECTURE.md §5) -----------------
+            // Runs before the session loop, so no command is reachable
+            // unauthenticated. The token gates the connection; it does not
+            // encrypt it.
+            if let Some(auth) = config.auth.as_deref() {
+                let verdict = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    reader.recv_message::<ClientMessage>(),
+                )
+                .await;
+                let refusal = match verdict {
+                    Ok(Ok(Some(ClientMessage::Auth { token }))) => {
+                        if auth.matches(&token) {
+                            None
+                        } else {
+                            Some("invalid auth token")
+                        }
+                    }
+                    Ok(Ok(Some(_))) => Some("send an auth token before any command"),
+                    Ok(Ok(None)) => Some("client closed before authenticating"),
+                    Err(_) => Some("auth deadline expired"),
+                    Ok(Err(error)) => {
+                        drop(out_tx);
+                        writer_task.await.ok();
+                        return Err(error);
+                    }
+                };
+                match refusal {
+                    None => {
+                        let session_id = resumption::token().unwrap_or_default();
+                        info!("client '{client_name}' authenticated");
+                        out_tx.send(ServerMessage::AuthOk { session_id }).await.ok();
+                    }
+                    Some(reason) => {
+                        // A fixed delay makes repeated guessing expensive
+                        // without stalling a peer that mistyped once.
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        warn!("rejecting connection from {peer}: {reason}");
+                        out_tx
+                            .send(ServerMessage::AuthDenied {
+                                reason: reason.into(),
+                            })
+                            .await
+                            .ok();
+                        drop(out_tx);
+                        writer_task.await.ok();
+                        return Ok(());
+                    }
+                }
+            }
         }
         other => {
             let _ = other;
@@ -747,9 +804,15 @@ async fn handle_client_with_clipboard_backend(
                 }
             }
             ClientMessage::Auth { .. } => {
+                // The gate runs before the session loop, so a token here is a
+                // duplicate rather than a late promotion of the connection.
                 out_tx
                     .send(ServerMessage::AuthDenied {
-                        reason: "authentication not implemented yet".into(),
+                        reason: if config.auth.is_some() {
+                            "already authenticated".into()
+                        } else {
+                            "this server does not require an auth token".into()
+                        },
                     })
                     .await
                     .ok();
@@ -2087,6 +2150,107 @@ mod tests {
         assert!(!worker.paused());
     }
 
+    /// Authentication is decided before the session loop, so it needs no
+    /// desktop: correct, missing, wrong and post-auth cases are all observable
+    /// with a loopback socket.
+    #[tokio::test]
+    async fn auth_token_gates_every_connection() {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            let path = std::env::temp_dir()
+                .join(format!("foss-rdp-server-auth-{}.token", std::process::id()));
+            std::fs::write(&path, "shared-secret\n").unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let token_path = path.to_string_lossy().to_string();
+            let server = tokio::spawn(async move {
+                for _ in 0..3 {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let args: Vec<String> = vec![
+                        "--auth-token-file".into(),
+                        token_path.clone(),
+                        "--no-input".into(),
+                    ];
+                    let cli::Action::Run(config) =
+                        cli::parse_args(args.into_iter(), |_| None).unwrap()
+                    else {
+                        panic!("expected config")
+                    };
+                    tokio::spawn(async move {
+                        let _ = handle_client_with_leases(socket, Arc::new(config), Arc::default())
+                            .await;
+                    });
+                }
+            });
+
+            /// Send Hello and read the server's Hello.
+            async fn greet(address: &str) -> FramedConnection {
+                let mut connection = FramedConnection::connect(address).await.unwrap();
+                connection
+                    .send(&ClientMessage::Hello {
+                        version: PROTOCOL_VERSION,
+                        client_name: "auth-gate-test".into(),
+                    })
+                    .await
+                    .unwrap();
+                let Some(ServerMessage::Hello { auth_required, .. }) =
+                    connection.recv_message::<ServerMessage>().await.unwrap()
+                else {
+                    panic!("expected hello")
+                };
+                assert!(auth_required, "a configured token must be advertised");
+                connection
+            }
+
+            // 1. The configured token is accepted.
+            let mut accepted = greet(&address).await;
+            accepted
+                .send(&ClientMessage::Auth {
+                    token: "shared-secret".into(),
+                })
+                .await
+                .unwrap();
+            assert!(matches!(
+                accepted.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::AuthOk { .. })
+            ));
+
+            // 2. A wrong token is refused and the connection ends.
+            let mut refused = greet(&address).await;
+            refused
+                .send(&ClientMessage::Auth {
+                    token: "wrong-secret".into(),
+                })
+                .await
+                .unwrap();
+            assert!(matches!(
+                refused.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::AuthDenied { .. })
+            ));
+            assert!(refused
+                .recv_message::<ServerMessage>()
+                .await
+                .unwrap()
+                .is_none());
+
+            // 3. A command before the token is refused too: the gate runs
+            //    before the session loop, so nothing is reachable unauthenticated.
+            let mut early = greet(&address).await;
+            early
+                .send(&ClientMessage::StartStream { display: 0 })
+                .await
+                .unwrap();
+            assert!(matches!(
+                early.recv_message::<ServerMessage>().await.unwrap(),
+                Some(ServerMessage::AuthDenied { .. })
+            ));
+
+            server.abort();
+            std::fs::remove_file(path).ok();
+        })
+        .await
+        .unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     #[ignore = "requires isolated X11 or Wayland desktop"]
@@ -2502,6 +2666,7 @@ mod clipboard_test {
                     display: 0,
                     timeout: Duration::from_secs(5),
                     recording: None,
+                    auth_token: None,
                 },
             )
             .unwrap();
@@ -2996,6 +3161,7 @@ mod clipboard_test {
                     display: 0,
                     timeout: Duration::from_secs(5),
                     recording: None,
+                    auth_token: None,
                 },
             )
             .unwrap();
