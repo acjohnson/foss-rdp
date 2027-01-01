@@ -15,9 +15,11 @@ Share a desktop over wired Ethernet or Wi‑Fi with H.264 video, keyboard and
 pointer control, and best-effort system audio on supported setups. Choose the
 native Rust viewer or the Flutter app for your device.
 
-> **Trusted networks only.** Connections are not authenticated or encrypted.
-> Do not expose the server to the internet. Local permission prompts authorize
-> capture or control on the host; they do not verify the remote peer.
+> **Trusted networks only.** Connections are not encrypted. Set an access token
+> (below) if the host must be reachable without anyone at its keyboard — a
+> token is a shared secret, not transport security, so do not expose the server
+> to the internet. Local permission prompts authorize capture or control on the
+> host; they do not verify the remote peer.
 
 <p align="center">
   <img src="assets/screenshots/connect-desktop.png" width="780" alt="foss-rdp Linux Flutter connection screen with server address, port and Connect button">
@@ -68,6 +70,38 @@ foss-rdp-client 192.168.1.10:4891 --max-fps 60
 # Headless diagnostic: decode 60 frames and exit
 foss-rdp-client 192.168.1.10:4891 --frames 60
 ```
+
+### Reaching a host that nobody is sitting in front of
+
+On Wayland the portal asks the person at the host to approve each share. The
+server stores the grant the portal issues, so an approval survives later
+connections — but the first one still needs someone there, and a portal grant
+cannot be replayed before the user session is logged in.
+
+Reaching a host with nobody in front of it takes two things: a stored portal
+grant, so later connections do not prompt again (above), and a gate that does
+not rest on consent being the only check. The server's access token is that
+gate:
+
+```sh
+# On the host: point the server at a token file (mode 0600), or let it mint one
+# at $XDG_STATE_HOME/foss-rdp/auth-token and log the path.
+foss-rdp-server --auth-token-generate
+foss-rdp-server --auth-token-file ~/.local/state/foss-rdp/auth-token
+
+# On the viewer: the same file, or the token itself in the environment.
+foss-rdp-client 192.168.1.10:4891 --auth-token-file ~/host-token
+FOSS_RDP_AUTH_TOKEN_FILE=~/host-token foss-rdp-client 192.168.1.10:4891
+```
+
+The Flutter clients take the token in the **Access token** field on the
+connection screen. The server refuses every command until the token matches,
+and rejects the connection after ten seconds without one. Keep the token off
+shared storage, and rotate it by replacing the file and restarting the server.
+
+Neither measure reaches a host that has not logged in yet: the portal only
+exists inside a running user session. See the
+[Wayland guide](docs/wayland.md) for what that means for unattended boot.
 
 Both binaries list their flags and supported backends with `--help`. On Linux,
 if video works but control does not, check the server log and follow the

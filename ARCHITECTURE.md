@@ -74,6 +74,15 @@ All backends implement two traits from `crates/core`:
   keyboard and pointer protocols for a matching single-monitor capture, after
   explicit local approval for each connection. Portal denial or failure never
   triggers fallback. Missing approval or support leaves the stream view-only.
+- **Consent persistence:** both portal sessions are opened with persist mode 2
+  (`ExplicitlyRevoked`) and the restore token the portal issues is stored under
+  `$XDG_STATE_HOME/foss-rdp/` (`portal-screencast.token`,
+  `portal-remote-desktop.token`, mode 0600) and replayed on the next
+  connection, so a host is approved once and later connections do not need
+  someone in front of it. A token the portal rejects is discarded and the
+  session is retried once without it, so a revoked grant cannot wedge every
+  future connection. Tokens are per portal interface, since the RemoteDesktop
+  grant covers the session's capture and devices together.
 - **Verification:** an ignored headless portal/PipeWire integration test
   checks a captured BGRA frame. A separate ignored test exercises pointer
   injection on RemoteDesktop-capable portals. Headless Sway tests also observe
@@ -81,7 +90,10 @@ All backends implement two traits from `crates/core`:
   substitute; they do not replace interactive compositor-specific testing.
 - **Known follow-ups:** wlroots input is experimental and initially supports one
   output and one keyboard layout. PipeWire delivers CPU frames in this slice;
-  DMA-BUF and cursor metadata optimizations remain future work.
+  DMA-BUF and cursor metadata optimizations remain future work. Persistence
+  needs a live, unlocked user session to start with — a portal grant cannot be
+  replayed from a greeter or before login; unattended boot needs a system-level
+  capture path (KMS/DRM + libinput from a service), which remains future work.
 
 ### 3.2 X11 and Xlibre — **implemented (M1)**
 
@@ -141,10 +153,21 @@ All backends implement two traits from `crates/core`:
   everywhere.
 - **Planned:** QUIC/UDP for lower latency and built-in congestion control;
   TLS 1.3 on both transports (rustls — no OpenSSL dependency).
-- **Authentication (planned):** first connection requires a pairing code
-  shown on the server session; the pair exchanges long-term keys stored on
-  both sides (similar in spirit to SSH's known_hosts). After pairing,
-  connections authenticate with the stored keys. No accounts, no cloud.
+- **Authentication (implemented, pre-shared token):** when the server is
+  started with `--auth-token-file PATH` (or `--auth-token-generate`) it
+  advertises `auth_required` and accepts nothing before a matching `Auth`
+  message. The token is compared in constant time, is capped at 512 bytes, and
+  never appears in logs or `Debug` output. Clients pass the same file with
+  `--auth-token-file`, `FOSS_RDP_AUTH_TOKEN_FILE`, or — for the Flutter
+  clients — `frdp_set_auth_token` before connecting. This is the gate that
+  lets a headless or remote host be reached without someone clicking
+  "Allow" on it; it is a shared secret, so it protects the wire, not the
+  endpoint's identity.
+- **Authentication (planned):** replace the shared secret with pairing: first
+  connection requires a code shown on the server session; the pair exchanges
+  long-term keys stored on both sides (similar in spirit to SSH's
+  known_hosts). After pairing, connections authenticate with the stored keys,
+  and TLS 1.3 carries the token exchange. No accounts, no cloud.
 - **Authorization model:** the OS user session running the server decides
   what is visible; portal consent dialogs (Wayland) remain the user's
   final say on what a client can capture or control.
