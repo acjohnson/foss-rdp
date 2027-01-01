@@ -1,4 +1,6 @@
 use foss_rdp_core::cli::{parse, parse_port, resolve_endpoint, OptionSpec};
+use foss_rdp_protocol::auth::AuthToken;
+use std::sync::Arc;
 use std::time::Duration;
 
 const HELP: &str = "\
@@ -27,11 +29,12 @@ OPTIONS:
       --replay-decode-only   Decode replay as fast as possible without a window
       --view-only            Do not forward input (interactive mode only)
       --max-fps N            Limit viewer refresh rate to 1–240 (interactive mode only)
+      --auth-token-file PATH Present this token when the server requires one
 
-CLI options override FOSS_RDP_SERVER and FOSS_RDP_CLIENT_NAME. Host/port
-override individual address components. ADDRESS/--addr/--address cannot be
-combined with --host; --port overrides the address port. For IPv6 with a port,
-use [ADDRESS]:PORT.
+CLI options override FOSS_RDP_SERVER, FOSS_RDP_CLIENT_NAME and
+FOSS_RDP_AUTH_TOKEN_FILE. Host/port override individual address components.
+ADDRESS/--addr/--address cannot be combined with --host; --port overrides the
+address port. For IPv6 with a port, use [ADDRESS]:PORT.
 ";
 
 const SPECS: &[OptionSpec] = &[
@@ -125,6 +128,11 @@ const SPECS: &[OptionSpec] = &[
         short: None,
         takes_value: true,
     },
+    OptionSpec {
+        name: "auth-token-file",
+        short: None,
+        takes_value: true,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +155,8 @@ pub struct Config {
     pub replay_decode_only: bool,
     pub record: Option<std::path::PathBuf>,
     pub replay_arrivals: bool,
+    /// Shared gate for a server that sets `auth_required`.
+    pub auth_token: Option<Arc<AuthToken>>,
 }
 
 pub enum Action {
@@ -264,6 +274,13 @@ where
         replay_decode_only,
         record,
         replay_arrivals,
+        auth_token: args
+            .value("auth-token-file")
+            .map(str::to_owned)
+            .or_else(|| env("FOSS_RDP_AUTH_TOKEN_FILE"))
+            .filter(|value| !value.is_empty())
+            .map(|path| crate::auth::load(std::path::Path::new(&path)).map(Arc::new))
+            .transpose()?,
     }))
 }
 

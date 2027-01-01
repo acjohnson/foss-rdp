@@ -10,6 +10,7 @@
 //! forwards local mouse/keyboard input. `--frames` is the headless variant
 //! used for integration testing (e.g. under Xvfb in CI).
 
+mod auth;
 mod cli;
 #[cfg(target_os = "linux")]
 mod focused_clipboard;
@@ -105,7 +106,11 @@ fn smoke(config: cli::Config, pings: u32) -> Result<(), Box<dyn std::error::Erro
         println!("connecting to {} ...", config.address);
         let mut client = tokio::time::timeout(
             config.timeout,
-            Client::connect(&config.address, &config.name),
+            Client::connect_with_auth(
+                &config.address,
+                &config.name,
+                config.auth_token.as_deref().map(|token| token.expose()),
+            ),
         )
         .await??;
         println!("connected to server '{}'", client.server_name);
@@ -136,7 +141,11 @@ fn frames(config: cli::Config, count: usize) -> Result<(), Box<dyn std::error::E
     rt.block_on(async move {
         let mut client = tokio::time::timeout(
             config.timeout,
-            Client::connect(&config.address, &config.name),
+            Client::connect_with_auth(
+                &config.address,
+                &config.name,
+                config.auth_token.as_deref().map(|token| token.expose()),
+            ),
         )
         .await??;
         let info =
@@ -280,7 +289,11 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
     let (client, info) = rt.block_on(async {
         let mut client = tokio::time::timeout(
             config.timeout,
-            Client::connect(&config.address, &config.name),
+            Client::connect_with_auth(
+                &config.address,
+                &config.name,
+                config.auth_token.as_deref().map(|token| token.expose()),
+            ),
         )
         .await??;
         let info =
@@ -308,6 +321,7 @@ fn interactive(config: cli::Config) -> Result<(), Box<dyn std::error::Error>> {
             display: config.display,
             timeout: config.timeout,
             recording: recording.clone(),
+            auth_token: config.auth_token.clone(),
         },
     )?;
 
