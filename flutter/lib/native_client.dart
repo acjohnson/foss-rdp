@@ -100,6 +100,10 @@ typedef _KeyDart = int Function(ffi.Pointer<_NativeSession>, int, int, int);
 typedef _WheelNative =
     ffi.Int32 Function(ffi.Pointer<_NativeSession>, ffi.Float, ffi.Float);
 typedef _WheelDart = int Function(ffi.Pointer<_NativeSession>, double, double);
+typedef _SetAuthTokenNative =
+    ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Pointer<ffi.Pointer<ffi.Int8>>);
+typedef _SetAuthTokenDart =
+    int Function(ffi.Pointer<Utf8>, ffi.Pointer<ffi.Pointer<ffi.Int8>>);
 
 /// Loaded Rust FFI entry points. Create one instance per isolate.
 final class _NativeApi {
@@ -137,6 +141,10 @@ final class _NativeApi {
     _wheel = _library.lookupFunction<_WheelNative, _WheelDart>(
       'frdp_session_wheel',
     );
+    _setAuthToken = _library
+        .lookupFunction<_SetAuthTokenNative, _SetAuthTokenDart>(
+          'frdp_set_auth_token',
+        );
   }
 
   final ffi.DynamicLibrary _library;
@@ -151,6 +159,7 @@ final class _NativeApi {
   late final _PointerButtonDart _pointerButton;
   late final _KeyDart _key;
   late final _WheelDart _wheel;
+  late final _SetAuthTokenDart _setAuthToken;
 
   late final _clipboardFlags = _library.lookupFunction<
     ffi.Uint8 Function(ffi.Pointer<_NativeSession>),
@@ -198,8 +207,39 @@ final class _NativeApi {
     void Function(ffi.Pointer<ffi.Uint8>, int)
   >('frdp_clipboard_bytes_free');
 
-  static Map<String, int> connectInWorker(String host, int port, int display) {
+  /// Present [token] on the connection opened by this worker.
+  ///
+  /// The native side keeps the token in process-wide state, so it is set in the
+  /// isolate that connects rather than relying on another isolate having done
+  /// it first. It is never cleared: an open stream's reconnect path reuses it.
+  void _useAuthToken(String? token) {
+    if (token == null) return;
+    final nativeToken = token.toNativeUtf8();
+    final error = calloc<ffi.Pointer<ffi.Int8>>();
+    try {
+      if (_setAuthToken(nativeToken, error) != 0) {
+        final message = error.value.address == 0
+            ? 'The access token was rejected.'
+            : error.value.cast<Utf8>().toDartString();
+        if (error.value.address != 0) {
+          _stringFree(error.value);
+        }
+        throw StateError(message);
+      }
+    } finally {
+      calloc.free(error);
+      calloc.free(nativeToken);
+    }
+  }
+
+  static Map<String, int> connectInWorker(
+    String host,
+    int port,
+    int display,
+    String? authToken,
+  ) {
     final api = _NativeApi();
+    api._useAuthToken(authToken);
     final nativeHost = host.toNativeUtf8();
     final info = calloc<_NativeStreamInfo>();
     final error = calloc<ffi.Pointer<ffi.Int8>>();
@@ -299,9 +339,10 @@ final class NativeSession {
     required String host,
     required int port,
     int display = 0,
+    String? authToken,
   }) async {
     final result = await Isolate.run(
-      () => _NativeApi.connectInWorker(host, port, display),
+      () => _NativeApi.connectInWorker(host, port, display, authToken),
     );
     final api = _NativeApi();
     return NativeSession._(

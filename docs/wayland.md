@@ -23,6 +23,23 @@ A compatible RemoteDesktop portal frontend must support the running Wayland
 compositor and grant pointer and keyboard access. Choosing `x11` for input in
 an Xwayland session does not provide control of the whole Wayland desktop.
 
+The portal grants are stored, not re-requested on every connection. Both the
+ScreenCast and RemoteDesktop sessions are opened with persist mode
+`ExplicitlyRevoked`, and the restore token the portal returns is kept in
+`$XDG_STATE_HOME/foss-rdp/` (`portal-screencast.token`,
+`portal-remote-desktop.token`, mode 0600). A later connection replays the
+token, so one approval on the host covers subsequent connections from the same
+client. If the portal rejects a stored token — the grant was revoked, or the
+portal version changed — the server deletes that file, retries once without a
+token, and asks again; delete the files yourself to force a fresh prompt.
+
+This does not make an unattended host reachable by itself. The portal only
+exists inside a logged-in, unlocked user session, so a reboot, a greeter, or a
+locked screen still needs someone at the host before a portal-based stream can
+start. For access without that, the connection needs the token gate described
+in the [README](../README.md) and a system-level capture path, which is not
+implemented yet.
+
 With automatic input selection, if the RemoteDesktop interface is **definitely
 absent**, the server can use the experimental wlroots virtual-input protocols.
 It requires a single seat, a single output matching the captured monitor, a

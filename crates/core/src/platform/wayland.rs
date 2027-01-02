@@ -17,6 +17,8 @@ use pipewire as pw;
 use pw::{properties::properties, spa};
 use tokio::runtime::Runtime;
 
+use super::portal_token::PortalKind;
+
 use crate::capture::{
     now_us, Capture, CaptureError, Frame, PixelFormat, SharedFrame, WaylandMonitor,
 };
@@ -146,52 +148,74 @@ impl<T> Drop for PortalResource<T> {
     }
 }
 
-/// Open a portal ScreenCast session, including the OS consent flow.
-pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
-    let runtime = portal_runtime().map_err(failed)?;
-    let (node_id, fd, _portal_size, monitor, session, watch) = runtime.block_on(async {
-        let mut phase = "connecting to ScreenCast portal";
-        tokio::time::timeout(Duration::from_secs(30), async {
-            let portal = Screencast::new()
-                .await
-                .map_err(|error| failed(format!("{phase}: {error}")))?;
-            phase = "creating ScreenCast session";
-            let session = Arc::new(
-                portal
-                    .create_session(Default::default())
-                    .await
-                    .map_err(|error| failed(format!("{phase}: {error}")))?,
-            );
-            let watch = PortalWatch::new(runtime, Arc::clone(&session), "screencast")
-                .await
-                .map_err(|error| failed(format!("{phase}: {error}")))?;
-            phase = "selecting screen sources";
+/// What one ScreenCast attach produces, before the PipeWire worker starts.
+type ScreenCastAttach = (
+    u32,
+    OwnedFd,
+    (i32, i32),
+    Option<WaylandMonitor>,
+    Arc<ashpd::desktop::Session<Screencast>>,
+    PortalWatch,
+);
+
+/// Attach (or re-attach) the ScreenCast portal.
+///
+/// `restore_token` is what turns a repeat connection into a silent re-attach:
+/// with a persisted grant the portal answers without a dialog, and without one
+/// every reconnect needs a human at the host.
+async fn attach_screencast(
+    runtime: &'static Runtime,
+    restore_token: Option<&str>,
+) -> Result<ScreenCastAttach, CaptureError> {
+    let mut phase = "connecting to ScreenCast portal";
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let portal = Screencast::new()
+            .await
+            .map_err(|error| failed(format!("{phase}: {error}")))?;
+        phase = "creating ScreenCast session";
+        let session = Arc::new(
             portal
-                .select_sources(
-                    &session,
-                    SelectSourcesOptions::default()
-                        .set_cursor_mode(CursorMode::Embedded)
-                        .set_sources(ashpd::enumflags2::BitFlags::from_flag(SourceType::Monitor))
-                        .set_multiple(false)
-                        .set_persist_mode(PersistMode::DoNot),
-                )
+                .create_session(Default::default())
                 .await
-                .map_err(|error| failed(format!("{phase}: {error}")))?;
-            phase = "waiting for screen-sharing approval";
-            let response = portal
-                .start(&session, None, Default::default())
-                .await
-                .map_err(|error| failed(format!("{phase}: {error}")))?
-                .response()
-                .map_err(|error| failed(format!("{phase}: {error}")))?;
-            let stream = response.streams().first().ok_or(CaptureError::Failed(
-                "portal returned no screen streams".into(),
-            ))?;
-            let node_id = stream.pipe_wire_node_id();
-            let size = stream.size().unwrap_or((0, 0));
-            let monitor = if response.streams().len() == 1
-                && stream.source_type() == Some(SourceType::Monitor)
-            {
+                .map_err(|error| failed(format!("{phase}: {error}")))?,
+        );
+        let watch = PortalWatch::new(runtime, Arc::clone(&session), "screencast")
+            .await
+            .map_err(|error| failed(format!("{phase}: {error}")))?;
+        phase = "selecting screen sources";
+        portal
+            .select_sources(
+                &session,
+                SelectSourcesOptions::default()
+                    .set_cursor_mode(CursorMode::Embedded)
+                    .set_sources(ashpd::enumflags2::BitFlags::from_flag(SourceType::Monitor))
+                    .set_multiple(false)
+                    // Persist until the user revokes it: a fleet server cannot
+                    // staff a dialog on every reconnect (ARCHITECTURE.md §3.1).
+                    .set_persist_mode(PersistMode::ExplicitlyRevoked)
+                    .set_restore_token(restore_token),
+            )
+            .await
+            .map_err(|error| failed(format!("{phase}: {error}")))?;
+        phase = "waiting for screen-sharing approval";
+        let response = portal
+            .start(&session, None, Default::default())
+            .await
+            .map_err(|error| failed(format!("{phase}: {error}")))?
+            .response()
+            .map_err(|error| failed(format!("{phase}: {error}")))?;
+        remember_restore_token(
+            PortalKind::ScreenCast,
+            restore_token,
+            response.restore_token(),
+        );
+        let stream = response.streams().first().ok_or(CaptureError::Failed(
+            "portal returned no screen streams".into(),
+        ))?;
+        let node_id = stream.pipe_wire_node_id();
+        let size = stream.size().unwrap_or((0, 0));
+        let monitor =
+            if response.streams().len() == 1 && stream.source_type() == Some(SourceType::Monitor) {
                 Some(WaylandMonitor {
                     position: stream.position(),
                     size: stream.size(),
@@ -200,15 +224,51 @@ pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
             } else {
                 None
             };
-            phase = "opening PipeWire remote";
-            let fd = portal
-                .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
-                .await
-                .map_err(|error| failed(format!("{phase}: {error}")))?;
-            Ok::<_, CaptureError>((node_id, fd, size, monitor, session, watch))
-        })
-        .await
-        .map_err(|_| CaptureError::Failed(format!("portal timed out while {phase}")))?
+        phase = "opening PipeWire remote";
+        let fd = portal
+            .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
+            .await
+            .map_err(|error| failed(format!("{phase}: {error}")))?;
+        Ok::<_, CaptureError>((node_id, fd, size, monitor, session, watch))
+    })
+    .await
+    .map_err(|_| CaptureError::Failed(format!("portal timed out while {phase}")))?
+}
+
+/// Save the token the portal just issued, so the next connection is silent.
+/// An unchanged token is not rewritten, so a healthy reconnect touches no file.
+fn remember_restore_token(kind: PortalKind, presented: Option<&str>, issued: Option<&str>) {
+    let Some(issued) = issued else { return };
+    if presented == Some(issued) {
+        return;
+    }
+    match super::portal_token::store(kind, issued) {
+        Ok(()) => tracing::info!("portal issued a restore token; saved it for {kind:?}"),
+        Err(error) => tracing::warn!("could not save the portal restore token: {error}"),
+    }
+}
+
+/// Open a portal ScreenCast session, including the OS consent flow.
+pub(crate) fn open_capture() -> Result<Box<dyn Capture>, CaptureError> {
+    let runtime = portal_runtime().map_err(failed)?;
+    let stored = super::portal_token::load(PortalKind::ScreenCast);
+    let (node_id, fd, _portal_size, monitor, session, watch) = runtime.block_on(async {
+        match attach_screencast(runtime, stored.as_deref()).await {
+            Ok(attached) => Ok(attached),
+            Err(error) => match stored.as_deref() {
+                // A token the portal no longer honours — revoked by the user, or
+                // issued for a permission that has since expired — must not wedge
+                // every later connection: forget it and let consent run once.
+                Some(_) => {
+                    tracing::warn!(
+                        "screen-cast restore token was rejected ({error}); clearing it and prompting again"
+                    );
+                    super::portal_token::clear(PortalKind::ScreenCast);
+                    attach_screencast(runtime, None).await
+                }
+                None => Err(error),
+            },
+        }
     })?;
 
     let session = PortalResource::new(runtime, session);
@@ -1168,115 +1228,183 @@ pub(super) fn open_input_with_clipboard(
         .map(|input| Box::new(input) as Box<dyn InputInjector>)
 }
 
+/// What one RemoteDesktop attach produces, before it is wrapped for use.
+type RemoteDesktopAttach = (
+    ashpd::desktop::remote_desktop::RemoteDesktop,
+    Arc<ashpd::desktop::Session<ashpd::desktop::remote_desktop::RemoteDesktop>>,
+    u32,
+    (f64, f64),
+    (f64, f64),
+    PortalWatch,
+    Option<super::clipboard_portal::PortalClipboard>,
+);
+
+/// Attach (or re-attach) the RemoteDesktop portal for input and clipboard.
+///
+/// `restore_token` is what turns a repeat connection into a silent re-attach;
+/// without it every reconnect needs a human to approve the dialog.
+async fn attach_remote_desktop(
+    runtime: &'static Runtime,
+    restore_token: Option<&str>,
+    frame_size: Option<(u32, u32)>,
+    request_clipboard: bool,
+    require_clipboard: bool,
+    parent: Option<&ashpd::WindowIdentifier>,
+) -> Result<RemoteDesktopAttach, InputError> {
+    use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
+    use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+    // Only a definite absence of this interface is eligible for a
+    // future alternative backend. Denials and all later portal failures
+    // must remain errors, not authorization to bypass the portal.
+    let portal = RemoteDesktop::new()
+        .await
+        .map_err(remote_desktop_init_failed)?;
+    let screencast = Screencast::new().await.map_err(input_failed)?;
+    let session = Arc::new(
+        portal
+            .create_session(Default::default())
+            .await
+            .map_err(input_failed)?,
+    );
+    let watch = PortalWatch::new(runtime, Arc::clone(&session), "remote-desktop")
+        .await
+        .map_err(input_failed)?;
+    portal
+        .select_devices(
+            &session,
+            SelectDevicesOptions::default()
+                .set_devices(DeviceType::Keyboard | DeviceType::Pointer)
+                // Persist until the user revokes it: a fleet server cannot
+                // staff a consent dialog on every reconnect.
+                .set_persist_mode(PersistMode::ExplicitlyRevoked)
+                .set_restore_token(restore_token),
+        )
+        .await
+        .map_err(input_failed)?;
+    // The RemoteDesktop grant above covers this whole session, so the
+    // stream selection adds no second permission to persist — and no
+    // second token, since the portal issues one per session.
+    screencast
+        .select_sources(
+            &session,
+            SelectSourcesOptions::default()
+                .set_cursor_mode(CursorMode::Embedded)
+                .set_sources(ashpd::enumflags2::BitFlags::from_flag(SourceType::Monitor))
+                .set_multiple(false)
+                .set_persist_mode(PersistMode::DoNot),
+        )
+        .await
+        .map_err(input_failed)?;
+    let clipboard = if request_clipboard {
+        let request = async {
+            let clipboard = ashpd::desktop::clipboard::Clipboard::new().await?;
+            clipboard.request(&session, Default::default()).await?;
+            Ok::<_, ashpd::Error>(clipboard)
+        };
+        match request.await {
+            Ok(clipboard) => Some(clipboard),
+            Err(error) if require_clipboard => return Err(input_failed(error)),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let response = portal
+        .start(&session, parent, Default::default())
+        .await
+        .map_err(input_failed)?
+        .response()
+        .map_err(input_failed)?;
+    remember_restore_token(
+        PortalKind::RemoteDesktop,
+        restore_token,
+        response.restore_token(),
+    );
+    if require_clipboard && !response.is_clipboard_enabled() {
+        return Err(InputError::Failed(
+            "RemoteDesktop portal did not grant clipboard access".into(),
+        ));
+    }
+    let stream = response.streams().first().ok_or(InputError::Failed(
+        "portal returned no screen streams".into(),
+    ))?;
+    let (portal_width, portal_height) = stream.size().unwrap_or((1, 1));
+    let portal_size = (portal_width.max(1) as f64, portal_height.max(1) as f64);
+    let frame = pointer_space(portal_size, frame_size);
+    tracing::info!(
+        portal_width = portal_size.0,
+        portal_height = portal_size.1,
+        frame_width = frame.0,
+        frame_height = frame.1,
+        "remote desktop input: portal box vs pointer space"
+    );
+    let clipboard = if response.is_clipboard_enabled() && !require_clipboard {
+        if let Some(clipboard) = clipboard {
+            super::clipboard_portal::PortalClipboard::start(
+                runtime,
+                clipboard,
+                Arc::clone(&session),
+            )
+            .await
+            .ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok::<_, InputError>((
+        portal,
+        session,
+        stream.pipe_wire_node_id(),
+        portal_size,
+        frame,
+        watch,
+        clipboard,
+    ))
+}
+
 fn open_input_session(
     frame_size: Option<(u32, u32)>,
     request_clipboard: bool,
     require_clipboard: bool,
     parent: Option<&ashpd::WindowIdentifier>,
 ) -> Result<PortalInput, InputError> {
-    use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
     let runtime = portal_runtime().map_err(input_failed)?;
+    let stored = super::portal_token::load(PortalKind::RemoteDesktop);
     let result = runtime.block_on(async {
-        use ashpd::desktop::screencast::{
-            CursorMode, Screencast, SelectSourcesOptions, SourceType,
-        };
-        // Only a definite absence of this interface is eligible for a
-        // future alternative backend. Denials and all later portal failures
-        // must remain errors, not authorization to bypass the portal.
-        let portal = RemoteDesktop::new()
-            .await
-            .map_err(remote_desktop_init_failed)?;
-        let screencast = Screencast::new().await.map_err(input_failed)?;
-        let session = Arc::new(
-            portal
-                .create_session(Default::default())
-                .await
-                .map_err(input_failed)?,
-        );
-        let watch = PortalWatch::new(runtime, Arc::clone(&session), "remote-desktop")
-            .await
-            .map_err(input_failed)?;
-        portal
-            .select_devices(
-                &session,
-                SelectDevicesOptions::default()
-                    .set_devices(DeviceType::Keyboard | DeviceType::Pointer),
-            )
-            .await
-            .map_err(input_failed)?;
-        screencast
-            .select_sources(
-                &session,
-                SelectSourcesOptions::default()
-                    .set_cursor_mode(CursorMode::Embedded)
-                    .set_sources(ashpd::enumflags2::BitFlags::from_flag(SourceType::Monitor))
-                    .set_multiple(false)
-                    .set_persist_mode(PersistMode::DoNot),
-            )
-            .await
-            .map_err(input_failed)?;
-        let clipboard = if request_clipboard {
-            let request = async {
-                let clipboard = ashpd::desktop::clipboard::Clipboard::new().await?;
-                clipboard.request(&session, Default::default()).await?;
-                Ok::<_, ashpd::Error>(clipboard)
-            };
-            match request.await {
-                Ok(clipboard) => Some(clipboard),
-                Err(error) if require_clipboard => return Err(input_failed(error)),
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-        let response = portal
-            .start(&session, parent, Default::default())
-            .await
-            .map_err(input_failed)?
-            .response()
-            .map_err(input_failed)?;
-        if require_clipboard && !response.is_clipboard_enabled() {
-            return Err(InputError::Failed(
-                "RemoteDesktop portal did not grant clipboard access".into(),
-            ));
+        let attempt = attach_remote_desktop(
+            runtime,
+            stored.as_deref(),
+            frame_size,
+            request_clipboard,
+            require_clipboard,
+            parent,
+        )
+        .await;
+        match attempt {
+            Ok(attached) => Ok(attached),
+            Err(error) => match stored.as_deref() {
+                // A revoked or expired token must not wedge every later
+                // connection: forget it and let consent run once.
+                Some(_) => {
+                    tracing::warn!(
+                        "remote-desktop restore token was rejected ({error}); clearing it and prompting again"
+                    );
+                    super::portal_token::clear(PortalKind::RemoteDesktop);
+                    attach_remote_desktop(
+                        runtime,
+                        None,
+                        frame_size,
+                        request_clipboard,
+                        require_clipboard,
+                        parent,
+                    )
+                    .await
+                }
+                None => Err(error),
+            },
         }
-        let stream = response.streams().first().ok_or(InputError::Failed(
-            "portal returned no screen streams".into(),
-        ))?;
-        let (portal_width, portal_height) = stream.size().unwrap_or((1, 1));
-        let portal_size = (portal_width.max(1) as f64, portal_height.max(1) as f64);
-        let frame = pointer_space(portal_size, frame_size);
-        tracing::info!(
-            portal_width = portal_size.0,
-            portal_height = portal_size.1,
-            frame_width = frame.0,
-            frame_height = frame.1,
-            "remote desktop input: portal box vs pointer space"
-        );
-        let clipboard = if response.is_clipboard_enabled() && !require_clipboard {
-            if let Some(clipboard) = clipboard {
-                super::clipboard_portal::PortalClipboard::start(
-                    runtime,
-                    clipboard,
-                    Arc::clone(&session),
-                )
-                .await
-                .ok()
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        Ok::<_, InputError>((
-            portal,
-            session,
-            stream.pipe_wire_node_id(),
-            portal_size,
-            frame,
-            watch,
-            clipboard,
-        ))
     });
     let (portal, session, stream_id, portal_size, frame, watch, clipboard) = result?;
     Ok(PortalInput {

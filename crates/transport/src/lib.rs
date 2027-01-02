@@ -75,6 +75,16 @@ impl FramedWriter {
         self.stream.write_all(&frame).await?;
         Ok(())
     }
+
+    /// Flush and shut down the sending half, which is what tells the peer the
+    /// connection is over.
+    ///
+    /// The halves returned by [`FramedConnection::split`] share one socket, so
+    /// dropping the writer alone signals nothing: the peer would wait for EOF
+    /// until the reader half dropped too, well after the last message.
+    pub async fn shutdown(&mut self) -> Result<(), TransportError> {
+        self.stream.shutdown().await.map_err(TransportError::from)
+    }
 }
 
 /// A message-framed connection to a peer.
@@ -288,6 +298,39 @@ mod tests {
         assert!(matches!(reply, ServerMessage::Hello { .. }));
 
         server.await.unwrap();
+    }
+
+    /// The write half can announce the end of the connection on its own, which
+    /// is why the server shuts it down instead of dropping it.
+    #[tokio::test]
+    async fn writer_shutdown_ends_the_connection_while_the_reader_half_lives() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = FramedConnection::from_stream(stream).split();
+            writer.send(&ServerMessage::Pong { seq: 1 }).await.unwrap();
+            writer.shutdown().await.unwrap();
+            // Keep the reader half open until the peer has seen the end, so the
+            // shutdown is what ended the connection and not the last half
+            // dropping.
+            let _ = seen_rx.await;
+            drop(reader);
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+            let mut client = FramedConnection::connect(&addr.to_string()).await.unwrap();
+            let reply: ServerMessage = client.recv_message().await.unwrap().unwrap();
+            assert!(matches!(reply, ServerMessage::Pong { seq: 1 }));
+            let end: Option<ServerMessage> = client.recv_message().await.unwrap();
+            assert!(end.is_none(), "the peer saw no end after the shutdown");
+            seen_tx.send(()).unwrap();
+            server.await.unwrap();
+        })
+        .await
+        .expect("a shut-down write half left the connection open");
     }
 
     #[tokio::test]

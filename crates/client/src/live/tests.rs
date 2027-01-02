@@ -167,6 +167,7 @@ fn live_mode(port: u16, yuv: bool) -> LiveSession {
             name: "test".into(),
             display: 2,
             timeout: Duration::from_secs(30),
+            auth_token: None,
         },
         yuv,
     )

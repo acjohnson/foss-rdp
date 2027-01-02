@@ -11,7 +11,12 @@ use std::time::Instant;
 use thiserror::Error;
 
 /// Client-side failures.
-#[derive(Debug, Error)]
+///
+/// `Debug` deliberately renders the `Display` text: the CLI reports failures by
+/// returning this from `main`, which prints the `Debug` form, and an operator
+/// needs "server requires an auth token; pass --auth-token-file" rather than a
+/// variant name.
+#[derive(Error)]
 pub enum ClientError {
     #[error("transport: {0}")]
     Transport(#[from] TransportError),
@@ -19,10 +24,20 @@ pub enum ClientError {
     VersionMismatch(u16),
     #[error("server error: {0}")]
     Server(String),
+    #[error("server requires an auth token; pass --auth-token-file")]
+    AuthRequired,
+    #[error("server rejected the auth token: {0}")]
+    AuthDenied(String),
     #[error("unexpected server message: {0:?}")]
     Unexpected(ServerMessage),
     #[error("connection closed by server")]
     Closed,
+}
+
+impl std::fmt::Debug for ClientError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, formatter)
+    }
 }
 
 /// Parameters of a started stream (from the server's `StreamStarted`).
@@ -50,6 +65,18 @@ pub struct Client {
 impl Client {
     /// Connect and complete the versioned handshake.
     pub async fn connect(addr: &str, client_name: &str) -> Result<Self, ClientError> {
+        Self::connect_with_auth(addr, client_name, None).await
+    }
+
+    /// Connect, presenting `token` when the server demands authentication.
+    ///
+    /// A server that sets `auth_required` accepts no command before `Auth`
+    /// succeeds, so a missing token is reported before anything is requested.
+    pub async fn connect_with_auth(
+        addr: &str,
+        client_name: &str,
+        token: Option<&str>,
+    ) -> Result<Self, ClientError> {
         let mut conn = FramedConnection::connect(addr).await?;
         conn.send(&ClientMessage::Hello {
             version: PROTOCOL_VERSION,
@@ -61,13 +88,31 @@ impl Client {
             Some(ServerMessage::Hello {
                 version,
                 server_name,
+                auth_required,
                 audio,
                 resumption,
                 clipboard,
-                ..
             }) => {
                 if version != PROTOCOL_VERSION {
                     return Err(ClientError::VersionMismatch(version));
+                }
+                if auth_required {
+                    let token = token.ok_or(ClientError::AuthRequired)?;
+                    conn.send(&ClientMessage::Auth {
+                        token: token.to_string(),
+                    })
+                    .await?;
+                    match conn.recv_message::<ServerMessage>().await? {
+                        Some(ServerMessage::AuthOk { .. }) => {}
+                        Some(ServerMessage::AuthDenied { reason }) => {
+                            return Err(ClientError::AuthDenied(reason))
+                        }
+                        Some(ServerMessage::Error { message }) => {
+                            return Err(ClientError::Server(message))
+                        }
+                        Some(other) => return Err(ClientError::Unexpected(other)),
+                        None => return Err(ClientError::Closed),
+                    }
                 }
                 Ok(Self {
                     conn,

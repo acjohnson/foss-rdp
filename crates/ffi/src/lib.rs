@@ -8,12 +8,16 @@
 //! - out-parameters pointing at strings are UTF-8 C strings owned by the
 //!   caller, freed with [`frdp_string_free`];
 //! - session handles own the async connection, decoder, and bounded frame queue;
-//! - callers free returned strings and frames with the matching library functions.
+//! - callers free returned strings and frames with the matching library functions;
+//! - the auth token is process-wide state set once before connecting, never
+//!   returned to the caller.
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use foss_rdp_client::Client;
+use foss_rdp_protocol::auth::AuthToken;
 
 mod session;
 pub use session::{FrdpFrame, FrdpSession, FrdpStreamInfo};
@@ -35,6 +39,79 @@ pub(crate) unsafe fn write_error(err_out: *mut *mut c_char, message: &str) {
 pub extern "C" fn frdp_version() -> *const c_char {
     static VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
     VERSION.as_ptr() as *const c_char
+}
+
+/// Token presented on every connection this library opens.
+///
+/// The Flutter clients own the token's storage and lifetime; this is only the
+/// bridge into the connection code. It is deliberately kept out of reach of the
+/// rest of the ABI: no call returns it, and it never reaches a log or a file.
+static AUTH_TOKEN: OnceLock<Mutex<Option<Arc<AuthToken>>>> = OnceLock::new();
+
+fn token_slot() -> &'static Mutex<Option<Arc<AuthToken>>> {
+    AUTH_TOKEN.get_or_init(|| Mutex::new(None))
+}
+
+/// The token to present, if the host application configured one.
+pub(crate) fn auth_token() -> Option<Arc<AuthToken>> {
+    token_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Set the token presented on subsequent connections, replacing any previous
+/// one. Must be called before `frdp_ping` or `frdp_session_connect`; a stream
+/// keeps the token it was opened with.
+///
+/// Returns `0` on success, `-1` if `token` is null, not UTF-8, empty, or
+/// longer than the protocol limit; `err_out` then receives the reason.
+///
+/// # Safety
+/// `token` must be a valid pointer to a NUL-terminated UTF-8 C string that
+/// outlives the call. `err_out` must be null or a valid writable
+/// pointer-to-pointer; a written message is freed with [`frdp_string_free`].
+#[no_mangle]
+pub unsafe extern "C" fn frdp_set_auth_token(
+    token: *const c_char,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    if !err_out.is_null() {
+        // SAFETY: guaranteed writable by the caller as documented above.
+        unsafe { *err_out = std::ptr::null_mut() };
+    }
+    if token.is_null() {
+        // SAFETY: caller passed a writable out-pointer (or null, checked above).
+        unsafe { write_error(err_out, "token pointer is null") };
+        return -1;
+    }
+    // SAFETY: `token` was checked non-null; callers guarantee a C string.
+    let parsed = match unsafe { CStr::from_ptr(token) }.to_str() {
+        Ok(text) => AuthToken::from_text(text),
+        Err(_) => Err("token is not valid UTF-8".to_string()),
+    };
+    match parsed {
+        Ok(token) => {
+            *token_slot()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(token));
+            0
+        }
+        Err(message) => {
+            // SAFETY: caller passed a writable out-pointer (or null).
+            unsafe { write_error(err_out, &message) };
+            -1
+        }
+    }
+}
+
+/// Forget the configured token, so later connections present none. An open
+/// stream is unaffected.
+#[no_mangle]
+pub extern "C" fn frdp_clear_auth_token() {
+    *token_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 /// Blocking smoke test: connect, handshake, one ping round-trip, goodbye.
@@ -77,6 +154,7 @@ pub unsafe extern "C" fn frdp_ping(
         Err(_) => return fail(err_out, "host is not valid UTF-8"),
     };
     let addr = format!("{host}:{port}");
+    let auth_token = auth_token();
 
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -87,7 +165,12 @@ pub unsafe extern "C" fn frdp_ping(
     };
 
     let result = runtime.block_on(async {
-        let mut client = Client::connect(&addr, "foss-rdp-ffi").await?;
+        let mut client = Client::connect_with_auth(
+            &addr,
+            "foss-rdp-ffi",
+            auth_token.as_deref().map(|token| token.expose()),
+        )
+        .await?;
         client.ping().await?;
         client.bye().await?;
         Ok::<(), foss_rdp_client::ClientError>(())
@@ -149,5 +232,35 @@ mod tests {
         assert_eq!(rc, -1);
         assert!(!err.is_null());
         unsafe { frdp_string_free(err) };
+    }
+
+    /// One test, not three: the token is process-wide, so separate tests would
+    /// race each other through the same slot.
+    #[test]
+    fn the_process_wide_token_is_set_cleared_and_validated() {
+        // Trailing whitespace is trimmed, as it is for a token file on either end.
+        let token = CString::new("shared-secret\n").unwrap();
+        let rc = unsafe { frdp_set_auth_token(token.as_ptr(), std::ptr::null_mut()) };
+        assert_eq!(rc, 0);
+        assert_eq!(auth_token().unwrap().expose(), "shared-secret");
+
+        let mut err: *mut c_char = std::ptr::null_mut();
+        let empty = CString::new("   ").unwrap();
+        let rc = unsafe { frdp_set_auth_token(empty.as_ptr(), &mut err) };
+        assert_eq!(rc, -1);
+        let message = unsafe { CStr::from_ptr(err) }.to_str().unwrap().to_string();
+        unsafe { frdp_string_free(err) };
+        assert!(message.contains("empty"), "{message}");
+        // A rejected set leaves the previous token in place.
+        assert_eq!(auth_token().unwrap().expose(), "shared-secret");
+
+        let mut err: *mut c_char = std::ptr::null_mut();
+        let rc = unsafe { frdp_set_auth_token(std::ptr::null(), &mut err) };
+        assert_eq!(rc, -1);
+        assert!(!err.is_null());
+        unsafe { frdp_string_free(err) };
+
+        frdp_clear_auth_token();
+        assert!(auth_token().is_none());
     }
 }

@@ -33,6 +33,8 @@ pub struct Options {
     pub display: u32,
     pub timeout: Duration,
     pub recording: Option<Arc<Mutex<recording::Recording>>>,
+    /// Presented on every reconnect attempt; `None` means the server is open.
+    pub auth_token: Option<Arc<foss_rdp_protocol::auth::AuthToken>>,
 }
 #[derive(Clone)]
 pub struct Status {
@@ -169,8 +171,12 @@ impl LiveSession {
                         .clone();
                     if !tokens.is_empty() {
                         let _ = tokio::time::timeout(Duration::from_secs(2), async {
-                            if let Ok(mut cleanup) =
-                                Client::connect(&options.address, &options.name).await
+                            if let Ok(mut cleanup) = Client::connect_with_auth(
+                                &options.address,
+                                &options.name,
+                                options.auth_token.as_deref().map(|token| token.expose()),
+                            )
+                            .await
                             {
                                 for token in tokens {
                                     let _ = cleanup.revoke_resume(token).await;
@@ -571,7 +577,12 @@ async fn connect(
     shared: &Shared,
 ) -> Result<(Client, StreamInfo), End> {
     let result = tokio::time::timeout(options.timeout, async {
-        let mut client = Client::connect(&options.address, &options.name).await?;
+        let mut client = Client::connect_with_auth(
+            &options.address,
+            &options.name,
+            options.auth_token.as_deref().map(|token| token.expose()),
+        )
+        .await?;
         if let Some(token) = &client.resume_token {
             let mut tokens = shared
                 .resume_tokens

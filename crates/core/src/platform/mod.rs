@@ -32,6 +32,8 @@ mod macos_frame;
 #[cfg(any(all(target_os = "macos", feature = "macos-server"), test))]
 mod macos_keys;
 #[cfg(target_os = "linux")]
+mod portal_token;
+#[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]
 mod wayland_consent;
