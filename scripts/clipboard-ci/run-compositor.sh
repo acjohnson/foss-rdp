@@ -124,7 +124,10 @@ if [[ "$mode" == gnome-portal ]]; then
         /fixtures/foss-rdp-server production_server_syncs_gnome_portal_clipboard_over_tcp \
         --ignored --nocapture >> "$XDG_RUNTIME_DIR/authorization.log" 2>&1 &
     portal_job=$!
-    timeout --kill-after=5s 60s /usr/bin/python3 scripts/clipboard-ci/accept-gnome-portal-consent.py
+    # The first phase recorded this session's consent, so the portal usually
+    # opens no second dialog; the production-server test alone decides whether
+    # the grant still holds.
+    timeout --kill-after=5s 65s /usr/bin/python3 scripts/clipboard-ci/accept-gnome-portal-consent.py --if-present
     wait "$portal_job"
     cat "$XDG_RUNTIME_DIR/authorization.log"
     exit 0
